@@ -26,6 +26,8 @@ jobs:
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
+        with:
+          version: 12
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -39,7 +41,9 @@ jobs:
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: './src-tauri -> target'
+          workspaces: |
+            ./src-tauri -> target
+            ./setup-bootstrapper/src-tauri -> target
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
@@ -59,7 +63,25 @@ jobs:
           releaseBody: |
             ### Có gì mới trong MinPlayer v__VERSION__
             - Cải thiện hiệu năng và độ ổn định ứng dụng.
-            - Bản cập nhật này đã được ký số mật mã **Ed25519** — ứng dụng MinPlayer sẽ tự động tải và cài đặt khi bạn xác nhận.
+            - Tải **MinPlayer-Aurora-Setup-v__VERSION__.exe** để trải nghiệm trình cài đặt Kính Mờ Aurora All-in-One Offline (hỗ trợ tiếng Việt, cá nhân hoá chủ đề, đăng ký Windows Open With không cần UAC).
+            - Bản cập nhật này đã được ký số mật mã **Ed25519** — ứng dụng MinPlayer đã cài sẽ tự động nhận thông báo và cập nhật 1 chạm.
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Install Aurora Setup Bootstrapper dependencies
+        shell: pwsh
+        run: pnpm --dir setup-bootstrapper install --frozen-lockfile
+
+      - name: Build All-in-One Offline Aurora Setup Bootstrapper
+        shell: pwsh
+        run: ./scripts/build-aurora-setup.ps1 -SkipMainBuild
+
+      - name: Upload All-in-One Aurora Setup to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          $tag = "v$($pkg.version)"
+          gh release upload $tag "dist-release/MinPlayer-Aurora-Setup-$tag.exe" --clobber

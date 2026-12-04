@@ -11,7 +11,7 @@ use media::ffmpeg::FfmpegToolkit;
 use media::watcher::LibraryWatcher;
 use server::{start_media_server, MediaServerState};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, WindowEvent};
@@ -77,14 +77,21 @@ pub fn run() {
                 cache_dir.clone(),
             ));
 
+            let startup_files: Vec<String> = std::env::args()
+                .skip(1)
+                .filter(|arg| !arg.starts_with('-') && std::path::Path::new(arg).exists())
+                .collect();
+
             app.manage(AppState {
                 db,
                 ffmpeg,
+                app_data_dir: app_data,
                 cache_dir,
                 server_base_url: base_url,
                 server_token: token,
                 minimize_to_tray: minimize_to_tray.clone(),
                 watcher,
+                startup_files: Mutex::new(startup_files),
             });
 
             // Apply optional subtle Windows Acrylic vibrancy on main window
@@ -213,6 +220,8 @@ pub fn run() {
             commands::set_window_vibrancy,
             commands::set_minimize_to_tray,
             commands::prepare_for_update,
+            commands::consume_setup_seed,
+            commands::take_startup_files,
             commands::toggle_mini_player,
         ])
         .run(tauri::generate_context!())

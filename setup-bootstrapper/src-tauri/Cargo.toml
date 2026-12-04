@@ -1,0 +1,35 @@
+[package]
+name = "minplayer-aurora-setup"
+version = "1.0.0"
+description = "MinPlayer — Personalized Aurora Frosted Glass Setup Bootstrapper"
+authors = ["Phan Quốc Minh"]
+edition = "2021"
+
+[lib]
+name = "minplayer_setup_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+embedded-payload = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+futures-util = "0.3"
+dirs = "6"
+minisign-verify = "0.3"
+base64 = "0.22"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+window-vibrancy = "0.6"
+winreg = "0.56"
+windows-sys = { version = "0.59", features = ["Win32_Storage_FileSystem"] }

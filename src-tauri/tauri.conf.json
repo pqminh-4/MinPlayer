@@ -34,10 +34,21 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
+    "publisher": "Phan Quốc Minh",
+    "copyright": "Copyright © 2026 Phan Quốc Minh",
+    "shortDescription": "MinPlayer — Aurora Frosted Glass Music & Cinema Suite",
+    "homepage": "https://github.com/pqminh-4/MinPlayer",
     "targets": ["nsis"],
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "languages": ["Vietnamese", "English"],
+        "startMenuFolder": "MinPlayer",
+        "installerIcon": "icons/setup-icon.ico",
+        "uninstallerIcon": "icons/uninstall-icon.ico",
+        "headerImage": "icons/nsis-header.bmp",
+        "sidebarImage": "icons/nsis-sidebar.bmp",
+        "uninstallerHeaderImage": "icons/nsis-uninstaller-header.bmp"
       }
     },
     "icon": [

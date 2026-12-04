@@ -57,10 +57,35 @@ export default function App() {
     let updateInitialTimer: number | null = null;
     let updatePeriodicTimer: number | null = null;
 
-    void bootstrap().then((rawSettings) => {
+    void bootstrap().then(async (rawSettings) => {
       hydrateSettings(rawSettings);
       hydratePlayerSettings(rawSettings);
       hydrateUpdaterSettings(rawSettings);
+
+      // Apply first-run personalization written by MinPlayer Aurora Setup Bootstrapper
+      const seed = await tauriApi.consumeSetupSeed();
+      if (seed) {
+        const ui = useUIStore.getState();
+        if (seed.theme) {
+          ui.setTheme(seed.theme as Parameters<typeof ui.setTheme>[0], true);
+        }
+        if (seed.language === 'vi' || seed.language === 'en') {
+          ui.setLanguage(seed.language, true);
+        }
+        if (seed.initialFolder) {
+          void useLibraryStore.getState().addFolder(seed.initialFolder, 'mixed');
+        }
+        ui.showToast('Chào mừng đến với MinPlayer! Đã áp dụng thiết lập cá nhân hoá của bạn.', 'success');
+      }
+
+      // Auto-open files launched from Windows Explorer ("Open With -> MinPlayer")
+      const cliFiles = await tauriApi.takeStartupFiles();
+      if (cliFiles.length > 0) {
+        const imported = await useLibraryStore.getState().importFiles(cliFiles);
+        if (imported.length > 0) {
+          await usePlayerStore.getState().playMedia(imported[0], imported);
+        }
+      }
 
       if (useUpdaterStore.getState().autoCheckEnabled) {
         // Gentle 4s delay after startup so app launch stays instant

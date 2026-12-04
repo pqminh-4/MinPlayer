@@ -4,7 +4,7 @@ use crate::media::scanner::{extract_dominant_colors, index_single_file, scan_fol
 use crate::media::watcher::LibraryWatcher;
 use crate::models::{
     InsightsData, LibraryFolder, LyricsLookupResponse, MediaItem, MediaServerInfo, ParsedM3uEntry,
-    PlayHistoryEntry, Playlist,
+    PlayHistoryEntry, Playlist, SetupSeedConfig,
 };
 use crate::online::{fetch_tmdb_poster, lookup_lyrics, parse_m3u_content};
 use base64::Engine;
@@ -12,18 +12,20 @@ use chrono::Utc;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
 
 pub struct AppState {
     pub db: Database,
     pub ffmpeg: Arc<RwLock<FfmpegToolkit>>,
+    pub app_data_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub server_base_url: Arc<RwLock<String>>,
     pub server_token: String,
     pub minimize_to_tray: Arc<AtomicBool>,
     pub watcher: Arc<LibraryWatcher>,
+    pub startup_files: Mutex<Vec<String>>,
 }
 
 #[tauri::command]
@@ -459,6 +461,26 @@ pub fn prepare_for_update(app: AppHandle, state: State<'_, AppState>) {
     state.minimize_to_tray.store(false, Ordering::Relaxed);
     if let Some(mini) = app.get_webview_window("mini") {
         let _ = mini.close();
+    }
+}
+
+#[tauri::command]
+pub fn consume_setup_seed(state: State<'_, AppState>) -> Option<SetupSeedConfig> {
+    let seed_path = state.app_data_dir.join("setup-seed.json");
+    if !seed_path.exists() {
+        return None;
+    }
+    let content = std::fs::read_to_string(&seed_path).ok()?;
+    let _ = std::fs::remove_file(&seed_path);
+    serde_json::from_str::<SetupSeedConfig>(&content).ok()
+}
+
+#[tauri::command]
+pub fn take_startup_files(state: State<'_, AppState>) -> Vec<String> {
+    if let Ok(mut guard) = state.startup_files.lock() {
+        std::mem::take(&mut *guard)
+    } else {
+        Vec::new()
     }
 }
 

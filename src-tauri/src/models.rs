@@ -183,3 +183,11 @@ pub struct ParsedM3uEntry {
     pub group: Option<String>,
     pub logo: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupSeedConfig {
+    pub theme: Option<String>,
+    pub language: Option<String>,
+    pub initial_folder: Option<String>,
+}

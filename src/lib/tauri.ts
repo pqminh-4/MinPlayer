@@ -199,6 +199,20 @@ export const tauriApi = {
     return invoke('prepare_for_update');
   },
 
+  async consumeSetupSeed(): Promise<{
+    theme?: string | null;
+    language?: string | null;
+    initialFolder?: string | null;
+  } | null> {
+    if (!isTauriEnv()) return null;
+    return invoke('consume_setup_seed');
+  },
+
+  async takeStartupFiles(): Promise<string[]> {
+    if (!isTauriEnv()) return [];
+    return invoke<string[]>('take_startup_files');
+  },
+
   async getAppVersion(): Promise<string> {
     if (!isTauriEnv()) return '1.0.0';
     try {

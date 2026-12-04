@@ -1,9 +1,15 @@
 node_modules
 dist
 dist-ssr
+dist-release
 *.local
 src-tauri/target
 src-tauri/gen
+setup-bootstrapper/node_modules
+setup-bootstrapper/dist
+setup-bootstrapper/src-tauri/target
+setup-bootstrapper/src-tauri/gen
+setup-bootstrapper/src-tauri/payload/*.exe
 .DS_Store
 Thumbs.db
 test-fixtures
