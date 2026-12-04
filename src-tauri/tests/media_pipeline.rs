@@ -1,0 +1,132 @@
+use minplayer_lib::db::Database;
+use minplayer_lib::media::ffmpeg::FfmpegToolkit;
+use minplayer_lib::media::scanner::index_single_file;
+use std::process::Command;
+
+#[test]
+fn test_real_ffmpeg_media_pipeline_end_to_end() {
+    let ffmpeg = FfmpegToolkit::detect(None);
+    assert!(
+        ffmpeg.available,
+        "Expected FFmpeg to be installed on this test host"
+    );
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "minplayer_e2e_{}",
+        std::process::id()
+    ));
+    let cache_dir = tmp_dir.join("cache");
+    let _ = std::fs::create_dir_all(&cache_dir);
+
+    // 1. Synthesize a real FLAC track with metadata tags
+    let flac_path = tmp_dir.join("aurora_song.flac");
+    let st1 = Command::new(&ffmpeg.ffmpeg_bin)
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-metadata",
+            "title=Bản Giao Hưởng Cực Quang",
+            "-metadata",
+            "artist=Aurora Ensemble",
+            "-metadata",
+            "album=Northern Lights",
+            "-c:a",
+            "flac",
+        ])
+        .arg(&flac_path)
+        .output()
+        .expect("Failed to synthesize FLAC");
+    assert!(st1.status.success(), "FLAC synthesis failed");
+
+    // 2. Synthesize a real MKV video with embedded SRT subtitle stream
+    let srt_path = tmp_dir.join("sub.srt");
+    std::fs::write(
+        &srt_path,
+        "1\n00:00:00,200 --> 00:00:02,500\nXin chào MinPlayer Cinema Pro!\n",
+    )
+    .unwrap();
+
+    let mkv_path = tmp_dir.join("Aurora.Cinema.S01E02.mkv");
+    let st2 = Command::new(&ffmpeg.ffmpeg_bin)
+        .args([
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=3:size=640x360:rate=24",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:duration=3",
+            "-i",
+        ])
+        .arg(&srt_path)
+        .args([
+            "-map", "0:v", "-map", "1:a", "-map", "2:s",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-c:s", "srt",
+        ])
+        .arg(&mkv_path)
+        .output()
+        .expect("Failed to synthesize MKV");
+    assert!(
+        st2.status.success(),
+        "MKV synthesis failed: {}",
+        String::from_utf8_lossy(&st2.stderr)
+    );
+
+    // 3. Run full scanner indexing + SQLite FTS5 persistence
+    let db = Database::open(tmp_dir.join("test.db")).unwrap();
+
+    let flac_item = index_single_file(&flac_path, &ffmpeg, &cache_dir).expect("Index FLAC");
+    assert_eq!(flac_item.media_type, "audio");
+    assert_eq!(flac_item.title, "Bản Giao Hưởng Cực Quang");
+    assert_eq!(flac_item.artist.as_deref(), Some("Aurora Ensemble"));
+    assert!(!flac_item.needs_transcode);
+    db.upsert_media_item(&flac_item).unwrap();
+
+    let mkv_item = index_single_file(&mkv_path, &ffmpeg, &cache_dir).expect("Index MKV");
+    assert_eq!(mkv_item.media_type, "video");
+    assert_eq!(mkv_item.series_name.as_deref(), Some("Aurora Cinema"));
+    assert_eq!(mkv_item.season_number, Some(1));
+    assert_eq!(mkv_item.episode_number, Some(2));
+    assert!(mkv_item.needs_transcode);
+    assert!(!mkv_item.subtitle_tracks.is_empty(), "Expected embedded SRT track");
+    assert!(mkv_item.artwork_path.is_some(), "Expected extracted video poster");
+    assert!(mkv_item.dominant_color.is_some(), "Expected dominant color from poster");
+    db.upsert_media_item(&mkv_item).unwrap();
+
+    // 4. Verify embedded subtitle extraction to WebVTT
+    let sub_out = cache_dir.join("extracted.vtt");
+    let vtt = ffmpeg
+        .extract_embedded_subtitle(&mkv_path, mkv_item.subtitle_tracks[0].stream_index, &sub_out)
+        .expect("Subtitle extract");
+    assert!(vtt.contains("WEBVTT"));
+    assert!(vtt.contains("Xin chào MinPlayer Cinema Pro!"));
+
+    // 5. Verify storyboard thumbnail sprite generation
+    let sb = ffmpeg
+        .generate_storyboard(
+            &mkv_path,
+            &mkv_item.id,
+            &cache_dir,
+            mkv_item.duration_ms,
+            "http://127.0.0.1:9999",
+            "tok",
+        )
+        .expect("Storyboard generation");
+    assert!(sb.total_frames >= 1);
+    assert!(FfmpegToolkit::storyboard_file_path(&cache_dir, &mkv_item.id).exists());
+
+    // 6. Verify SQLite FTS5 Vietnamese search across indexed media
+    let found = db.search_media("Giao Hưởng", 10).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].id, flac_item.id);
+
+    // Cleanup temp artifacts
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

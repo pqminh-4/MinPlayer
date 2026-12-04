@@ -1,0 +1,185 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTrackInfo {
+    pub index: usize,
+    pub stream_index: usize,
+    pub codec: String,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub channels: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleTrackInfo {
+    pub index: usize,
+    pub stream_index: usize,
+    pub codec: String,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub external_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaItem {
+    pub id: String,
+    pub file_path: Option<String>,
+    pub stream_url: Option<String>,
+    pub media_type: String, // "audio" | "video" | "stream"
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub genre: Option<String>,
+    pub year: Option<i32>,
+    pub track_number: Option<i32>,
+    pub disc_number: Option<i32>,
+    pub series_name: Option<String>,
+    pub season_number: Option<i32>,
+    pub episode_number: Option<i32>,
+    pub duration_ms: i64,
+    pub file_size: i64,
+    pub bitrate: Option<i64>,
+    pub sample_rate: Option<i32>,
+    pub channels: Option<i32>,
+    pub video_width: Option<i32>,
+    pub video_height: Option<i32>,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+    pub container: Option<String>,
+    pub audio_tracks: Vec<AudioTrackInfo>,
+    pub subtitle_tracks: Vec<SubtitleTrackInfo>,
+    pub artwork_path: Option<String>,
+    pub dominant_color: Option<String>,
+    pub accent_color: Option<String>,
+    pub lyrics_path: Option<String>,
+    pub resume_position_ms: i64,
+    pub completed: bool,
+    pub play_count: i64,
+    pub is_favorite: bool,
+    pub last_played_at: Option<i64>,
+    pub added_at: i64,
+    pub file_mtime: Option<i64>,
+    pub needs_transcode: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryFolder {
+    pub id: String,
+    pub path: String,
+    pub kind: String, // "music" | "video" | "mixed"
+    pub watch_enabled: bool,
+    pub last_scanned_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub cover_path: Option<String>,
+    pub is_smart: bool,
+    pub smart_rule: Option<serde_json::Value>,
+    pub item_ids: Vec<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayHistoryEntry {
+    pub id: i64,
+    pub media_id: String,
+    pub played_at: i64,
+    pub duration_listened_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopArtistStat {
+    pub name: String,
+    pub plays: i64,
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TopGenreStat {
+    pub name: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyActivityStat {
+    pub day: String,
+    pub plays: i64,
+    pub minutes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InsightsData {
+    pub total_plays: i64,
+    pub total_duration_ms: i64,
+    pub total_audio_count: i64,
+    pub total_video_count: i64,
+    pub total_stream_count: i64,
+    pub top_artists: Vec<TopArtistStat>,
+    pub top_genres: Vec<TopGenreStat>,
+    pub recent_activity: Vec<DailyActivityStat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaServerInfo {
+    pub base_url: String,
+    pub token: String,
+    pub ffmpeg_available: bool,
+    pub ffmpeg_version: Option<String>,
+    pub hw_encoder: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanProgressEvent {
+    pub folder: String,
+    pub scanned_files: usize,
+    pub added_or_updated: usize,
+    pub current_file: Option<String>,
+    pub done: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoryboardInfo {
+    pub sprite_url: String,
+    pub interval_sec: f64,
+    pub columns: u32,
+    pub rows: u32,
+    pub frame_width: u32,
+    pub frame_height: u32,
+    pub total_frames: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsLookupResponse {
+    pub source: String, // "local" | "embedded" | "lrclib" | "none"
+    pub synced_lyrics: Option<String>,
+    pub plain_lyrics: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedM3uEntry {
+    pub title: String,
+    pub url: String,
+    pub group: Option<String>,
+    pub logo: Option<String>,
+}

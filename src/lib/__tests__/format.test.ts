@@ -1,0 +1,61 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildPlaybackUrl,
+  formatFileSize,
+  formatResolution,
+  formatTime,
+  isLosslessTrack,
+} from '../format';
+import type { MediaItem, MediaServerInfo } from '@/types/media';
+
+const SERVER: MediaServerInfo = {
+  baseUrl: 'http://127.0.0.1:45555',
+  token: 'secret-token',
+  ffmpegAvailable: true,
+};
+
+function makeMedia(partial: Partial<MediaItem>): MediaItem {
+  return {
+    id: 'm1',
+    mediaType: 'video',
+    title: 'Sample',
+    durationMs: 120000,
+    fileSize: 50_000_000,
+    audioTracks: [],
+    subtitleTracks: [],
+    resumePositionMs: 0,
+    completed: false,
+    playCount: 0,
+    isFavorite: false,
+    addedAt: 0,
+    ...partial,
+  };
+}
+
+describe('format & playback URL helpers', () => {
+  it('formats durations, file sizes, and resolutions cleanly', () => {
+    expect(formatTime(65)).toBe('1:05');
+    expect(formatTime(3661)).toBe('1:01:01');
+    expect(formatFileSize(1536 * 1024)).toBe('1.5 MB');
+    expect(formatResolution(3840, 2160)).toBe('4K UHD');
+    expect(formatResolution(1920, 1080)).toBe('1080p HD');
+  });
+
+  it('detects lossless tracks and builds direct vs FFmpeg transcode URLs', () => {
+    expect(isLosslessTrack(makeMedia({ mediaType: 'audio', audioCodec: 'flac' }))).toBe(true);
+    expect(isLosslessTrack(makeMedia({ mediaType: 'audio', audioCodec: 'mp3' }))).toBe(false);
+
+    const direct = buildPlaybackUrl(makeMedia({ needsTranscode: false }), SERVER);
+    expect(direct.isTranscoded).toBe(false);
+    expect(direct.url).toContain('/api/media/stream/m1');
+
+    const mkv = buildPlaybackUrl(makeMedia({ needsTranscode: true }), SERVER, {
+      startSec: 42,
+      audioTrackIndex: 1,
+    });
+    expect(mkv.isTranscoded).toBe(true);
+    expect(mkv.url).toContain('/api/media/transcode/m1');
+    expect(mkv.url).toContain('t=42.00');
+    expect(mkv.url).toContain('audio=1');
+  });
+});

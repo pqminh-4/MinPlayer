@@ -1,0 +1,180 @@
+import { create } from 'zustand';
+import type {
+  InsightsData,
+  LibraryFolder,
+  MediaItem,
+  MediaServerInfo,
+  PlayHistoryItem,
+  Playlist,
+  ScanProgressEvent,
+} from '@/types/media';
+import { tauriApi } from '@/lib/tauri';
+
+interface LibraryState {
+  serverInfo: MediaServerInfo | null;
+  items: MediaItem[];
+  folders: LibraryFolder[];
+  playlists: Playlist[];
+  history: PlayHistoryItem[];
+  insights: InsightsData | null;
+  scanProgress: ScanProgressEvent | null;
+  isLoading: boolean;
+
+  bootstrap: () => Promise<Record<string, string>>;
+  refreshLibrary: () => Promise<void>;
+  refreshFolders: () => Promise<void>;
+  refreshPlaylists: () => Promise<void>;
+  refreshInsights: () => Promise<void>;
+  setServerInfo: (info: MediaServerInfo) => void;
+  setScanProgress: (ev: ScanProgressEvent | null) => void;
+
+  addFolder: (path: string, kind: 'music' | 'video' | 'mixed') => Promise<void>;
+  removeFolder: (id: string) => Promise<void>;
+  rescanAll: () => Promise<number>;
+  importFiles: (paths: string[]) => Promise<MediaItem[]>;
+  addStream: (title: string, url: string, genre?: string) => Promise<MediaItem>;
+  deleteMediaItem: (id: string) => Promise<void>;
+  toggleFavorite: (mediaId: string) => Promise<boolean>;
+  updateItemResumeLocally: (mediaId: string, positionMs: number, completed: boolean) => void;
+  replaceItemLocally: (item: MediaItem) => void;
+
+  createPlaylist: (name: string, description?: string) => Promise<Playlist>;
+  deletePlaylist: (id: string) => Promise<void>;
+  addToPlaylist: (playlistId: string, mediaId: string) => Promise<void>;
+  removeFromPlaylist: (playlistId: string, mediaId: string) => Promise<void>;
+}
+
+export const useLibraryStore = create<LibraryState>((set, get) => ({
+  serverInfo: null,
+  items: [],
+  folders: [],
+  playlists: [],
+  history: [],
+  insights: null,
+  scanProgress: null,
+  isLoading: false,
+
+  bootstrap: async () => {
+    set({ isLoading: true });
+    try {
+      const [serverInfo, items, folders, playlists, settings] = await Promise.all([
+        tauriApi.getServerInfo(),
+        tauriApi.getLibrary(),
+        tauriApi.listFolders(),
+        tauriApi.listPlaylists(),
+        tauriApi.getAllSettings(),
+      ]);
+      set({ serverInfo, items, folders, playlists, isLoading: false });
+      return settings;
+    } catch {
+      set({ isLoading: false });
+      return {};
+    }
+  },
+
+  refreshLibrary: async () => {
+    const items = await tauriApi.getLibrary();
+    set({ items });
+  },
+
+  refreshFolders: async () => {
+    const folders = await tauriApi.listFolders();
+    set({ folders });
+  },
+
+  refreshPlaylists: async () => {
+    const playlists = await tauriApi.listPlaylists();
+    set({ playlists });
+  },
+
+  refreshInsights: async () => {
+    const [insights, rawHistory] = await Promise.all([
+      tauriApi.getInsights(),
+      tauriApi.getPlayHistory(80),
+    ]);
+    const map = new Map(get().items.map((i) => [i.id, i]));
+    const history = rawHistory.map((h) => ({ ...h, item: map.get(h.mediaId) }));
+    set({ insights, history });
+  },
+
+  setServerInfo: (serverInfo) => set({ serverInfo }),
+  setScanProgress: (scanProgress) => set({ scanProgress }),
+
+  addFolder: async (path, kind) => {
+    await tauriApi.addFolder(path, kind);
+    await get().refreshFolders();
+  },
+
+  removeFolder: async (id) => {
+    await tauriApi.removeFolder(id);
+    await Promise.all([get().refreshFolders(), get().refreshLibrary()]);
+  },
+
+  rescanAll: async () => {
+    const count = await tauriApi.rescanAllFolders();
+    await Promise.all([get().refreshFolders(), get().refreshLibrary()]);
+    return count;
+  },
+
+  importFiles: async (paths) => {
+    const imported = await tauriApi.importLocalFiles(paths);
+    await get().refreshLibrary();
+    return imported;
+  },
+
+  addStream: async (title, url, genre) => {
+    const item = await tauriApi.addStream(title, url, genre);
+    await get().refreshLibrary();
+    return item;
+  },
+
+  deleteMediaItem: async (id) => {
+    await tauriApi.deleteMediaItem(id);
+    set((s) => ({ items: s.items.filter((i) => i.id !== id) }));
+  },
+
+  toggleFavorite: async (mediaId) => {
+    const isFav = await tauriApi.toggleFavorite(mediaId);
+    set((s) => ({
+      items: s.items.map((i) => (i.id === mediaId ? { ...i, isFavorite: isFav } : i)),
+    }));
+    return isFav;
+  },
+
+  updateItemResumeLocally: (mediaId, positionMs, completed) => {
+    set((s) => ({
+      items: s.items.map((i) =>
+        i.id === mediaId
+          ? { ...i, resumePositionMs: positionMs, completed, lastPlayedAt: Date.now() }
+          : i,
+      ),
+    }));
+  },
+
+  replaceItemLocally: (updated) => {
+    set((s) => ({
+      items: s.items.map((i) => (i.id === updated.id ? updated : i)),
+    }));
+  },
+
+  createPlaylist: async (name, description) => {
+    const pl = await tauriApi.createPlaylist(name, description);
+    set((s) => ({ playlists: [pl, ...s.playlists] }));
+    return pl;
+  },
+
+  deletePlaylist: async (id) => {
+    await tauriApi.deletePlaylist(id);
+    set((s) => ({ playlists: s.playlists.filter((p) => p.id !== id) }));
+  },
+
+  addToPlaylist: async (playlistId, mediaId) => {
+    await tauriApi.addToPlaylist(playlistId, mediaId);
+    await get().refreshPlaylists();
+  },
+
+  removeFromPlaylist: async (playlistId, mediaId) => {
+    await tauriApi.removeFromPlaylist(playlistId, mediaId);
+    await get().refreshPlaylists();
+  },
+}));

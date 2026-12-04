@@ -1,0 +1,968 @@
+use crate::models::{
+    AudioTrackInfo, DailyActivityStat, InsightsData, LibraryFolder, MediaItem, PlayHistoryEntry,
+    Playlist, SubtitleTrackInfo, TopArtistStat, TopGenreStat,
+};
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct Database {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Database {
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, String> {
+        if let Some(parent) = path.as_ref().parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let conn = Connection::open(path).map_err(|e| format!("Failed to open SQLite: {e}"))?;
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self, String> {
+        let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+        let db = Self {
+            conn: Arc::new(Mutex::new(conn)),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            r#"
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS library_folders (
+                id TEXT PRIMARY KEY,
+                path TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL CHECK(kind IN ('music', 'video', 'mixed')),
+                watch_enabled INTEGER NOT NULL DEFAULT 1,
+                last_scanned_at INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS media_items (
+                id TEXT PRIMARY KEY,
+                file_path TEXT UNIQUE,
+                stream_url TEXT,
+                media_type TEXT NOT NULL CHECK(media_type IN ('audio', 'video', 'stream')),
+                title TEXT NOT NULL,
+                artist TEXT,
+                album TEXT,
+                album_artist TEXT,
+                genre TEXT,
+                year INTEGER,
+                track_number INTEGER,
+                disc_number INTEGER,
+                series_name TEXT,
+                season_number INTEGER,
+                episode_number INTEGER,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                bitrate INTEGER,
+                sample_rate INTEGER,
+                channels INTEGER,
+                video_width INTEGER,
+                video_height INTEGER,
+                video_codec TEXT,
+                audio_codec TEXT,
+                container TEXT,
+                audio_tracks_json TEXT NOT NULL DEFAULT '[]',
+                subtitle_tracks_json TEXT NOT NULL DEFAULT '[]',
+                artwork_path TEXT,
+                dominant_color TEXT,
+                accent_color TEXT,
+                lyrics_path TEXT,
+                resume_position_ms INTEGER NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0,
+                play_count INTEGER NOT NULL DEFAULT 0,
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                last_played_at INTEGER,
+                added_at INTEGER NOT NULL,
+                file_mtime INTEGER,
+                needs_transcode INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_media_type ON media_items(media_type);
+            CREATE INDEX IF NOT EXISTS idx_media_last_played ON media_items(last_played_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_media_added ON media_items(added_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_media_series ON media_items(series_name, season_number, episode_number);
+
+            CREATE TABLE IF NOT EXISTS playlists (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT,
+                cover_path TEXT,
+                is_smart INTEGER NOT NULL DEFAULT 0,
+                smart_rules_json TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS playlist_items (
+                playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                media_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL,
+                added_at INTEGER NOT NULL,
+                PRIMARY KEY (playlist_id, media_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS play_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                media_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+                played_at INTEGER NOT NULL,
+                duration_listened_ms INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_history_played_at ON play_history(played_at DESC);
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL
+            );
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS media_fts USING fts5(
+                media_id UNINDEXED,
+                title,
+                artist,
+                album,
+                series_name,
+                genre
+            );
+            "#,
+        )
+        .map_err(|e| format!("Schema init error: {e}"))?;
+        Ok(())
+    }
+
+    fn row_to_media_item(row: &Row<'_>) -> rusqlite::Result<MediaItem> {
+        let audio_json: String = row.get("audio_tracks_json")?;
+        let sub_json: String = row.get("subtitle_tracks_json")?;
+        let audio_tracks: Vec<AudioTrackInfo> =
+            serde_json::from_str(&audio_json).unwrap_or_default();
+        let subtitle_tracks: Vec<SubtitleTrackInfo> =
+            serde_json::from_str(&sub_json).unwrap_or_default();
+
+        Ok(MediaItem {
+            id: row.get("id")?,
+            file_path: row.get("file_path")?,
+            stream_url: row.get("stream_url")?,
+            media_type: row.get("media_type")?,
+            title: row.get("title")?,
+            artist: row.get("artist")?,
+            album: row.get("album")?,
+            album_artist: row.get("album_artist")?,
+            genre: row.get("genre")?,
+            year: row.get("year")?,
+            track_number: row.get("track_number")?,
+            disc_number: row.get("disc_number")?,
+            series_name: row.get("series_name")?,
+            season_number: row.get("season_number")?,
+            episode_number: row.get("episode_number")?,
+            duration_ms: row.get("duration_ms")?,
+            file_size: row.get("file_size")?,
+            bitrate: row.get("bitrate")?,
+            sample_rate: row.get("sample_rate")?,
+            channels: row.get("channels")?,
+            video_width: row.get("video_width")?,
+            video_height: row.get("video_height")?,
+            video_codec: row.get("video_codec")?,
+            audio_codec: row.get("audio_codec")?,
+            container: row.get("container")?,
+            audio_tracks,
+            subtitle_tracks,
+            artwork_path: row.get("artwork_path")?,
+            dominant_color: row.get("dominant_color")?,
+            accent_color: row.get("accent_color")?,
+            lyrics_path: row.get("lyrics_path")?,
+            resume_position_ms: row.get("resume_position_ms")?,
+            completed: row.get::<_, i32>("completed")? != 0,
+            play_count: row.get("play_count")?,
+            is_favorite: row.get::<_, i32>("is_favorite")? != 0,
+            last_played_at: row.get("last_played_at")?,
+            added_at: row.get("added_at")?,
+            file_mtime: row.get("file_mtime")?,
+            needs_transcode: row.get::<_, i32>("needs_transcode")? != 0,
+        })
+    }
+
+    pub fn upsert_media_item(&self, item: &MediaItem) -> Result<MediaItem, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let audio_json = serde_json::to_string(&item.audio_tracks).unwrap_or_else(|_| "[]".into());
+        let sub_json = serde_json::to_string(&item.subtitle_tracks).unwrap_or_else(|_| "[]".into());
+
+        // Preserve existing id & user stats if matching file_path already exists
+        let existing: Option<(String, i64, i32, i64, i32, Option<i64>, i64)> =
+            if let Some(ref fp) = item.file_path {
+                conn.query_row(
+                    "SELECT id, resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at FROM media_items WHERE file_path = ?1",
+                    params![fp],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| e.to_string())?
+            } else {
+                None
+            };
+
+        let mut merged = item.clone();
+        if let Some((eid, resume, comp, plays, fav, last_played, added)) = existing {
+            merged.id = eid;
+            merged.resume_position_ms = resume;
+            merged.completed = comp != 0;
+            merged.play_count = plays;
+            merged.is_favorite = fav != 0;
+            merged.last_played_at = last_played;
+            merged.added_at = added;
+        }
+
+        conn.execute(
+            r#"
+            INSERT INTO media_items (
+                id, file_path, stream_url, media_type, title, artist, album, album_artist,
+                genre, year, track_number, disc_number, series_name, season_number, episode_number,
+                duration_ms, file_size, bitrate, sample_rate, channels, video_width, video_height,
+                video_codec, audio_codec, container, audio_tracks_json, subtitle_tracks_json,
+                artwork_path, dominant_color, accent_color, lyrics_path,
+                resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at,
+                file_mtime, needs_transcode
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                ?9, ?10, ?11, ?12, ?13, ?14, ?15,
+                ?16, ?17, ?18, ?19, ?20, ?21, ?22,
+                ?23, ?24, ?25, ?26, ?27,
+                ?28, ?29, ?30, ?31,
+                ?32, ?33, ?34, ?35, ?36, ?37,
+                ?38, ?39
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                file_path = excluded.file_path,
+                stream_url = excluded.stream_url,
+                media_type = excluded.media_type,
+                title = excluded.title,
+                artist = excluded.artist,
+                album = excluded.album,
+                album_artist = excluded.album_artist,
+                genre = excluded.genre,
+                year = excluded.year,
+                track_number = excluded.track_number,
+                disc_number = excluded.disc_number,
+                series_name = excluded.series_name,
+                season_number = excluded.season_number,
+                episode_number = excluded.episode_number,
+                duration_ms = excluded.duration_ms,
+                file_size = excluded.file_size,
+                bitrate = excluded.bitrate,
+                sample_rate = excluded.sample_rate,
+                channels = excluded.channels,
+                video_width = excluded.video_width,
+                video_height = excluded.video_height,
+                video_codec = excluded.video_codec,
+                audio_codec = excluded.audio_codec,
+                container = excluded.container,
+                audio_tracks_json = excluded.audio_tracks_json,
+                subtitle_tracks_json = excluded.subtitle_tracks_json,
+                artwork_path = COALESCE(excluded.artwork_path, media_items.artwork_path),
+                dominant_color = COALESCE(excluded.dominant_color, media_items.dominant_color),
+                accent_color = COALESCE(excluded.accent_color, media_items.accent_color),
+                lyrics_path = COALESCE(excluded.lyrics_path, media_items.lyrics_path),
+                file_mtime = excluded.file_mtime,
+                needs_transcode = excluded.needs_transcode
+            "#,
+            params![
+                merged.id,
+                merged.file_path,
+                merged.stream_url,
+                merged.media_type,
+                merged.title,
+                merged.artist,
+                merged.album,
+                merged.album_artist,
+                merged.genre,
+                merged.year,
+                merged.track_number,
+                merged.disc_number,
+                merged.series_name,
+                merged.season_number,
+                merged.episode_number,
+                merged.duration_ms,
+                merged.file_size,
+                merged.bitrate,
+                merged.sample_rate,
+                merged.channels,
+                merged.video_width,
+                merged.video_height,
+                merged.video_codec,
+                merged.audio_codec,
+                merged.container,
+                audio_json,
+                sub_json,
+                merged.artwork_path,
+                merged.dominant_color,
+                merged.accent_color,
+                merged.lyrics_path,
+                merged.resume_position_ms,
+                if merged.completed { 1 } else { 0 },
+                merged.play_count,
+                if merged.is_favorite { 1 } else { 0 },
+                merged.last_played_at,
+                merged.added_at,
+                merged.file_mtime,
+                if merged.needs_transcode { 1 } else { 0 },
+            ],
+        )
+        .map_err(|e| format!("Failed to upsert media item: {e}"))?;
+
+        // Refresh FTS5 index
+        conn.execute("DELETE FROM media_fts WHERE media_id = ?1", params![merged.id])
+            .ok();
+        conn.execute(
+            "INSERT INTO media_fts (media_id, title, artist, album, series_name, genre) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                merged.id,
+                merged.title,
+                merged.artist.clone().unwrap_or_default(),
+                merged.album.clone().unwrap_or_default(),
+                merged.series_name.clone().unwrap_or_default(),
+                merged.genre.clone().unwrap_or_default(),
+            ],
+        )
+        .map_err(|e| format!("FTS insert error: {e}"))?;
+
+        Ok(merged)
+    }
+
+    pub fn get_file_mtime_map(&self) -> Result<HashMap<String, i64>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT file_path, COALESCE(file_mtime, 0) FROM media_items WHERE file_path IS NOT NULL")
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for row in rows.flatten() {
+            map.insert(row.0, row.1);
+        }
+        Ok(map)
+    }
+
+    pub fn get_all_media(&self, media_type: Option<&str>) -> Result<Vec<MediaItem>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut items = Vec::new();
+        if let Some(mt) = media_type {
+            let mut stmt = conn
+                .prepare("SELECT * FROM media_items WHERE media_type = ?1 ORDER BY added_at DESC, title COLLATE NOCASE ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![mt], Self::row_to_media_item)
+                .map_err(|e| e.to_string())?;
+            for r in rows.flatten() {
+                items.push(r);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare("SELECT * FROM media_items ORDER BY added_at DESC, title COLLATE NOCASE ASC")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], Self::row_to_media_item)
+                .map_err(|e| e.to_string())?;
+            for r in rows.flatten() {
+                items.push(r);
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn get_media_by_id(&self, id: &str) -> Result<Option<MediaItem>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT * FROM media_items WHERE id = ?1",
+            params![id],
+            Self::row_to_media_item,
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn delete_media_item(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM media_fts WHERE media_id = ?1", params![id])
+            .ok();
+        conn.execute("DELETE FROM media_items WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn update_media_artwork(
+        &self,
+        id: &str,
+        artwork_path: &str,
+        dominant_color: Option<&str>,
+        accent_color: Option<&str>,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE media_items SET artwork_path = ?2, dominant_color = COALESCE(?3, dominant_color), accent_color = COALESCE(?4, accent_color) WHERE id = ?1",
+            params![id, artwork_path, dominant_color, accent_color],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn search_media(&self, query: &str, limit: usize) -> Result<Vec<MediaItem>, String> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+
+        // Build safe FTS5 prefix query: sanitize special characters
+        let fts_tokens: Vec<String> = trimmed
+            .split_whitespace()
+            .map(|tok| {
+                let clean: String = tok
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_')
+                    .collect();
+                if clean.is_empty() {
+                    String::new()
+                } else {
+                    format!("\"{}\"*", clean)
+                }
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let mut results = Vec::new();
+        if !fts_tokens.is_empty() {
+            let fts_query = fts_tokens.join(" AND ");
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT m.* FROM media_fts f JOIN media_items m ON m.id = f.media_id WHERE media_fts MATCH ?1 ORDER BY bm25(media_fts) LIMIT ?2",
+            ) {
+                if let Ok(rows) = stmt.query_map(params![fts_query, limit as i64], Self::row_to_media_item) {
+                    for r in rows.flatten() {
+                        results.push(r);
+                    }
+                }
+            }
+        }
+
+        // Substring fallback if FTS returned nothing (handles symbols, partial middle strings)
+        if results.is_empty() {
+            let pattern = format!("%{}%", trimmed);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT * FROM media_items WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR series_name LIKE ?1 OR genre LIKE ?1 ORDER BY play_count DESC, title ASC LIMIT ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![pattern, limit as i64], Self::row_to_media_item)
+                .map_err(|e| e.to_string())?;
+            for r in rows.flatten() {
+                results.push(r);
+            }
+        }
+
+        Ok(results)
+    }
+
+    pub fn add_folder(&self, path: &str, kind: &str) -> Result<LibraryFolder, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let existing: Option<LibraryFolder> = conn
+            .query_row(
+                "SELECT id, path, kind, watch_enabled, last_scanned_at FROM library_folders WHERE path = ?1",
+                params![path],
+                |r| {
+                    Ok(LibraryFolder {
+                        id: r.get(0)?,
+                        path: r.get(1)?,
+                        kind: r.get(2)?,
+                        watch_enabled: r.get::<_, i32>(3)? != 0,
+                        last_scanned_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        if let Some(folder) = existing {
+            return Ok(folder);
+        }
+
+        let folder = LibraryFolder {
+            id: Uuid::new_v4().to_string(),
+            path: path.to_string(),
+            kind: kind.to_string(),
+            watch_enabled: true,
+            last_scanned_at: None,
+        };
+        conn.execute(
+            "INSERT INTO library_folders (id, path, kind, watch_enabled, last_scanned_at) VALUES (?1, ?2, ?3, 1, NULL)",
+            params![folder.id, folder.path, folder.kind],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(folder)
+    }
+
+    pub fn list_folders(&self) -> Result<Vec<LibraryFolder>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, path, kind, watch_enabled, last_scanned_at FROM library_folders ORDER BY path ASC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(LibraryFolder {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    kind: r.get(2)?,
+                    watch_enabled: r.get::<_, i32>(3)? != 0,
+                    last_scanned_at: r.get(4)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn remove_folder(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let folder_path: Option<String> = conn
+            .query_row(
+                "SELECT path FROM library_folders WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        conn.execute("DELETE FROM library_folders WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+
+        if let Some(fp) = folder_path {
+            let prefix = format!("{}%", fp);
+            conn.execute(
+                "DELETE FROM media_fts WHERE media_id IN (SELECT id FROM media_items WHERE file_path LIKE ?1)",
+                params![prefix],
+            )
+            .ok();
+            conn.execute(
+                "DELETE FROM media_items WHERE file_path LIKE ?1",
+                params![prefix],
+            )
+            .ok();
+        }
+        Ok(())
+    }
+
+    pub fn touch_folder_scanned(&self, folder_path: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
+        conn.execute(
+            "UPDATE library_folders SET last_scanned_at = ?1 WHERE path = ?2",
+            params![now, folder_path],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn update_resume_progress(
+        &self,
+        media_id: &str,
+        position_ms: i64,
+        completed: bool,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
+        conn.execute(
+            "UPDATE media_items SET resume_position_ms = ?2, completed = ?3, last_played_at = ?4 WHERE id = ?1",
+            params![media_id, position_ms, if completed { 1 } else { 0 }, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn record_play(&self, media_id: &str, duration_listened_ms: i64) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
+        conn.execute(
+            "UPDATE media_items SET play_count = play_count + 1, last_played_at = ?2 WHERE id = ?1",
+            params![media_id, now],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO play_history (media_id, played_at, duration_listened_ms) VALUES (?1, ?2, ?3)",
+            params![media_id, now, duration_listened_ms],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn toggle_favorite(&self, media_id: &str) -> Result<bool, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let current: i32 = conn
+            .query_row(
+                "SELECT is_favorite FROM media_items WHERE id = ?1",
+                params![media_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let next = if current == 0 { 1 } else { 0 };
+        conn.execute(
+            "UPDATE media_items SET is_favorite = ?2 WHERE id = ?1",
+            params![media_id, next],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(next != 0)
+    }
+
+    pub fn list_playlists(&self) -> Result<Vec<Playlist>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, name, description, cover_path, is_smart, smart_rules_json, created_at, updated_at FROM playlists ORDER BY updated_at DESC")
+            .map_err(|e| e.to_string())?;
+        let base_rows: Vec<Playlist> = stmt
+            .query_map([], |r| {
+                let smart_str: Option<String> = r.get(5)?;
+                let smart_rule = smart_str.and_then(|s| serde_json::from_str(&s).ok());
+                Ok(Playlist {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    description: r.get(2)?,
+                    cover_path: r.get(3)?,
+                    is_smart: r.get::<_, i32>(4)? != 0,
+                    smart_rule,
+                    item_ids: Vec::new(),
+                    created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect();
+
+        let mut item_stmt = conn
+            .prepare("SELECT media_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position ASC")
+            .map_err(|e| e.to_string())?;
+
+        let mut playlists = Vec::with_capacity(base_rows.len());
+        for mut pl in base_rows {
+            let ids: Vec<String> = item_stmt
+                .query_map(params![pl.id], |r| r.get(0))
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            pl.item_ids = ids;
+            playlists.push(pl);
+        }
+        Ok(playlists)
+    }
+
+    pub fn create_playlist(
+        &self,
+        name: &str,
+        description: Option<&str>,
+    ) -> Result<Playlist, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
+        let pl = Playlist {
+            id: Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            description: description.map(|s| s.to_string()),
+            cover_path: None,
+            is_smart: false,
+            smart_rule: None,
+            item_ids: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        conn.execute(
+            "INSERT INTO playlists (id, name, description, is_smart, created_at, updated_at) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![pl.id, pl.name, pl.description, pl.created_at, pl.updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(pl)
+    }
+
+    pub fn delete_playlist(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM playlists WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn add_item_to_playlist(&self, playlist_id: &str, media_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let max_pos: i32 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) FROM playlist_items WHERE playlist_id = ?1",
+                params![playlist_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(-1);
+        let now = Utc::now().timestamp_millis();
+        conn.execute(
+            "INSERT OR IGNORE INTO playlist_items (playlist_id, media_id, position, added_at) VALUES (?1, ?2, ?3, ?4)",
+            params![playlist_id, media_id, max_pos + 1, now],
+        )
+        .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE playlists SET updated_at = ?2 WHERE id = ?1",
+            params![playlist_id, now],
+        )
+        .ok();
+        Ok(())
+    }
+
+    pub fn remove_item_from_playlist(
+        &self,
+        playlist_id: &str,
+        media_id: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM playlist_items WHERE playlist_id = ?1 AND media_id = ?2",
+            params![playlist_id, media_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_play_history(&self, limit: usize) -> Result<Vec<PlayHistoryEntry>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, media_id, played_at, duration_listened_ms FROM play_history ORDER BY played_at DESC LIMIT ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                Ok(PlayHistoryEntry {
+                    id: r.get(0)?,
+                    media_id: r.get(1)?,
+                    played_at: r.get(2)?,
+                    duration_listened_ms: r.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
+    }
+
+    pub fn get_insights(&self) -> Result<InsightsData, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let total_plays: i64 = conn
+            .query_row("SELECT COALESCE(SUM(play_count), 0) FROM media_items", [], |r| r.get(0))
+            .unwrap_or(0);
+        let total_duration_ms: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(duration_listened_ms), 0) FROM play_history",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let total_audio_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM media_items WHERE media_type = 'audio'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let total_video_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM media_items WHERE media_type = 'video'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let total_stream_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM media_items WHERE media_type = 'stream'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+
+        let mut top_artists = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT COALESCE(artist, 'Unknown'), SUM(play_count) as p, SUM(play_count * duration_ms) FROM media_items WHERE media_type = 'audio' AND play_count > 0 GROUP BY COALESCE(artist, 'Unknown') ORDER BY p DESC LIMIT 8",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(TopArtistStat {
+                    name: r.get(0)?,
+                    plays: r.get(1)?,
+                    duration_ms: r.get(2)?,
+                })
+            }) {
+                top_artists = rows.flatten().collect();
+            }
+        }
+
+        let mut top_genres = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT COALESCE(NULLIF(TRIM(genre), ''), 'Khác'), COUNT(*) as c FROM media_items GROUP BY COALESCE(NULLIF(TRIM(genre), ''), 'Khác') ORDER BY c DESC LIMIT 8",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(TopGenreStat {
+                    name: r.get(0)?,
+                    count: r.get(1)?,
+                })
+            }) {
+                top_genres = rows.flatten().collect();
+            }
+        }
+
+        let mut recent_activity = Vec::new();
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT strftime('%Y-%m-%d', played_at / 1000, 'unixepoch', 'localtime') as d, COUNT(*), COALESCE(SUM(duration_listened_ms), 0) / 60000 FROM play_history GROUP BY d ORDER BY d DESC LIMIT 14",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok(DailyActivityStat {
+                    day: r.get(0)?,
+                    plays: r.get(1)?,
+                    minutes: r.get(2)?,
+                })
+            }) {
+                recent_activity = rows.flatten().collect();
+                recent_activity.reverse();
+            }
+        }
+
+        Ok(InsightsData {
+            total_plays,
+            total_duration_ms,
+            total_audio_count,
+            total_video_count,
+            total_stream_count,
+            top_artists,
+            top_genres,
+            recent_activity,
+        })
+    }
+
+    pub fn set_setting(&self, key: &str, value_json: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value_json) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![key, value_json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_all_settings(&self) -> Result<HashMap<String, String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT key, value_json FROM app_settings")
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for (k, v) in rows.flatten() {
+            map.insert(k, v);
+        }
+        Ok(map)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_audio(id: &str, title: &str, artist: &str) -> MediaItem {
+        MediaItem {
+            id: id.into(),
+            file_path: Some(format!("C:/Music/{id}.flac")),
+            stream_url: None,
+            media_type: "audio".into(),
+            title: title.into(),
+            artist: Some(artist.into()),
+            album: Some("Aurora Nights".into()),
+            album_artist: Some(artist.into()),
+            genre: Some("Ambient".into()),
+            year: Some(2025),
+            track_number: Some(1),
+            disc_number: Some(1),
+            series_name: None,
+            season_number: None,
+            episode_number: None,
+            duration_ms: 215_000,
+            file_size: 28_000_000,
+            bitrate: Some(980),
+            sample_rate: Some(48_000),
+            channels: Some(2),
+            video_width: None,
+            video_height: None,
+            video_codec: None,
+            audio_codec: Some("flac".into()),
+            container: Some("flac".into()),
+            audio_tracks: vec![],
+            subtitle_tracks: vec![],
+            artwork_path: None,
+            dominant_color: Some("#2dd4bf".into()),
+            accent_color: Some("#38bdf8".into()),
+            lyrics_path: None,
+            resume_position_ms: 0,
+            completed: false,
+            play_count: 0,
+            is_favorite: false,
+            last_played_at: None,
+            added_at: Utc::now().timestamp_millis(),
+            file_mtime: Some(1000),
+            needs_transcode: false,
+        }
+    }
+
+    #[test]
+    fn test_upsert_search_favorites_and_playlists() {
+        let db = Database::open_in_memory().unwrap();
+        let m1 = db
+            .upsert_media_item(&sample_audio("t1", "Ánh Sáng Cực Quang", "Minh Quân"))
+            .unwrap();
+        let _m2 = db
+            .upsert_media_item(&sample_audio("t2", "Nebula Horizon", "Luna Synth"))
+            .unwrap();
+
+        let fts_hits = db.search_media("Cực Quang", 10).unwrap();
+        assert_eq!(fts_hits.len(), 1);
+        assert_eq!(fts_hits[0].id, m1.id);
+
+        let fav = db.toggle_favorite(&m1.id).unwrap();
+        assert!(fav);
+        db.record_play(&m1.id, 180_000).unwrap();
+        db.update_resume_progress(&m1.id, 42_000, false).unwrap();
+
+        let reloaded = db.get_media_by_id(&m1.id).unwrap().unwrap();
+        assert!(reloaded.is_favorite);
+        assert_eq!(reloaded.play_count, 1);
+        assert_eq!(reloaded.resume_position_ms, 42_000);
+
+        let pl = db.create_playlist("Chill Đêm", Some("Nhạc đêm")).unwrap();
+        db.add_item_to_playlist(&pl.id, &m1.id).unwrap();
+        let all_pl = db.list_playlists().unwrap();
+        assert_eq!(all_pl.len(), 1);
+        assert_eq!(all_pl[0].item_ids, vec![m1.id.clone()]);
+
+        let insights = db.get_insights().unwrap();
+        assert_eq!(insights.total_plays, 1);
+        assert_eq!(insights.total_audio_count, 2);
+    }
+}

@@ -1,0 +1,322 @@
+@import "tailwindcss";
+
+:root {
+  --font-sans: "Be Vietnam Pro", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Be Vietnam Pro", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --aurora-bg: #05070e;
+  --aurora-1: 45 212 191;
+  --aurora-2: 56 189 248;
+  --aurora-3: 129 140 248;
+  --aurora-intensity: 1;
+
+  --glass-blur: 28px;
+  --glass-shell: rgba(8, 12, 22, 0.56);
+  --glass-card: rgba(16, 23, 40, 0.44);
+  --glass-card-hover: rgba(24, 34, 58, 0.58);
+  --glass-floating: rgba(10, 15, 28, 0.78);
+  --glass-border: rgba(255, 255, 255, 0.11);
+  --glass-border-strong: rgba(255, 255, 255, 0.2);
+  --glass-highlight: rgba(255, 255, 255, 0.2);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  color: #f1f5f9;
+  background: transparent;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* =========================================================
+   AURORA FROSTED GLASS SURFACE HIERARCHY
+   ========================================================= */
+
+.aurora-window-frame {
+  background: radial-gradient(circle at 20% 0%, rgba(var(--aurora-1) / 0.11), transparent 45%),
+    radial-gradient(circle at 85% 20%, rgba(var(--aurora-2) / 0.09), transparent 48%),
+    radial-gradient(circle at 50% 100%, rgba(var(--aurora-3) / 0.12), transparent 55%),
+    rgba(5, 7, 14, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.16),
+    0 24px 80px rgba(0, 0, 0, 0.65);
+}
+
+.aurora-shell {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.05) 0%,
+    var(--glass-shell) 18%,
+    rgba(6, 10, 20, 0.64) 100%
+  );
+  backdrop-filter: blur(var(--glass-blur)) saturate(165%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(165%);
+  border-color: var(--glass-border);
+}
+
+.aurora-card {
+  position: relative;
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.08) 0%,
+    var(--glass-card) 38%,
+    rgba(8, 12, 24, 0.56) 100%
+  );
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.85)) saturate(165%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.85)) saturate(165%);
+  border: 1px solid var(--glass-border);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.15),
+    0 12px 36px -12px rgba(0, 0, 0, 0.52);
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms ease,
+    background 240ms ease,
+    box-shadow 240ms ease;
+}
+
+.aurora-card-interactive:hover {
+  background: linear-gradient(
+    145deg,
+    rgba(var(--aurora-1) / 0.13) 0%,
+    var(--glass-card-hover) 45%,
+    rgba(10, 15, 28, 0.68) 100%
+  );
+  border-color: rgba(var(--aurora-1) / 0.36);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.25),
+    0 18px 42px -12px rgba(0, 0, 0, 0.65),
+    0 0 28px -8px rgba(var(--aurora-1) / 0.32);
+  transform: translateY(-2px);
+}
+
+.aurora-floating {
+  background: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.11) 0%,
+    var(--glass-floating) 28%,
+    rgba(7, 11, 22, 0.88) 100%
+  );
+  backdrop-filter: blur(calc(var(--glass-blur) * 1.35)) saturate(190%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 1.35)) saturate(190%);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.24),
+    0 24px 64px -12px rgba(0, 0, 0, 0.78),
+    0 0 42px -18px rgba(var(--aurora-2) / 0.34);
+}
+
+.aurora-pill {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  backdrop-filter: blur(16px);
+  transition: all 180ms ease;
+}
+
+.aurora-pill:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(var(--aurora-1) / 0.38);
+}
+
+.aurora-btn-primary {
+  background: linear-gradient(
+    135deg,
+    rgb(var(--aurora-1)) 0%,
+    rgb(var(--aurora-2)) 58%,
+    rgb(var(--aurora-3)) 100%
+  );
+  color: #040812;
+  font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    0 8px 28px -6px rgba(var(--aurora-1) / 0.55);
+  transition: transform 160ms ease, filter 160ms ease, box-shadow 160ms ease;
+}
+
+.aurora-btn-primary:hover {
+  filter: brightness(1.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 12px 32px -4px rgba(var(--aurora-2) / 0.65);
+}
+
+.aurora-btn-primary:active {
+  transform: scale(0.97);
+}
+
+.aurora-accent-text {
+  background: linear-gradient(
+    110deg,
+    rgb(var(--aurora-1)) 0%,
+    rgb(var(--aurora-2)) 50%,
+    rgb(var(--aurora-3)) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.aurora-active-nav {
+  background: linear-gradient(
+    115deg,
+    rgba(var(--aurora-1) / 0.22) 0%,
+    rgba(var(--aurora-2) / 0.14) 55%,
+    rgba(var(--aurora-3) / 0.1) 100%
+  );
+  border: 1px solid rgba(var(--aurora-1) / 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.2),
+    0 0 24px -8px rgba(var(--aurora-1) / 0.45);
+}
+
+/* =========================================================
+   LIVING AURORA RIBBON KEYFRAMES
+   ========================================================= */
+
+@keyframes auroraDriftA {
+  0%, 100% {
+    transform: translate3d(-6%, -4%, 0) rotate(0deg) scale(1);
+  }
+  33% {
+    transform: translate3d(8%, 6%, 0) rotate(12deg) scale(1.12);
+  }
+  66% {
+    transform: translate3d(-4%, 10%, 0) rotate(-8deg) scale(0.96);
+  }
+}
+
+@keyframes auroraDriftB {
+  0%, 100% {
+    transform: translate3d(6%, 4%, 0) rotate(0deg) scale(1.04);
+  }
+  40% {
+    transform: translate3d(-10%, -8%, 0) rotate(-14deg) scale(1.16);
+  }
+  75% {
+    transform: translate3d(5%, -5%, 0) rotate(9deg) scale(0.94);
+  }
+}
+
+@keyframes auroraDriftC {
+  0%, 100% {
+    transform: translate3d(0%, 6%, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-6%, -10%, 0) scale(1.14);
+  }
+}
+
+.animate-aurora-a {
+  animation: auroraDriftA 22s ease-in-out infinite;
+}
+
+.animate-aurora-b {
+  animation: auroraDriftB 28s ease-in-out infinite;
+}
+
+.animate-aurora-c {
+  animation: auroraDriftC 19s ease-in-out infinite;
+}
+
+/* =========================================================
+   CUSTOM RANGE SLIDERS (LUMINOUS AURORA TRACK)
+   ========================================================= */
+
+input[type="range"].aurora-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].aurora-slider::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+input[type="range"].aurora-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -4.5px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid rgb(var(--aurora-1));
+  box-shadow: 0 0 12px rgba(var(--aurora-1) / 0.8);
+  transition: transform 140ms ease;
+}
+
+input[type="range"].aurora-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.18);
+}
+
+/* Vertical EQ slider */
+input[type="range"].aurora-eq-slider {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  -webkit-appearance: slider-vertical;
+  width: 26px;
+  height: 140px;
+  accent-color: rgb(var(--aurora-1));
+  cursor: pointer;
+}
+
+/* =========================================================
+   CUSTOM SCROLLBAR
+   ========================================================= */
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--aurora-1) / 0.45);
+}
+
+/* Subtle film grain to banish gradient banding */
+.aurora-grain {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 0);
+  background-size: 3px 3px;
+  opacity: 0.28;
+  pointer-events: none;
+}
+
+/* Tauri drag region helper */
+[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}

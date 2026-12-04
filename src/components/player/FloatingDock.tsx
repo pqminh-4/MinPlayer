@@ -1,0 +1,325 @@
+import {
+  AudioWaveform,
+  Film,
+  Heart,
+  ListMusic,
+  Maximize2,
+  Mic2,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Sliders,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { usePlayerStore, isVideoLikeItem } from '@/store/usePlayerStore';
+import { useUIStore } from '@/store/useUIStore';
+import { useLibraryStore } from '@/store/useLibraryStore';
+import { ArtworkThumb } from '@/components/common/ArtworkThumb';
+import { AudioVisualizer } from './AudioVisualizer';
+import { formatTime, isLosslessTrack } from '@/lib/format';
+import type { VisualizerMode } from '@/types/media';
+
+const VIS_ORDER: VisualizerMode[] = ['ribbon', 'bars', 'orb', 'off'];
+
+export function FloatingDock() {
+  const {
+    currentItem,
+    isPlaying,
+    currentTime,
+    duration,
+    volume,
+    muted,
+    shuffle,
+    repeat,
+    visualizerMode,
+    abLoop,
+    togglePlay,
+    playNext,
+    playPrev,
+    seek,
+    setVolume,
+    toggleMute,
+    toggleShuffle,
+    cycleRepeat,
+    setVisualizerMode,
+  } = usePlayerStore();
+
+  const {
+    eqOpen,
+    setEqOpen,
+    queueOpen,
+    setQueueOpen,
+    nowPlayingOpen,
+    setNowPlayingOpen,
+    setCinemaOpen,
+  } = useUIStore();
+
+  const { toggleFavorite, items } = useLibraryStore();
+
+  const liveItem = currentItem
+    ? items.find((i) => i.id === currentItem.id) ?? currentItem
+    : null;
+  const isVideo = liveItem ? isVideoLikeItem(liveItem) : false;
+  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+
+  const cycleVisualizer = () => {
+    const idx = VIS_ORDER.indexOf(visualizerMode);
+    setVisualizerMode(VIS_ORDER[(idx + 1) % VIS_ORDER.length]);
+  };
+
+  const openImmersiveStage = () => {
+    if (!liveItem) return;
+    if (isVideo) setCinemaOpen(true);
+    else setNowPlayingOpen(!nowPlayingOpen);
+  };
+
+  return (
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-4 pb-3.5">
+      <div className="aurora-floating pointer-events-auto relative mx-auto flex h-[78px] max-w-[1440px] items-center justify-between gap-4 overflow-hidden rounded-2xl px-4">
+        {/* Subtle ambient visualizer ribbon behind dock */}
+        {liveItem && visualizerMode !== 'off' && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-11 opacity-28">
+            <AudioVisualizer
+              mode={visualizerMode === 'orb' ? 'ribbon' : visualizerMode}
+              isPlaying={isPlaying}
+              compact
+              className="h-full w-full"
+            />
+          </div>
+        )}
+
+        {/* Left: Current Media Info */}
+        <div className="relative z-10 flex w-[28%] min-w-[200px] items-center gap-3">
+          {liveItem ? (
+            <>
+              <button
+                onClick={openImmersiveStage}
+                className="group relative shrink-0 overflow-hidden rounded-xl transition hover:scale-105"
+                title="Mở toàn màn hình"
+              >
+                <ArtworkThumb item={liveItem} className="h-12 w-12" />
+                <div className="absolute inset-0 flex items-center justify-center bg-black/45 opacity-0 transition group-hover:opacity-100">
+                  {isVideo ? <Film size={16} /> : <Maximize2 size={15} />}
+                </div>
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={openImmersiveStage}
+                    className="truncate text-left text-sm font-semibold text-white hover:underline"
+                  >
+                    {liveItem.title}
+                  </button>
+                  {isLosslessTrack(liveItem) && (
+                    <span className="shrink-0 rounded bg-cyan-400/20 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-cyan-200 uppercase">
+                      Hi-Res
+                    </span>
+                  )}
+                </div>
+                <p className="truncate text-xs text-slate-300/80">
+                  {liveItem.artist ||
+                    liveItem.seriesName ||
+                    (liveItem.mediaType === 'stream' ? 'Online Stream' : 'MinPlayer')}
+                </p>
+              </div>
+              <button
+                onClick={() => void toggleFavorite(liveItem.id)}
+                className={`shrink-0 rounded-lg p-1.5 transition hover:bg-white/10 ${
+                  liveItem.isFavorite ? 'text-rose-400' : 'text-slate-400 hover:text-white'
+                }`}
+                title="Yêu thích"
+              >
+                <Heart size={16} fill={liveItem.isFavorite ? 'currentColor' : 'none'} />
+              </button>
+            </>
+          ) : (
+            <div className="flex items-center gap-3 text-slate-400">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-white/5">
+                <AudioWaveform size={18} className="text-slate-500" />
+              </div>
+              <div className="text-xs">
+                <div className="font-medium text-slate-300">Chưa phát nội dung</div>
+                <div className="text-[11px] text-slate-500">Chọn bài hát, phim hoặc thả tệp</div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Center: Transport & Luminous Scrub Bar */}
+        <div className="relative z-10 flex flex-1 flex-col items-center gap-1.5">
+          <div className="flex items-center gap-2.5">
+            <button
+              onClick={toggleShuffle}
+              className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
+                shuffle ? 'text-[rgb(var(--aurora-1))]' : 'text-slate-400 hover:text-white'
+              }`}
+              title="Trộn bài (Shuffle)"
+            >
+              <Shuffle size={15} />
+            </button>
+            <button
+              onClick={() => void playPrev()}
+              disabled={!liveItem}
+              className="rounded-lg p-1.5 text-slate-200 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+              title="Trước"
+            >
+              <SkipBack size={18} fill="currentColor" />
+            </button>
+
+            <button
+              onClick={() => void togglePlay()}
+              disabled={!liveItem}
+              className="aurora-btn-primary flex h-10 w-10 items-center justify-center rounded-full disabled:opacity-40"
+              title="Phát / Tạm dừng (Space)"
+            >
+              {isPlaying ? (
+                <Pause size={18} fill="currentColor" />
+              ) : (
+                <Play size={18} fill="currentColor" className="ml-0.5" />
+              )}
+            </button>
+
+            <button
+              onClick={() => void playNext(false)}
+              disabled={!liveItem}
+              className="rounded-lg p-1.5 text-slate-200 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+              title="Tiếp theo"
+            >
+              <SkipForward size={18} fill="currentColor" />
+            </button>
+            <button
+              onClick={cycleRepeat}
+              className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
+                repeat !== 'off' ? 'text-[rgb(var(--aurora-1))]' : 'text-slate-400 hover:text-white'
+              }`}
+              title={`Lặp lại: ${repeat}`}
+            >
+              {repeat === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
+            </button>
+          </div>
+
+          <div className="flex w-full max-w-xl items-center gap-2.5">
+            <span className="font-mono-num w-11 text-right text-[11px] text-slate-300/90">
+              {formatTime(currentTime)}
+            </span>
+            <div className="relative flex flex-1 items-center">
+              <div className="pointer-events-none absolute inset-x-0 h-[5px] overflow-hidden rounded-full bg-white/12">
+                <div
+                  className="h-full rounded-full transition-[width] duration-100"
+                  style={{
+                    width: `${progressPct}%`,
+                    background:
+                      'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
+                  }}
+                />
+                {abLoop.a !== null && duration > 0 && (
+                  <div
+                    className="absolute top-0 bottom-0 bg-amber-400/70"
+                    style={{
+                      left: `${(abLoop.a / duration) * 100}%`,
+                      width:
+                        abLoop.b !== null
+                          ? `${((abLoop.b - abLoop.a) / duration) * 100}%`
+                          : '3px',
+                    }}
+                  />
+                )}
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={duration || 1}
+                step={0.1}
+                value={Math.min(duration || 1, currentTime)}
+                disabled={!liveItem || duration <= 0}
+                onChange={(e) => seek(parseFloat(e.target.value))}
+                className="aurora-slider relative z-10 w-full"
+              />
+            </div>
+            <span className="font-mono-num w-11 text-[11px] text-slate-400">
+              {duration > 0 ? formatTime(duration) : 'LIVE'}
+            </span>
+          </div>
+        </div>
+
+        {/* Right: Lyrics, EQ, Visualizer, Queue & 200% Volume */}
+        <div className="relative z-10 flex w-[28%] min-w-[210px] items-center justify-end gap-1.5">
+          {liveItem && !isVideo && (
+            <button
+              onClick={() => setNowPlayingOpen(!nowPlayingOpen)}
+              title="Lời bài hát & Now Playing"
+              className={`rounded-lg p-2 transition hover:bg-white/10 ${
+                nowPlayingOpen ? 'bg-white/12 text-[rgb(var(--aurora-1))]' : 'text-slate-300'
+              }`}
+            >
+              <Mic2 size={15} />
+            </button>
+          )}
+
+          <button
+            onClick={cycleVisualizer}
+            title={`Chế độ sóng nhạc: ${visualizerMode}`}
+            className={`rounded-lg p-2 transition hover:bg-white/10 ${
+              visualizerMode !== 'off' ? 'text-[rgb(var(--aurora-2))]' : 'text-slate-400'
+            }`}
+          >
+            <AudioWaveform size={15} />
+          </button>
+
+          <button
+            onClick={() => setEqOpen(!eqOpen)}
+            title="Equalizer 10 băng tần"
+            className={`rounded-lg p-2 transition hover:bg-white/10 ${
+              eqOpen ? 'bg-white/12 text-[rgb(var(--aurora-1))]' : 'text-slate-300'
+            }`}
+          >
+            <Sliders size={15} />
+          </button>
+
+          <button
+            onClick={() => setQueueOpen(!queueOpen)}
+            title="Danh sách chờ (Queue)"
+            className={`rounded-lg p-2 transition hover:bg-white/10 ${
+              queueOpen ? 'bg-white/12 text-[rgb(var(--aurora-1))]' : 'text-slate-300'
+            }`}
+          >
+            <ListMusic size={15} />
+          </button>
+
+          {/* Volume with 200% Boost */}
+          <div className="ml-1 flex items-center gap-1.5">
+            <button
+              onClick={toggleMute}
+              className="rounded-lg p-1.5 text-slate-300 transition hover:bg-white/10 hover:text-white"
+              title="Tắt / Bật âm thanh (M)"
+            >
+              {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+            </button>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.02}
+              value={muted ? 0 : volume}
+              onChange={(e) => setVolume(parseFloat(e.target.value))}
+              className="aurora-slider w-20"
+              title={`Âm lượng: ${Math.round((muted ? 0 : volume) * 100)}% (hỗ trợ boost 200%)`}
+            />
+            <span
+              className={`font-mono-num w-9 text-right text-[10px] ${
+                volume > 1.05 ? 'font-semibold text-amber-300' : 'text-slate-400'
+              }`}
+            >
+              {Math.round((muted ? 0 : volume) * 100)}%
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

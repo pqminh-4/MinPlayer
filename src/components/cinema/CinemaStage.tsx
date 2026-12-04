@@ -1,0 +1,1168 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Hls from 'hls.js';
+import { AnimatePresence, motion } from 'framer-motion';
+import {
+  ArrowLeft,
+  Camera,
+  Captions,
+  FastForward,
+  Gauge,
+  Languages,
+  Maximize,
+  Minimize,
+  Pause,
+  PictureInPicture2,
+  Play,
+  Ratio,
+  Repeat,
+  Rewind,
+  Sliders,
+  Sparkles,
+  Subtitles,
+  Upload,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { usePlayerStore, isVideoLikeItem } from '@/store/usePlayerStore';
+import { useLibraryStore } from '@/store/useLibraryStore';
+import { useUIStore } from '@/store/useUIStore';
+import { audioEngine } from '@/lib/audioEngine';
+import {
+  buildPlaybackUrl,
+  buildStoryboardMetaUrl,
+  buildSubtitleUrl,
+  formatResolution,
+  formatTime,
+} from '@/lib/format';
+import { getActiveSubtitleCues, parseSubtitleAuto } from '@/lib/subtitleParser';
+import { tauriApi } from '@/lib/tauri';
+import { getTranslations } from '@/i18n/translations';
+import type { AspectRatioMode, StoryboardInfo, SubtitleCue } from '@/types/media';
+
+const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+const ASPECTS: { id: AspectRatioMode; label: string }[] = [
+  { id: 'contain', label: 'Fit' },
+  { id: 'cover', label: 'Fill' },
+  { id: '16:9', label: '16:9' },
+  { id: '21:9', label: '21:9' },
+  { id: '4:3', label: '4:3' },
+];
+
+export function CinemaStage() {
+  const {
+    currentItem,
+    isPlaying,
+    currentTime,
+    duration,
+    volume,
+    muted,
+    playbackRate,
+    ambilightEnabled,
+    aspectRatio,
+    abLoop,
+    activeAudioTrack,
+    activeSubtitleTrack,
+    customSubtitles,
+    customSubtitleLabel,
+    subtitleStyle,
+    pendingVideoSeek,
+    setIsPlayingExternal,
+    setProgressExternal,
+    clearPendingVideoSeek,
+    setVolume,
+    toggleMute,
+    setPlaybackRate,
+    setAmbilightEnabled,
+    setAspectRatio,
+    setAbLoopPoint,
+    setActiveAudioTrack,
+    setActiveSubtitleTrack,
+    setCustomSubtitles,
+    updateSubtitleStyle,
+    playMedia,
+  } = usePlayerStore();
+
+  const { serverInfo, items, updateItemResumeLocally } = useLibraryStore();
+  const {
+    cinemaOpen,
+    setCinemaOpen,
+    setEqOpen,
+    setAmbilightColors,
+    showToast,
+    language,
+  } = useUIStore();
+  const t = getTranslations(language);
+
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const ambilightCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const hudTimerRef = useRef<number | null>(null);
+
+  const [hudVisible, setHudVisible] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isTranscoded, setIsTranscoded] = useState(false);
+  const [transcodeOffset, setTranscodeOffset] = useState(0);
+  const [loadedCues, setLoadedCues] = useState<SubtitleCue[]>([]);
+  const [storyboard, setStoryboard] = useState<StoryboardInfo | null>(null);
+  const [hoverInfo, setHoverInfo] = useState<{ sec: number; xPct: number } | null>(null);
+  const [openMenu, setOpenMenu] = useState<'none' | 'sub' | 'audio' | 'speed' | 'aspect'>('none');
+  const [nextEpDismissed, setNextEpDismissed] = useState(false);
+  const [localAmbilightRgb, setLocalAmbilightRgb] = useState<[string, string, string] | null>(null);
+
+  const isVideo = currentItem ? isVideoLikeItem(currentItem) : false;
+  const active = cinemaOpen && currentItem && isVideo;
+
+  // Find next episode if watching a TV series
+  const nextEpisode = useMemo(() => {
+    if (!currentItem?.seriesName) return null;
+    const sameSeries = items
+      .filter(
+        (i) =>
+          i.mediaType === 'video' &&
+          i.seriesName?.toLowerCase() === currentItem.seriesName?.toLowerCase(),
+      )
+      .sort((a, b) => {
+        const sA = a.seasonNumber ?? 0;
+        const sB = b.seasonNumber ?? 0;
+        if (sA !== sB) return sA - sB;
+        return (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0);
+      });
+    const idx = sameSeries.findIndex((i) => i.id === currentItem.id);
+    return idx >= 0 && idx + 1 < sameSeries.length ? sameSeries[idx + 1] : null;
+  }, [currentItem, items]);
+
+  const wakeHud = useCallback(() => {
+    setHudVisible(true);
+    if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
+    hudTimerRef.current = window.setTimeout(() => {
+      if (usePlayerStore.getState().isPlaying) {
+        setHudVisible(false);
+        setOpenMenu('none');
+      }
+    }, 2800);
+  }, []);
+
+  // Load media source (Direct / HLS.js / FFmpeg Smart Transcode)
+  const loadVideoSource = useCallback(
+    (startSec: number, audioTrackIdx: number) => {
+      const video = videoRef.current;
+      if (!video || !currentItem) return;
+
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+
+      const { url, isTranscoded: transcoded, isHls } = buildPlaybackUrl(currentItem, serverInfo, {
+        startSec,
+        audioTrackIndex: audioTrackIdx,
+      });
+      if (!url) return;
+
+      setIsTranscoded(transcoded);
+      setTranscodeOffset(transcoded ? startSec : 0);
+
+      // Attach video element into shared Web Audio DSP graph (10-band EQ + 200% boost!)
+      audioEngine.attachVideoElement(video);
+      audioEngine.setVolume(usePlayerStore.getState().volume);
+      audioEngine.setMuted(usePlayerStore.getState().muted);
+      video.playbackRate = usePlayerStore.getState().playbackRate;
+
+      if (isHls && Hls.isSupported()) {
+        const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
+        hls.loadSource(url);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          void video.play().catch(() => {});
+        });
+        hlsRef.current = hls;
+      } else {
+        video.src = url;
+        video.load();
+        const onLoaded = () => {
+          if (!transcoded && startSec > 0.5 && Number.isFinite(video.duration)) {
+            video.currentTime = Math.min(video.duration - 1, startSec);
+          }
+          void video.play().catch(() => {});
+        };
+        video.addEventListener('loadedmetadata', onLoaded, { once: true });
+      }
+    },
+    [currentItem, serverInfo],
+  );
+
+  // Trigger initial load when movie or audio track changes
+  useEffect(() => {
+    if (!active || !currentItem) return;
+    setNextEpDismissed(false);
+    setStoryboard(null);
+    const resumeSec =
+      !currentItem.completed && currentItem.resumePositionMs > 3000
+        ? currentItem.resumePositionMs / 1000
+        : 0;
+    loadVideoSource(resumeSec, activeAudioTrack);
+
+    // Fetch hover storyboard thumbnails lazily for local videos
+    if (currentItem.mediaType === 'video' && currentItem.filePath) {
+      const sbUrl = buildStoryboardMetaUrl(currentItem.id, serverInfo);
+      if (sbUrl) {
+        fetch(sbUrl)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data: StoryboardInfo | null) => {
+            if (data) setStoryboard(data);
+          })
+          .catch(() => {});
+      }
+    }
+
+    return () => {
+      if (hlsRef.current) {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
+    };
+  }, [active, currentItem?.id, activeAudioTrack]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Sync play/pause state to HTMLVideoElement
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!active || !video) return;
+    if (isPlaying && video.paused) {
+      audioEngine.ensureGraph();
+      void video.play().catch(() => {});
+    } else if (!isPlaying && !video.paused) {
+      video.pause();
+    }
+  }, [active, isPlaying]);
+
+  // Sync playback rate
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate]);
+
+  // Handle external seek requests (from Mini-Player / A-B loop / shortcuts)
+  const performVideoSeek = useCallback(
+    (targetSec: number) => {
+      const video = videoRef.current;
+      if (!video || !currentItem) return;
+      const clamped = Math.max(0, Math.min(duration || targetSec, targetSec));
+      if (isTranscoded) {
+        loadVideoSource(clamped, activeAudioTrack);
+      } else {
+        video.currentTime = clamped;
+      }
+      setProgressExternal(clamped, duration);
+    },
+    [activeAudioTrack, currentItem, duration, isTranscoded, loadVideoSource, setProgressExternal],
+  );
+
+  useEffect(() => {
+    if (pendingVideoSeek !== null && active) {
+      performVideoSeek(pendingVideoSeek);
+      clearPendingVideoSeek();
+    }
+  }, [pendingVideoSeek, active, performVideoSeek, clearPendingVideoSeek]);
+
+  // Load selected subtitle track (embedded or external sidecar)
+  useEffect(() => {
+    if (!active || !currentItem) {
+      setLoadedCues([]);
+      return;
+    }
+    if (activeSubtitleTrack === -1) {
+      setLoadedCues(customSubtitles);
+      return;
+    }
+    if (activeSubtitleTrack === null) {
+      setLoadedCues([]);
+      return;
+    }
+    const trackMeta = currentItem.subtitleTracks.find((s) => s.index === activeSubtitleTrack);
+    const subUrl = buildSubtitleUrl(currentItem.id, activeSubtitleTrack, serverInfo);
+    if (!subUrl) return;
+
+    fetch(subUrl)
+      .then((r) => (r.ok ? r.text() : ''))
+      .then((text) => {
+        if (text) {
+          setLoadedCues(parseSubtitleAuto(text, trackMeta?.codec));
+        } else {
+          setLoadedCues([]);
+        }
+      })
+      .catch(() => setLoadedCues([]));
+  }, [active, currentItem, activeSubtitleTrack, customSubtitles, serverInfo]);
+
+  // Real-Time Ambient Glow (Ambilight) sampler (~8fps offscreen 16x9 canvas)
+  useEffect(() => {
+    if (!active || !ambilightEnabled || !isPlaying) {
+      if (!ambilightEnabled) {
+        setLocalAmbilightRgb(null);
+        setAmbilightColors(null);
+      }
+      return;
+    }
+
+    if (!ambilightCanvasRef.current) {
+      const c = document.createElement('canvas');
+      c.width = 16;
+      c.height = 9;
+      ambilightCanvasRef.current = c;
+    }
+    const canvas = ambilightCanvasRef.current;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+
+    let ema1 = [45, 212, 191];
+    let ema2 = [56, 189, 248];
+    let ema3 = [129, 140, 248];
+
+    const timer = window.setInterval(() => {
+      const video = videoRef.current;
+      if (!video || video.readyState < 2 || video.paused) return;
+      try {
+        ctx.drawImage(video, 0, 0, 16, 9);
+        const data = ctx.getImageData(0, 0, 16, 9).data;
+
+        const avgRegion = (x0: number, x1: number, y0: number, y1: number) => {
+          let r = 0, g = 0, b = 0, n = 0;
+          for (let y = y0; y < y1; y++) {
+            for (let x = x0; x < x1; x++) {
+              const i = (y * 16 + x) * 4;
+              r += data[i];
+              g += data[i + 1];
+              b += data[i + 2];
+              n++;
+            }
+          }
+          return n > 0 ? [r / n, g / n, b / n] : [45, 212, 191];
+        };
+
+        const left = avgRegion(0, 4, 0, 9);
+        const top = avgRegion(4, 12, 0, 3);
+        const right = avgRegion(12, 16, 0, 9);
+
+        const blend = (prev: number[], next: number[]) =>
+          prev.map((v, i) => v * 0.78 + Math.min(255, next[i] * 1.18) * 0.22);
+
+        ema1 = blend(ema1, left);
+        ema2 = blend(ema2, top);
+        ema3 = blend(ema3, right);
+
+        const toStr = (arr: number[]) =>
+          `${Math.round(arr[0])} ${Math.round(arr[1])} ${Math.round(arr[2])}`;
+        const triple: [string, string, string] = [toStr(ema1), toStr(ema2), toStr(ema3)];
+        setLocalAmbilightRgb(triple);
+        setAmbilightColors(triple);
+      } catch {
+        // Remote non-CORS HLS stream may taint canvas; silently fall back to Aurora theme
+      }
+    }, 160);
+
+    return () => {
+      window.clearInterval(timer);
+      setAmbilightColors(null);
+    };
+  }, [active, ambilightEnabled, isPlaying, setAmbilightColors]);
+
+  // Persist watch progress every 5s
+  useEffect(() => {
+    if (!active || !currentItem || currentItem.mediaType !== 'video') return;
+    const id = window.setInterval(() => {
+      const s = usePlayerStore.getState();
+      if (s.currentItem?.id === currentItem.id && s.currentTime > 2) {
+        const posMs = Math.floor(s.currentTime * 1000);
+        const completed = s.duration > 0 && s.currentTime / s.duration >= 0.94;
+        void tauriApi.updateResumeProgress(currentItem.id, posMs, completed);
+        updateItemResumeLocally(currentItem.id, posMs, completed);
+      }
+    }, 5000);
+    return () => {
+      window.clearInterval(id);
+      const s = usePlayerStore.getState();
+      if (s.currentItem?.id === currentItem.id && s.currentTime > 2) {
+        const posMs = Math.floor(s.currentTime * 1000);
+        const completed = s.duration > 0 && s.currentTime / s.duration >= 0.94;
+        void tauriApi.updateResumeProgress(currentItem.id, posMs, completed);
+        updateItemResumeLocally(currentItem.id, posMs, completed);
+      }
+    };
+  }, [active, currentItem, updateItemResumeLocally]);
+
+  // Cinema keyboard shortcuts (F fullscreen, S screenshot, G/H sub delay, ,/. frame step, Arrows)
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (e.key === 'Escape') {
+        if (isFullscreen) toggleFullscreen();
+        else handleCloseCinema();
+      } else if (e.key === 'g' || e.key === 'G') {
+        updateSubtitleStyle({ delayMs: subtitleStyle.delayMs - 100 });
+        showToast(`Phụ đề: ${subtitleStyle.delayMs - 100} ms`, 'info');
+      } else if (e.key === 'h' || e.key === 'H') {
+        updateSubtitleStyle({ delayMs: subtitleStyle.delayMs + 100 });
+        showToast(`Phụ đề: +${subtitleStyle.delayMs + 100} ms`, 'info');
+      } else if (e.key === 's' || e.key === 'S') {
+        void handleCaptureScreenshot();
+      } else if (e.key === '.' && videoRef.current) {
+        videoRef.current.pause();
+        setIsPlayingExternal(false);
+        performVideoSeek(currentTime + 1 / 24);
+      } else if (e.key === ',' && videoRef.current) {
+        videoRef.current.pause();
+        setIsPlayingExternal(false);
+        performVideoSeek(Math.max(0, currentTime - 1 / 24));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        performVideoSeek(currentTime + (e.shiftKey ? 30 : 10));
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        performVideoSeek(Math.max(0, currentTime - (e.shiftKey ? 30 : 10)));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const toggleFullscreen = () => {
+    const next = !isFullscreen;
+    setIsFullscreen(next);
+    tauriApi.windowControls.setFullscreen(next);
+  };
+
+  const handleCloseCinema = () => {
+    if (isFullscreen) {
+      setIsFullscreen(false);
+      tauriApi.windowControls.setFullscreen(false);
+    }
+    if (videoRef.current) {
+      videoRef.current.pause();
+    }
+    setIsPlayingExternal(false);
+    setAmbilightColors(null);
+    setCinemaOpen(false);
+  };
+
+  const handleCaptureScreenshot = async () => {
+    const video = videoRef.current;
+    if (!video || !currentItem || video.videoWidth === 0) return;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = video.videoWidth;
+      canvas.height = video.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/png');
+      const savedPath = await tauriApi.saveVideoScreenshot(dataUrl, currentItem.title);
+      showToast(`${t.cinema.screenshotSaved}: ${savedPath}`, 'success');
+    } catch (err) {
+      showToast(`Không thể chụp khung hình: ${String(err)}`, 'error');
+    }
+  };
+
+  const handleLoadExternalSubtitle = async () => {
+    const file = await tauriApi.pickSubtitleFile();
+    if (!file) return;
+    try {
+      const raw = await tauriApi.readTextFile(file);
+      const ext = file.split('.').pop();
+      const cues = parseSubtitleAuto(raw, ext);
+      const label = file.split(/[\\/]/).pop() || 'External Sub';
+      setCustomSubtitles(cues, label);
+      setOpenMenu('none');
+      showToast(`Đã nạp phụ đề "${label}" (${cues.length} dòng)`, 'success');
+    } catch (e) {
+      showToast(String(e), 'error');
+    }
+  };
+
+  const handleTogglePiP = async () => {
+    const video = videoRef.current;
+    if (!video) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (document.pictureInPictureEnabled) {
+        await video.requestPictureInPicture();
+      }
+    } catch {
+      void tauriApi.toggleMiniPlayer();
+    }
+  };
+
+  const activeCues = useMemo(
+    () => getActiveSubtitleCues(loadedCues, currentTime, subtitleStyle.delayMs),
+    [loadedCues, currentTime, subtitleStyle.delayMs],
+  );
+
+  const remainingSec = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 999;
+  const showNextEpisodeCard =
+    Boolean(nextEpisode) && !nextEpDismissed && duration > 30 && remainingSec <= 15 && remainingSec > 0;
+
+  const videoAspectClass =
+    aspectRatio === 'cover'
+      ? 'h-full w-full object-cover'
+      : aspectRatio === '16:9'
+        ? 'aspect-video max-h-full max-w-full object-fill'
+        : aspectRatio === '21:9'
+          ? 'aspect-[21/9] max-h-full max-w-full object-fill'
+          : aspectRatio === '4:3'
+            ? 'aspect-[4/3] max-h-full max-w-full object-fill'
+            : 'h-full w-full object-contain';
+
+  const resBadge = formatResolution(currentItem?.videoWidth, currentItem?.videoHeight);
+
+  // Calculate storyboard thumbnail crop frame on hover
+  const hoverThumbStyle = useMemo(() => {
+    if (!hoverInfo || !storyboard) return null;
+    const frameIdx = Math.min(
+      storyboard.totalFrames - 1,
+      Math.max(0, Math.floor(hoverInfo.sec / storyboard.intervalSec)),
+    );
+    const col = frameIdx % storyboard.columns;
+    const row = Math.floor(frameIdx / storyboard.columns);
+    return {
+      width: `${storyboard.frameWidth}px`,
+      height: `${storyboard.frameHeight}px`,
+      backgroundImage: `url(${storyboard.spriteUrl})`,
+      backgroundPosition: `-${col * storyboard.frameWidth}px -${row * storyboard.frameHeight}px`,
+      backgroundSize: `${storyboard.columns * storyboard.frameWidth}px ${storyboard.rows * storyboard.frameHeight}px`,
+    };
+  }, [hoverInfo, storyboard]);
+
+  return (
+    <AnimatePresence>
+      {active && currentItem && (
+        <motion.div
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          onMouseMove={wakeHud}
+          className={`fixed inset-x-0 bottom-0 z-45 flex flex-col items-center justify-center overflow-hidden bg-[#03050b] ${
+            isFullscreen ? 'top-0' : 'top-12'
+          } ${hudVisible ? 'cursor-default' : 'cursor-none'}`}
+        >
+          {/* Ambient Glow Cinema Halo */}
+          {ambilightEnabled && (
+            <div
+              className="pointer-events-none absolute inset-6 rounded-[40px] opacity-65 blur-[95px] transition-all duration-500"
+              style={{
+                background: localAmbilightRgb
+                  ? `radial-gradient(circle at 20% 50%, rgb(${localAmbilightRgb[0]} / 0.65), transparent 55%),
+                     radial-gradient(circle at 50% 18%, rgb(${localAmbilightRgb[1]} / 0.55), transparent 55%),
+                     radial-gradient(circle at 82% 50%, rgb(${localAmbilightRgb[2]} / 0.65), transparent 55%)`
+                  : 'radial-gradient(circle at 50% 50%, rgba(var(--aurora-1) / 0.35), rgba(var(--aurora-3) / 0.2), transparent 72%)',
+              }}
+            />
+          )}
+
+          {/* Video Surface */}
+          <div
+            onClick={() => {
+              setOpenMenu('none');
+              setIsPlayingExternal(!isPlaying);
+            }}
+            onDoubleClick={toggleFullscreen}
+            className="relative z-10 flex h-full w-full items-center justify-center p-2 sm:p-5"
+          >
+            <video
+              ref={videoRef}
+              crossOrigin="anonymous"
+              playsInline
+              onTimeUpdate={(e) => {
+                const v = e.currentTarget;
+                const realTime = transcodeOffset + (v.currentTime || 0);
+                const realDur =
+                  currentItem.durationMs > 0
+                    ? currentItem.durationMs / 1000
+                    : Number.isFinite(v.duration)
+                      ? v.duration
+                      : 0;
+                setProgressExternal(realTime, realDur);
+              }}
+              onEnded={() => {
+                if (nextEpisode && !nextEpDismissed) {
+                  void playMedia(nextEpisode);
+                } else {
+                  setIsPlayingExternal(false);
+                }
+              }}
+              className={`${videoAspectClass} rounded-2xl shadow-[0_24px_90px_rgba(0,0,0,0.85)]`}
+            />
+
+            {/* Pro Custom Frosted Glass Subtitle Overlay */}
+            {activeCues.length > 0 && (
+              <div
+                className="pointer-events-none absolute inset-x-8 z-20 flex flex-col items-center gap-1 text-center"
+                style={{ bottom: `${subtitleStyle.bottomOffset + (hudVisible ? 90 : 0)}px` }}
+              >
+                {activeCues.map((cue) => (
+                  <div
+                    key={cue.id}
+                    className="max-w-4xl whitespace-pre-line rounded-xl px-4 py-1.5 leading-snug backdrop-blur-md transition-all"
+                    style={{
+                      fontFamily: subtitleStyle.fontFamily,
+                      fontSize: `${subtitleStyle.fontSize}px`,
+                      color: subtitleStyle.color,
+                      backgroundColor: `rgba(6, 10, 20, ${subtitleStyle.bgOpacity})`,
+                      textShadow:
+                        subtitleStyle.edgeStyle === 'outline'
+                          ? '-1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000'
+                          : subtitleStyle.edgeStyle === 'shadow'
+                            ? '0 2px 10px rgba(0,0,0,0.95)'
+                            : 'none',
+                    }}
+                  >
+                    {cue.text}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Next Episode Auto-Countdown Overlay */}
+            {showNextEpisodeCard && nextEpisode && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="aurora-floating absolute right-8 bottom-28 z-30 w-80 rounded-2xl p-4"
+              >
+                <div className="text-[11px] font-semibold tracking-wider text-cyan-300 uppercase">
+                  {t.cinema.nextEpisodeIn} {remainingSec}s
+                </div>
+                <div className="mt-1 truncate text-sm font-bold text-white">
+                  {nextEpisode.title}
+                </div>
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    onClick={() => void playMedia(nextEpisode)}
+                    className="aurora-btn-primary flex-1 rounded-xl py-2 text-xs"
+                  >
+                    {t.cinema.playNextNow}
+                  </button>
+                  <button
+                    onClick={() => setNextEpDismissed(true)}
+                    className="aurora-pill rounded-xl px-3 py-2 text-xs text-slate-300"
+                  >
+                    {t.cinema.cancel}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* TOP CINEMA HUD */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute inset-x-0 top-0 z-30 flex items-center justify-between bg-gradient-to-b from-black/80 via-black/40 to-transparent px-6 py-4 transition-opacity duration-300 ${
+              hudVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
+            }`}
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <button
+                onClick={handleCloseCinema}
+                className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-white"
+              >
+                <ArrowLeft size={17} />
+              </button>
+              <div className="min-w-0">
+                <h2 className="font-display truncate text-base font-bold text-white">
+                  {currentItem.title}
+                </h2>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-300">
+                  {resBadge && (
+                    <span className="rounded bg-white/12 px-1.5 py-0.5 font-mono-num text-[10px] font-semibold text-white">
+                      {resBadge}
+                    </span>
+                  )}
+                  {currentItem.videoCodec && (
+                    <span className="font-mono-num uppercase text-slate-300">
+                      {currentItem.videoCodec}
+                    </span>
+                  )}
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      isTranscoded
+                        ? 'bg-amber-400/20 text-amber-200'
+                        : 'bg-emerald-400/20 text-emerald-200'
+                    }`}
+                  >
+                    {isTranscoded ? t.cinema.transcodingBadge : t.cinema.directPlayBadge}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => setAmbilightEnabled(!ambilightEnabled)}
+                title={t.cinema.ambilight}
+                className={`aurora-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs ${
+                  ambilightEnabled ? 'border-cyan-400/45 text-cyan-200' : 'text-slate-300'
+                }`}
+              >
+                <Sparkles size={14} />
+                <span className="hidden md:inline">Ambient Glow</span>
+              </button>
+              <button
+                onClick={() => void handleCaptureScreenshot()}
+                title={t.cinema.screenshot}
+                className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
+              >
+                <Camera size={15} />
+              </button>
+              <button
+                onClick={() => setEqOpen(true)}
+                title="Equalizer & Night Compressor"
+                className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
+              >
+                <Sliders size={15} />
+              </button>
+              <button
+                onClick={() => void handleTogglePiP()}
+                title="Picture-in-Picture"
+                className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
+              >
+                <PictureInPicture2 size={15} />
+              </button>
+              <button
+                onClick={toggleFullscreen}
+                title="Toàn màn hình (F)"
+                className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
+              >
+                {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
+              </button>
+            </div>
+          </div>
+
+          {/* BOTTOM CINEMA HUD */}
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute inset-x-0 bottom-0 z-30 px-5 pb-4 pt-12 transition-opacity duration-300 ${
+              hudVisible ? 'opacity-100' : 'pointer-events-none opacity-0'
+            }`}
+            style={{
+              background:
+                'linear-gradient(0deg, rgba(3,5,11,0.92) 0%, rgba(3,5,11,0.55) 65%, transparent 100%)',
+            }}
+          >
+            <div className="aurora-floating relative mx-auto max-w-6xl rounded-2xl px-4 py-3">
+              {/* Timeline with Hover Storyboard Preview */}
+              <div
+                className="relative mb-2.5 flex items-center gap-3"
+                onMouseMove={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const barStart = 52;
+                  const barEnd = rect.width - 52;
+                  const rel = Math.max(0, Math.min(1, (e.clientX - rect.left - barStart) / Math.max(1, barEnd - barStart)));
+                  if (duration > 0) {
+                    setHoverInfo({ sec: rel * duration, xPct: rel * 100 });
+                  }
+                }}
+                onMouseLeave={() => setHoverInfo(null)}
+              >
+                {hoverInfo && duration > 0 && (
+                  <div
+                    className="aurora-floating pointer-events-none absolute -top-[126px] z-40 -translate-x-1/2 overflow-hidden rounded-xl p-1 text-center"
+                    style={{ left: `calc(52px + (100% - 104px) * ${hoverInfo.xPct / 100})` }}
+                  >
+                    {hoverThumbStyle ? (
+                      <div className="rounded-lg bg-black" style={hoverThumbStyle} />
+                    ) : (
+                      <div className="flex h-[56px] w-[110px] items-center justify-center rounded-lg bg-slate-900/90 text-xs text-slate-400">
+                        Preview
+                      </div>
+                    )}
+                    <div className="font-mono-num mt-1 text-[11px] font-semibold text-white">
+                      {formatTime(hoverInfo.sec)}
+                    </div>
+                  </div>
+                )}
+
+                <span className="font-mono-num w-11 text-right text-xs text-slate-200">
+                  {formatTime(currentTime)}
+                </span>
+                <div className="relative flex flex-1 items-center">
+                  <div className="pointer-events-none absolute inset-x-0 h-[6px] overflow-hidden rounded-full bg-white/15">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}%`,
+                        background:
+                          'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
+                      }}
+                    />
+                    {abLoop.a !== null && duration > 0 && (
+                      <div
+                        className="absolute top-0 bottom-0 bg-amber-400/80"
+                        style={{
+                          left: `${(abLoop.a / duration) * 100}%`,
+                          width:
+                            abLoop.b !== null
+                              ? `${((abLoop.b - abLoop.a) / duration) * 100}%`
+                              : '3px',
+                        }}
+                      />
+                    )}
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={duration || 1}
+                    step={0.25}
+                    value={Math.min(duration || 1, currentTime)}
+                    onChange={(e) => performVideoSeek(parseFloat(e.target.value))}
+                    className="aurora-slider relative z-10 w-full"
+                  />
+                </div>
+                <span className="font-mono-num w-11 text-xs text-slate-400">
+                  {duration > 0 ? formatTime(duration) : 'LIVE'}
+                </span>
+              </div>
+
+              {/* Cinema Controls Row */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                {/* Left Transport + Volume 200% */}
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => performVideoSeek(Math.max(0, currentTime - 10))}
+                    className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
+                    title="-10s"
+                  >
+                    <Rewind size={17} />
+                  </button>
+                  <button
+                    onClick={() => setIsPlayingExternal(!isPlaying)}
+                    className="aurora-btn-primary flex h-9 w-9 items-center justify-center rounded-full"
+                  >
+                    {isPlaying ? (
+                      <Pause size={17} fill="currentColor" />
+                    ) : (
+                      <Play size={17} fill="currentColor" className="ml-0.5" />
+                    )}
+                  </button>
+                  <button
+                    onClick={() => performVideoSeek(currentTime + 10)}
+                    className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
+                    title="+10s"
+                  >
+                    <FastForward size={17} />
+                  </button>
+
+                  <div className="ml-2 flex items-center gap-1.5">
+                    <button
+                      onClick={toggleMute}
+                      className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
+                    >
+                      {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                    </button>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.02}
+                      value={muted ? 0 : volume}
+                      onChange={(e) => setVolume(parseFloat(e.target.value))}
+                      className="aurora-slider w-20"
+                    />
+                    <span
+                      className={`font-mono-num text-[11px] ${
+                        volume > 1.05 ? 'font-semibold text-amber-300' : 'text-slate-400'
+                      }`}
+                    >
+                      {Math.round((muted ? 0 : volume) * 100)}%
+                    </span>
+                  </div>
+                </div>
+
+                {/* Right Cinema Pro Popovers: A-B Loop, Speed, Aspect, Audio Track, Subtitles */}
+                <div className="relative flex flex-wrap items-center gap-1.5 text-xs">
+                  {/* A-B Loop */}
+                  <div className="aurora-pill flex items-center gap-1 rounded-xl px-2 py-1">
+                    <Repeat size={13} className={abLoop.b ? 'text-amber-300' : 'text-slate-400'} />
+                    <button
+                      onClick={() => setAbLoopPoint('a')}
+                      className={`rounded px-1.5 py-0.5 text-[11px] ${
+                        abLoop.a !== null ? 'bg-amber-400/25 text-amber-200' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      A
+                    </button>
+                    <button
+                      onClick={() => setAbLoopPoint('b')}
+                      className={`rounded px-1.5 py-0.5 text-[11px] ${
+                        abLoop.b !== null ? 'bg-amber-400/25 text-amber-200' : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      B
+                    </button>
+                    {(abLoop.a !== null || abLoop.b !== null) && (
+                      <button
+                        onClick={() => setAbLoopPoint('clear')}
+                        className="px-1 text-[10px] text-rose-300 hover:text-rose-200"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Speed */}
+                  <button
+                    onClick={() => setOpenMenu(openMenu === 'speed' ? 'none' : 'speed')}
+                    className="aurora-pill font-mono-num flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-slate-200"
+                  >
+                    <Gauge size={13} />
+                    {playbackRate}x
+                  </button>
+
+                  {/* Aspect */}
+                  <button
+                    onClick={() => setOpenMenu(openMenu === 'aspect' ? 'none' : 'aspect')}
+                    className="aurora-pill flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-slate-200"
+                  >
+                    <Ratio size={13} />
+                    {aspectRatio}
+                  </button>
+
+                  {/* Audio Track Switcher */}
+                  {currentItem.audioTracks.length > 1 && (
+                    <button
+                      onClick={() => setOpenMenu(openMenu === 'audio' ? 'none' : 'audio')}
+                      className="aurora-pill flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-slate-200"
+                    >
+                      <Languages size={13} />
+                      Audio #{activeAudioTrack + 1}
+                    </button>
+                  )}
+
+                  {/* Subtitle Menu */}
+                  <button
+                    onClick={() => setOpenMenu(openMenu === 'sub' ? 'none' : 'sub')}
+                    className={`aurora-pill flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 ${
+                      activeSubtitleTrack !== null ? 'border-cyan-400/45 text-cyan-200' : 'text-slate-200'
+                    }`}
+                  >
+                    <Subtitles size={14} />
+                    {t.cinema.subtitles}
+                  </button>
+
+                  {/* POPOVER: Speed */}
+                  {openMenu === 'speed' && (
+                    <div className="aurora-floating absolute right-24 bottom-12 z-40 grid w-44 grid-cols-3 gap-1 rounded-2xl p-2">
+                      {SPEEDS.map((sp) => (
+                        <button
+                          key={sp}
+                          onClick={() => {
+                            setPlaybackRate(sp);
+                            setOpenMenu('none');
+                          }}
+                          className={`font-mono-num rounded-lg py-1.5 text-xs ${
+                            playbackRate === sp
+                              ? 'aurora-active-nav text-white'
+                              : 'text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          {sp}x
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* POPOVER: Aspect Ratio */}
+                  {openMenu === 'aspect' && (
+                    <div className="aurora-floating absolute right-16 bottom-12 z-40 w-36 space-y-1 rounded-2xl p-2">
+                      {ASPECTS.map((a) => (
+                        <button
+                          key={a.id}
+                          onClick={() => {
+                            setAspectRatio(a.id);
+                            setOpenMenu('none');
+                          }}
+                          className={`block w-full rounded-lg px-3 py-1.5 text-left text-xs ${
+                            aspectRatio === a.id
+                              ? 'aurora-active-nav text-white'
+                              : 'text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          {a.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* POPOVER: Audio Tracks */}
+                  {openMenu === 'audio' && (
+                    <div className="aurora-floating absolute right-10 bottom-12 z-40 w-64 space-y-1 rounded-2xl p-2.5">
+                      <div className="px-2 pb-1 text-[11px] font-semibold text-slate-400 uppercase">
+                        {t.cinema.audioTrack}
+                      </div>
+                      {currentItem.audioTracks.map((tr) => (
+                        <button
+                          key={tr.index}
+                          onClick={() => {
+                            setActiveAudioTrack(tr.index);
+                            setOpenMenu('none');
+                            loadVideoSource(currentTime, tr.index);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs ${
+                            activeAudioTrack === tr.index
+                              ? 'aurora-active-nav text-white'
+                              : 'text-slate-200 hover:bg-white/10'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {tr.title || tr.language?.toUpperCase() || `Track ${tr.index + 1}`}
+                          </span>
+                          <span className="font-mono-num ml-2 text-[10px] text-slate-400 uppercase">
+                            {tr.codec} {tr.channels ? `${tr.channels}ch` : ''}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* POPOVER: Pro Subtitles Track + Style Customizer */}
+                  {openMenu === 'sub' && (
+                    <div className="aurora-floating absolute right-0 bottom-12 z-40 w-80 space-y-3 rounded-2xl p-4">
+                      <div className="flex items-center justify-between">
+                        <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                          <Captions size={14} className="text-[rgb(var(--aurora-1))]" />
+                          {t.cinema.subtitles}
+                        </span>
+                        <button
+                          onClick={() => void handleLoadExternalSubtitle()}
+                          className="aurora-pill flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-cyan-200"
+                        >
+                          <Upload size={11} />
+                          {t.cinema.loadSubFile}
+                        </button>
+                      </div>
+
+                      <div className="max-h-32 space-y-1 overflow-y-auto">
+                        <button
+                          onClick={() => setActiveSubtitleTrack(null)}
+                          className={`block w-full rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                            activeSubtitleTrack === null
+                              ? 'aurora-active-nav text-white'
+                              : 'text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          {t.cinema.subOff}
+                        </button>
+                        {customSubtitleLabel && (
+                          <button
+                            onClick={() => setActiveSubtitleTrack(-1)}
+                            className={`block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                              activeSubtitleTrack === -1
+                                ? 'aurora-active-nav text-white'
+                                : 'text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            ★ {customSubtitleLabel}
+                          </button>
+                        )}
+                        {currentItem.subtitleTracks.map((sub) => (
+                          <button
+                            key={sub.index}
+                            onClick={() => setActiveSubtitleTrack(sub.index)}
+                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs ${
+                              activeSubtitleTrack === sub.index
+                                ? 'aurora-active-nav text-white'
+                                : 'text-slate-300 hover:bg-white/10'
+                            }`}
+                          >
+                            <span className="truncate">
+                              {sub.title || sub.language?.toUpperCase() || `Subtitle #${sub.index + 1}`}
+                            </span>
+                            <span className="font-mono-num text-[10px] text-slate-400 uppercase">
+                              {sub.codec}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Real-time Subtitle Styling */}
+                      <div className="space-y-2.5 border-t border-white/10 pt-3">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-300">{t.cinema.subSize}</span>
+                          <span className="font-mono-num text-cyan-200">{subtitleStyle.fontSize}px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={16}
+                          max={48}
+                          value={subtitleStyle.fontSize}
+                          onChange={(e) =>
+                            updateSubtitleStyle({ fontSize: parseInt(e.target.value, 10) })
+                          }
+                          className="aurora-slider w-full"
+                        />
+
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-300">{t.cinema.subDelay}</span>
+                          <span className="font-mono-num text-cyan-200">
+                            {subtitleStyle.delayMs >= 0 ? `+${subtitleStyle.delayMs}ms` : `${subtitleStyle.delayMs}ms`}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-5000}
+                          max={5000}
+                          step={100}
+                          value={subtitleStyle.delayMs}
+                          onChange={(e) =>
+                            updateSubtitleStyle({ delayMs: parseInt(e.target.value, 10) })
+                          }
+                          className="aurora-slider w-full"
+                        />
+
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-300">{t.cinema.subBg}</span>
+                          <span className="font-mono-num text-cyan-200">
+                            {Math.round(subtitleStyle.bgOpacity * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={0.9}
+                          step={0.05}
+                          value={subtitleStyle.bgOpacity}
+                          onChange={(e) =>
+                            updateSubtitleStyle({ bgOpacity: parseFloat(e.target.value) })
+                          }
+                          className="aurora-slider w-full"
+                        />
+
+                        <div className="flex items-center justify-between pt-1">
+                          <span className="text-[11px] text-slate-300">Màu chữ</span>
+                          <div className="flex items-center gap-1.5">
+                            {['#ffffff', '#fde047', '#67e8f9', '#fda4af'].map((col) => (
+                              <button
+                                key={col}
+                                onClick={() => updateSubtitleStyle({ color: col })}
+                                className={`h-5 w-5 rounded-full border ${
+                                  subtitleStyle.color === col ? 'scale-110 border-white ring-2 ring-cyan-400' : 'border-white/25'
+                                }`}
+                                style={{ backgroundColor: col }}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}

@@ -1,0 +1,220 @@
+pub mod commands;
+pub mod db;
+pub mod media;
+pub mod models;
+pub mod online;
+pub mod server;
+
+use commands::AppState;
+use db::Database;
+use media::ffmpeg::FfmpegToolkit;
+use media::watcher::LibraryWatcher;
+use server::{start_media_server, MediaServerState};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use uuid::Uuid;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .setup(|app| {
+            let app_data = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("minplayer"));
+            let cache_dir = app
+                .path()
+                .app_cache_dir()
+                .unwrap_or_else(|_| app_data.join("cache"));
+
+            let db_path = app_data.join("minplayer.db");
+            let db = Database::open(&db_path)?;
+
+            // Check custom FFmpeg path from saved settings
+            let custom_ffmpeg = db
+                .get_all_settings()
+                .ok()
+                .and_then(|s| s.get("ffmpegPath").cloned())
+                .and_then(|v| serde_json::from_str::<String>(&v).ok());
+            let ffmpeg = Arc::new(RwLock::new(FfmpegToolkit::detect(custom_ffmpeg.as_deref())));
+
+            let token = Uuid::new_v4().to_string().replace('-', "");
+            let base_url = Arc::new(RwLock::new(String::new()));
+
+            let server_state = MediaServerState {
+                db: db.clone(),
+                ffmpeg: ffmpeg.clone(),
+                cache_dir: cache_dir.clone(),
+                token: token.clone(),
+                base_url: base_url.clone(),
+            };
+
+            let started_url = tauri::async_runtime::block_on(start_media_server(server_state))?;
+            *base_url.write().unwrap() = started_url;
+
+            let minimize_to_tray = Arc::new(AtomicBool::new(false));
+            if let Ok(settings) = db.get_all_settings() {
+                if let Some(v) = settings.get("minimizeToTray") {
+                    if let Ok(b) = serde_json::from_str::<bool>(v) {
+                        minimize_to_tray.store(b, Ordering::Relaxed);
+                    }
+                }
+            }
+
+            let watcher = Arc::new(LibraryWatcher::start(
+                app.handle().clone(),
+                db.clone(),
+                ffmpeg.clone(),
+                cache_dir.clone(),
+            ));
+
+            app.manage(AppState {
+                db,
+                ffmpeg,
+                cache_dir,
+                server_base_url: base_url,
+                server_token: token,
+                minimize_to_tray: minimize_to_tray.clone(),
+                watcher,
+            });
+
+            // Apply optional subtle Windows Acrylic vibrancy on main window
+            #[cfg(target_os = "windows")]
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = window_vibrancy::apply_acrylic(&main_win, Some((8, 12, 22, 185)));
+            }
+
+            // Build System Tray
+            let show_i = MenuItem::with_id(app, "show", "Mở MinPlayer", true, None::<&str>)?;
+            let play_i = MenuItem::with_id(app, "play_pause", "Phát / Tạm dừng", true, None::<&str>)?;
+            let next_i = MenuItem::with_id(app, "next", "Bài tiếp theo", true, None::<&str>)?;
+            let prev_i = MenuItem::with_id(app, "prev", "Bài trước", true, None::<&str>)?;
+            let mini_i = MenuItem::with_id(app, "mini", "Bật / Tắt Mini-Player", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "Thoát MinPlayer", true, None::<&str>)?;
+            let tray_menu = Menu::with_items(app, &[&show_i, &play_i, &next_i, &prev_i, &mini_i, &quit_i])?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .tooltip("MinPlayer — Aurora Glass Media Suite")
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "play_pause" | "next" | "prev" => {
+                        let _ = app.emit("tray-action", event.id.as_ref());
+                    }
+                    "mini" => {
+                        let _ = app.emit("tray-action", "toggle_mini");
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app);
+
+            // Intercept close if minimize-to-tray is enabled
+            if let Some(main_win) = app.get_webview_window("main") {
+                let tray_flag = minimize_to_tray.clone();
+                let win_clone = main_win.clone();
+                main_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        if tray_flag.load(Ordering::Relaxed) {
+                            api.prevent_close();
+                            let _ = win_clone.hide();
+                        }
+                    }
+                });
+            }
+
+            // Register Global Media Keys gracefully (ignore if another player grabbed them)
+            let shortcut_app = app.handle().clone();
+            let shortcuts = [
+                ("MediaPlayPause", "play_pause"),
+                ("MediaTrackNext", "next"),
+                ("MediaTrackPrevious", "prev"),
+                ("Alt+Shift+M", "toggle_mini"),
+            ];
+            for (combo, action) in shortcuts {
+                let app_h = shortcut_app.clone();
+                let act = action.to_string();
+                let _ = app.global_shortcut().on_shortcut(combo, move |_app, _sc, ev| {
+                    if ev.state == ShortcutState::Pressed {
+                        let _ = app_h.emit("tray-action", act.as_str());
+                    }
+                });
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_server_info,
+            commands::update_ffmpeg_path,
+            commands::get_library,
+            commands::get_media_item,
+            commands::search_library,
+            commands::list_folders,
+            commands::add_folder,
+            commands::remove_folder,
+            commands::rescan_all_folders,
+            commands::import_local_files,
+            commands::add_stream,
+            commands::delete_media_item,
+            commands::parse_m3u_file,
+            commands::parse_m3u_text,
+            commands::toggle_favorite,
+            commands::update_resume_progress,
+            commands::record_play,
+            commands::list_playlists,
+            commands::create_playlist,
+            commands::delete_playlist,
+            commands::add_to_playlist,
+            commands::remove_from_playlist,
+            commands::get_play_history,
+            commands::get_insights,
+            commands::get_all_settings,
+            commands::save_setting,
+            commands::read_text_file,
+            commands::lookup_media_lyrics,
+            commands::enrich_tmdb_poster,
+            commands::save_video_screenshot,
+            commands::set_window_vibrancy,
+            commands::set_minimize_to_tray,
+            commands::prepare_for_update,
+            commands::toggle_mini_player,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running MinPlayer");
+}
