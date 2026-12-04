@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -48,6 +48,18 @@ export function UpdateModal() {
     status === 'verifying' ||
     status === 'installing' ||
     status === 'restarting';
+
+  useEffect(() => {
+    if (!modalOpen || isBusy) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [modalOpen, isBusy, setModalOpen]);
 
   const sections = useMemo(
     () => parseReleaseNotes(availableUpdate?.body),
@@ -159,10 +171,10 @@ export function UpdateModal() {
                 <div className="rounded-2xl border border-rose-400/30 bg-rose-500/10 p-4 text-xs text-rose-100">
                   <div className="flex items-center gap-2 font-semibold text-rose-200">
                     <AlertTriangle size={16} />
-                    Không thể hoàn tất quá trình cập nhật
+                    {t.updater.errorHeading}
                   </div>
                   <p className="mt-1.5 break-words text-rose-200/85">
-                    {errorMessage || 'Lỗi kết nối đến GitHub Releases.'}
+                    {errorMessage || t.updater.errorFallback}
                   </p>
                   <div className="mt-4 flex flex-wrap gap-2">
                     <button
@@ -244,7 +256,7 @@ export function UpdateModal() {
                     ))
                   ) : (
                     <p className="text-slate-300">
-                      Cải thiện hiệu năng, độ ổn định và trải nghiệm giao diện Kính Mờ Aurora.
+                      {t.updater.defaultNotes}
                     </p>
                   )}
                 </div>

@@ -271,11 +271,11 @@ input[type="range"].aurora-slider:hover::-webkit-slider-thumb {
   transform: scale(1.18);
 }
 
-/* Vertical EQ slider */
+/* Vertical EQ slider (standards-compliant writing-mode without deprecated slider-vertical) */
 input[type="range"].aurora-eq-slider {
   writing-mode: vertical-lr;
   direction: rtl;
-  -webkit-appearance: slider-vertical;
+  appearance: auto;
   width: 26px;
   height: 140px;
   accent-color: rgb(var(--aurora-1));

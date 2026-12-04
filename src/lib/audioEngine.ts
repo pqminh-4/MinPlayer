@@ -33,6 +33,7 @@ class AuroraAudioEngine {
   private activeDeck: 0 | 1 = 0;
 
   private attachedVideo: HTMLVideoElement | null = null;
+  private videoSourceMap = new WeakMap<HTMLVideoElement, MediaElementAudioSourceNode>();
   private videoSource: MediaElementAudioSourceNode | null = null;
   private videoDelayNode: DelayNode | null = null;
   private videoGain: GainNode | null = null;
@@ -62,6 +63,10 @@ class AuroraAudioEngine {
   private onCrossfadeTriggerCb: VoidCallback | null = null;
   private crossfadeSeconds = 0;
   private crossfadeTriggeredForDeck = false;
+  private crossfadeTimerId: number | null = null;
+  private playSeq = 0;
+  private activeTranscodeOffsetSec = 0;
+  private activeKnownDurationSec = 0;
 
   constructor() {
     const a = new Audio();
@@ -79,8 +84,13 @@ class AuroraAudioEngine {
     const el = this.decks[index];
     el.addEventListener('timeupdate', () => {
       if (index !== this.activeDeck) return;
-      const cur = el.currentTime || 0;
-      const dur = Number.isFinite(el.duration) ? el.duration : 0;
+      const cur = this.activeTranscodeOffsetSec + (el.currentTime || 0);
+      const dur =
+        this.activeKnownDurationSec > 0
+          ? this.activeKnownDurationSec
+          : Number.isFinite(el.duration)
+            ? el.duration
+            : 0;
       this.onTimeUpdateCb?.(cur, dur);
 
       if (
@@ -137,7 +147,7 @@ class AuroraAudioEngine {
     this.panner = ctx.createStereoPanner();
     this.panner.pan.value = this.stereoPan;
 
-    // Night Mode Dynamics Compressor (dialogue booster for cinema)
+    // Night Mode Dynamics Compressor
     this.compressor = ctx.createDynamicsCompressor();
     this.applyNightModeParams();
 
@@ -165,8 +175,10 @@ class AuroraAudioEngine {
     this.masterGain.connect(this.analyser);
     this.analyser.connect(ctx.destination);
 
-    // Connect Audio Decks A & B
+    // Connect Audio Decks A & B — ALWAYS reset deck.volume to 1.0 so masterGain is the single volume stage!
     for (const idx of [0, 1] as const) {
+      this.decks[idx].volume = 1.0;
+      this.decks[idx].muted = false;
       const src = ctx.createMediaElementSource(this.decks[idx]);
       const gain = ctx.createGain();
       gain.gain.value = idx === this.activeDeck ? 1 : 0;
@@ -182,6 +194,13 @@ class AuroraAudioEngine {
   }
 
   public detachVideoTracking() {
+    try {
+      this.videoSource?.disconnect();
+      this.videoDelayNode?.disconnect();
+      this.videoGain?.disconnect();
+    } catch {
+      // Ignore already-disconnected nodes
+    }
     this.attachedVideo = null;
     this.videoSource = null;
     this.videoDelayNode = null;
@@ -193,9 +212,17 @@ class AuroraAudioEngine {
     if (!this.ctx || !this.preampGain) return;
     if (this.attachedVideo === videoEl) return;
 
+    // Cleanly disconnect any previous video chain first
+    this.detachVideoTracking();
+
     this.attachedVideo = videoEl;
     try {
-      this.videoSource = this.ctx.createMediaElementSource(videoEl);
+      let src = this.videoSourceMap.get(videoEl);
+      if (!src) {
+        src = this.ctx.createMediaElementSource(videoEl);
+        this.videoSourceMap.set(videoEl, src);
+      }
+      this.videoSource = src;
       this.videoDelayNode = this.ctx.createDelay(3.0);
       this.videoDelayNode.delayTime.value = Math.max(0, Math.min(3.0, this.videoAudioDelayMs / 1000));
       this.videoGain = this.ctx.createGain();
@@ -204,7 +231,7 @@ class AuroraAudioEngine {
       this.videoDelayNode.connect(this.videoGain);
       this.videoGain.connect(this.preampGain);
     } catch {
-      // Video element was already connected to a source node
+      this.attachedVideo = null;
     }
   }
 
@@ -233,24 +260,61 @@ class AuroraAudioEngine {
     this.crossfadeSeconds = Math.max(0, Math.min(12, seconds));
   }
 
-  public async playAudioUrl(url: string, startSec = 0, useCrossfade = false) {
+  public getPlaySeq(): number {
+    return this.playSeq;
+  }
+
+  public async playAudioUrl(
+    url: string,
+    startSec = 0,
+    useCrossfade = false,
+    opts?: { isTranscoded?: boolean; knownDurationSec?: number },
+  ): Promise<{ stale: boolean }> {
     this.ensureGraph();
+    const mySeq = ++this.playSeq;
+
+    if (this.crossfadeTimerId !== null) {
+      window.clearTimeout(this.crossfadeTimerId);
+      this.crossfadeTimerId = null;
+    }
+
     const fadeSec = useCrossfade ? this.crossfadeSeconds : 0;
     const prevIdx = this.activeDeck;
     const nextIdx: 0 | 1 = fadeSec > 0.5 ? (prevIdx === 0 ? 1 : 0) : prevIdx;
+    const otherIdx: 0 | 1 = nextIdx === 0 ? 1 : 0;
 
     const prevDeck = this.decks[prevIdx];
     const nextDeck = this.decks[nextIdx];
     this.activeDeck = nextIdx;
     this.crossfadeTriggeredForDeck = false;
+    this.activeTranscodeOffsetSec = opts?.isTranscoded ? Math.max(0, startSec) : 0;
+    this.activeKnownDurationSec = opts?.knownDurationSec ?? 0;
 
+    const seekOnLoad = !opts?.isTranscoded && startSec > 0.1 ? startSec : 0;
     nextDeck.src = url;
     nextDeck.playbackRate = this.playbackRate;
-    if (startSec > 0) {
-      nextDeck.currentTime = startSec;
+
+    if (seekOnLoad > 0) {
+      const applySeek = () => {
+        if (this.playSeq !== mySeq) return;
+        try {
+          if (Number.isFinite(nextDeck.duration) && nextDeck.duration > 0) {
+            nextDeck.currentTime = Math.min(nextDeck.duration - 0.5, seekOnLoad);
+          } else {
+            nextDeck.currentTime = seekOnLoad;
+          }
+        } catch {
+          // Ignore seek errors on streams
+        }
+      };
+      if (nextDeck.readyState >= 1) {
+        applySeek();
+      } else {
+        nextDeck.addEventListener('loadedmetadata', applySeek, { once: true });
+      }
     }
 
-    if (this.ctx && this.deckGains[nextIdx] && this.deckGains[prevIdx]) {
+    if (this.ctx && this.deckGains[nextIdx] && this.deckGains[otherIdx]) {
       const now = this.ctx.currentTime;
       if (fadeSec > 0.5 && prevIdx !== nextIdx) {
         this.deckGains[nextIdx]!.gain.cancelScheduledValues(now);
@@ -264,27 +328,39 @@ class AuroraAudioEngine {
         );
         this.deckGains[prevIdx]!.gain.linearRampToValueAtTime(0.0, now + fadeSec);
 
-        setTimeout(() => {
+        this.crossfadeTimerId = window.setTimeout(() => {
+          this.crossfadeTimerId = null;
           if (this.activeDeck !== prevIdx) {
             prevDeck.pause();
             prevDeck.currentTime = 0;
           }
         }, fadeSec * 1000 + 120);
       } else {
-        // Immediate switch
-        if (prevIdx !== nextIdx) {
-          prevDeck.pause();
+        // Immediate switch: ALWAYS pause the inactive deck (even if a crossfade was in flight!)
+        this.decks[otherIdx].pause();
+        try {
+          this.decks[otherIdx].currentTime = 0;
+        } catch {
+          // Ignore if no source loaded
         }
         this.deckGains[nextIdx]!.gain.cancelScheduledValues(now);
         this.deckGains[nextIdx]!.gain.setValueAtTime(1.0, now);
-        const other: 0 | 1 = nextIdx === 0 ? 1 : 0;
-        this.deckGains[other]!.gain.setValueAtTime(0.0, now);
+        this.deckGains[otherIdx]!.gain.cancelScheduledValues(now);
+        this.deckGains[otherIdx]!.gain.setValueAtTime(0.0, now);
       }
     }
 
-    // Restore master gain in case sleep timer faded it out earlier
+    // Restore master gain cleanly in case sleep timer faded it out earlier
     this.applyMasterVolume();
-    await nextDeck.play();
+    try {
+      await nextDeck.play();
+      return { stale: this.playSeq !== mySeq };
+    } catch (err) {
+      if (this.playSeq !== mySeq || (err instanceof DOMException && err.name === 'AbortError')) {
+        return { stale: true };
+      }
+      throw err;
+    }
   }
 
   public pauseAudio() {
@@ -309,6 +385,13 @@ class AuroraAudioEngine {
   }
 
   public stopAudio() {
+    this.playSeq++;
+    if (this.crossfadeTimerId !== null) {
+      window.clearTimeout(this.crossfadeTimerId);
+      this.crossfadeTimerId = null;
+    }
+    this.activeTranscodeOffsetSec = 0;
+    this.activeKnownDurationSec = 0;
     for (const d of this.decks) {
       d.pause();
       d.removeAttribute('src');
@@ -335,7 +418,10 @@ class AuroraAudioEngine {
   private applyMasterVolume() {
     const target = this.muted ? 0 : this.volume;
     if (this.ctx && this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.02);
+      const now = this.ctx.currentTime;
+      // Cancel any active sleep-timer linear ramp before smoothly targeting the new volume
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(target, now, 0.02);
     } else {
       const clamped = Math.min(1, target);
       this.decks[0].volume = clamped;
@@ -386,14 +472,12 @@ class AuroraAudioEngine {
     if (!this.compressor || !this.ctx) return;
     const now = this.ctx.currentTime;
     if (this.nightMode) {
-      // Cinema Night Mode: gently lifts soft whispers and tames loud explosions
       this.compressor.threshold.setValueAtTime(-28, now);
       this.compressor.knee.setValueAtTime(24, now);
       this.compressor.ratio.setValueAtTime(6, now);
       this.compressor.attack.setValueAtTime(0.005, now);
       this.compressor.release.setValueAtTime(0.22, now);
     } else {
-      // Transparent pass-through
       this.compressor.threshold.setValueAtTime(0, now);
       this.compressor.ratio.setValueAtTime(1, now);
     }
@@ -420,7 +504,6 @@ class AuroraAudioEngine {
   public getBassEnergy(): number {
     if (!this.analyser) return 0;
     this.analyser.getByteFrequencyData(this.freqBuffer);
-    // Bins 1..14 roughly cover 20Hz .. 300Hz at 44.1/48kHz with FFT 2048
     let sum = 0;
     for (let i = 1; i <= 14; i++) {
       sum += this.freqBuffer[i];

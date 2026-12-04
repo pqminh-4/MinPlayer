@@ -18,6 +18,7 @@ import {
   updateMediaSessionMetadata,
   updateMediaSessionPlaybackState,
 } from '@/lib/mediaSession';
+import { getTranslations } from '@/i18n/translations';
 import { useLibraryStore } from './useLibraryStore';
 import { useUIStore } from './useUIStore';
 
@@ -46,6 +47,29 @@ export function isVideoLikeItem(item: MediaItem): boolean {
     );
   }
   return false;
+}
+
+interface PlaySession {
+  mediaId: string;
+  startedAtMs: number;
+  maxDurationMs: number;
+  recorded: boolean;
+}
+
+let activePlaySession: PlaySession | null = null;
+let sleepFadeStarted = false;
+
+function flushActivePlaySession(minThresholdMs = 3000) {
+  if (!activePlaySession || activePlaySession.recorded) return;
+  const elapsed = Date.now() - activePlaySession.startedAtMs;
+  if (elapsed < minThresholdMs) return;
+  activePlaySession.recorded = true;
+  const listenedMs =
+    activePlaySession.maxDurationMs > 0
+      ? Math.min(elapsed, activePlaySession.maxDurationMs)
+      : elapsed;
+  void tauriApi.recordPlay(activePlaySession.mediaId, Math.max(1000, Math.round(listenedMs)));
+  useLibraryStore.getState().incrementItemPlayLocally(activePlaySession.mediaId);
 }
 
 interface PlayerState {
@@ -102,6 +126,7 @@ interface PlayerState {
   clearPendingVideoSeek: () => void;
   playNext: (fromCrossfade?: boolean) => Promise<void>;
   playPrev: () => Promise<void>;
+  stopPlaybackForDeletedItem: (mediaId: string) => void;
 
   addToQueue: (items: MediaItem[]) => void;
   playNextInQueue: (item: MediaItem) => void;
@@ -133,6 +158,7 @@ interface PlayerState {
   setVideoAudioDelayMs: (ms: number) => void;
   setCinemaDspEnabled: (enabled: boolean) => void;
   updateCurrentItem: (updated: MediaItem) => void;
+  syncItemFavorite: (mediaId: string, isFavorite: boolean) => void;
   setActiveSubtitleTrack: (idx: number | null) => void;
   setCustomSubtitles: (cues: SubtitleCue[], label: string) => void;
   updateSubtitleStyle: (patch: Partial<SubtitleStyle>, persist?: boolean) => void;
@@ -145,8 +171,6 @@ interface PlayerState {
   broadcastMiniSync: () => void;
   hydratePlayerSettings: (raw: Record<string, string>) => void;
 }
-
-let sleepFadeStarted = false;
 
 export const usePlayerStore = create<PlayerState>((set, get) => ({
   currentItem: null,
@@ -192,6 +216,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   playMedia: async (item, queueList, opts) => {
+    // Flush previous listening/watch session with real elapsed time before switching
+    flushActivePlaySession(3000);
+
     const prevQueue = get().queue;
     let nextQueue = queueList && queueList.length > 0 ? queueList : prevQueue;
     let idx = nextQueue.findIndex((x) => x.id === item.id);
@@ -209,9 +236,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           ? item.resumePositionMs / 1000
           : 0;
 
-    // Default first subtitle track for videos if available
     const defaultSubIdx =
       isVideo && item.subtitleTracks.length > 0 ? item.subtitleTracks[0].index : null;
+
+    activePlaySession = {
+      mediaId: item.id,
+      startedAtMs: Date.now(),
+      maxDurationMs: Math.max(0, item.durationMs),
+      recorded: false,
+    };
 
     set({
       currentItem: item,
@@ -230,14 +263,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       lyricOffsetMs: 0,
     });
 
-    // Update Adaptive Aurora theme colors from cover art / poster
     useUIStore.getState().setAdaptiveFromHex(item.dominantColor, item.accentColor);
 
     const artUrl = buildArtworkUrl(item, serverInfo);
     updateMediaSessionMetadata(item, artUrl);
-
-    // Record play in SQLite
-    void tauriApi.recordPlay(item.id, Math.max(0, item.durationMs));
 
     if (isVideo) {
       audioEngine.stopAudio();
@@ -245,7 +274,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       useUIStore.getState().setCinemaOpen(true);
     } else {
       useUIStore.getState().setCinemaOpen(false);
-      const { url } = buildPlaybackUrl(item, serverInfo);
+      const { url, isTranscoded } = buildPlaybackUrl(item, serverInfo, { startSec });
       if (url) {
         try {
           audioEngine.setAllEqBands(get().eqGains);
@@ -254,10 +283,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
           audioEngine.setNightMode(get().nightMode);
           audioEngine.setVolume(get().volume);
           audioEngine.setMuted(get().muted);
+          audioEngine.setPlaybackRate(get().playbackRate);
           audioEngine.setCrossfadeSeconds(get().crossfadeSeconds);
-          await audioEngine.playAudioUrl(url, startSec, Boolean(opts?.useCrossfade));
+          const result = await audioEngine.playAudioUrl(url, startSec, Boolean(opts?.useCrossfade), {
+            isTranscoded,
+            knownDurationSec: item.durationMs > 0 ? item.durationMs / 1000 : 0,
+          });
+          if (result.stale) return;
         } catch (err) {
-          useUIStore.getState().showToast(`Không thể phát: ${String(err)}`, 'error');
+          if (get().currentItem?.id !== item.id) return;
+          const t = getTranslations(useUIStore.getState().language);
+          useUIStore.getState().showToast(`${t.player.cannotPlay}: ${String(err)}`, 'error');
           set({ isPlaying: false });
         }
       }
@@ -302,7 +338,16 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   setProgressExternal: (currentTime, duration) => {
     const { abLoop, currentItem, isPlaying, playbackRate } = get();
-    // Enforce A-B Loop automatically for both Music & Cinema!
+    // Record real play once user has genuinely listened/watched at least 12 seconds
+    if (
+      activePlaySession &&
+      !activePlaySession.recorded &&
+      currentItem?.id === activePlaySession.mediaId &&
+      Date.now() - activePlaySession.startedAtMs >= 12_000
+    ) {
+      flushActivePlaySession(12_000);
+    }
+
     if (abLoop.a !== null && abLoop.b !== null && abLoop.b > abLoop.a + 0.3 && currentTime >= abLoop.b) {
       get().seek(abLoop.a);
       return;
@@ -320,6 +365,26 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({ currentTime: target });
     if (isVideoLikeItem(currentItem)) {
       set({ pendingVideoSeek: target });
+    } else if (currentItem.needsTranscode) {
+      // Server-side FFmpeg seek for transcoded audio formats (WMA/AIFF/ALAC)
+      const serverInfo = useLibraryStore.getState().serverInfo;
+      const { url } = buildPlaybackUrl(currentItem, serverInfo, {
+        forceTranscode: true,
+        startSec: target,
+      });
+      if (url) {
+        void audioEngine
+          .playAudioUrl(url, target, false, {
+            isTranscoded: true,
+            knownDurationSec: duration || currentItem.durationMs / 1000,
+          })
+          .then((res) => {
+            if (!res.stale && !get().isPlaying) {
+              audioEngine.pauseAudio();
+            }
+          })
+          .catch(() => {});
+      }
     } else {
       audioEngine.seekAudio(target);
     }
@@ -331,21 +396,30 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   playNext: async (fromCrossfade = false) => {
     const { queue, queueIndex, repeat, shuffle, currentItem, sleepTimer } = get();
 
+    // Flush active play session on track completion/skip
+    flushActivePlaySession(1500);
+
     // Respect Sleep Timer "End of current track"
     if (sleepTimer.active && sleepTimer.mode === 'end_of_track') {
       audioEngine.pauseAudio();
+      const t = getTranslations(useUIStore.getState().language);
       set({
         isPlaying: false,
         sleepTimer: { active: false, mode: 'minutes', endsAtMs: null, fadeOutSeconds: 10 },
       });
-      useUIStore.getState().showToast('Đã tự động dừng phát theo hẹn giờ tắt', 'info');
+      useUIStore.getState().showToast(t.player.sleepStoppedEndOfTrack, 'info');
+      get().broadcastMiniSync();
       return;
     }
 
     if (!currentItem || queue.length === 0) return;
 
-    if (repeat === 'one' && !fromCrossfade) {
-      await get().playMedia(currentItem, queue, { startSec: 0 });
+    // Honor repeat === 'one' even when triggered by Crossfade!
+    if (repeat === 'one') {
+      await get().playMedia(currentItem, queue, {
+        startSec: 0,
+        useCrossfade: fromCrossfade,
+      });
       return;
     }
 
@@ -361,6 +435,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         nextIndex = 0;
       } else {
         set({ isPlaying: false });
+        get().broadcastMiniSync();
         return;
       }
     }
@@ -380,6 +455,29 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     await get().playMedia(queue[prevIndex], queue);
   },
 
+  stopPlaybackForDeletedItem: (mediaId) => {
+    const s = get();
+    const nextQueue = s.queue.filter((i) => i.id !== mediaId);
+    if (s.currentItem?.id === mediaId) {
+      audioEngine.stopAudio();
+      activePlaySession = null;
+      useUIStore.getState().setCinemaOpen(false);
+      useUIStore.getState().setNowPlayingOpen(false);
+      set({
+        currentItem: null,
+        queue: nextQueue,
+        queueIndex: -1,
+        isPlaying: false,
+        currentTime: 0,
+        duration: 0,
+      });
+      get().broadcastMiniSync();
+    } else if (nextQueue.length !== s.queue.length) {
+      const newIdx = s.currentItem ? nextQueue.findIndex((i) => i.id === s.currentItem!.id) : -1;
+      set({ queue: nextQueue, queueIndex: newIdx });
+    }
+  },
+
   addToQueue: (items) => {
     set((s) => {
       const existing = new Set(s.queue.map((i) => i.id));
@@ -391,7 +489,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   playNextInQueue: (item) => {
     set((s) => {
       const filtered = s.queue.filter((i) => i.id !== item.id);
-      const insertAt = Math.min(filtered.length, Math.max(0, s.queueIndex + 1));
+      const curIdx = s.currentItem ? filtered.findIndex((i) => i.id === s.currentItem!.id) : -1;
+      const insertAt = curIdx >= 0 ? Math.min(filtered.length, curIdx + 1) : 0;
       filtered.splice(insertAt, 0, item);
       const newIdx = s.currentItem ? filtered.findIndex((i) => i.id === s.currentItem!.id) : -1;
       return { queue: filtered, queueIndex: newIdx };
@@ -414,8 +513,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   setVolume: (vol) => {
     const clamped = Math.max(0, Math.min(2.0, vol));
+    const muted = clamped === 0;
     audioEngine.setVolume(clamped);
-    set({ volume: clamped, muted: clamped === 0 });
+    audioEngine.setMuted(muted);
+    set({ volume: clamped, muted });
+    void tauriApi.saveSetting('volume', clamped);
+    void tauriApi.saveSetting('muted', muted);
     get().broadcastMiniSync();
   },
 
@@ -423,19 +526,29 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const next = !get().muted;
     audioEngine.setMuted(next);
     set({ muted: next });
+    void tauriApi.saveSetting('muted', next);
+    get().broadcastMiniSync();
   },
 
-  toggleShuffle: () => set((s) => ({ shuffle: !s.shuffle })),
+  toggleShuffle: () =>
+    set((s) => {
+      const next = !s.shuffle;
+      void tauriApi.saveSetting('shuffle', next);
+      return { shuffle: next };
+    }),
 
   cycleRepeat: () =>
-    set((s) => ({
-      repeat: s.repeat === 'off' ? 'all' : s.repeat === 'all' ? 'one' : 'off',
-    })),
+    set((s) => {
+      const next: RepeatMode = s.repeat === 'off' ? 'all' : s.repeat === 'all' ? 'one' : 'off';
+      void tauriApi.saveSetting('repeat', next);
+      return { repeat: next };
+    }),
 
   setPlaybackRate: (rate) => {
     const clamped = Math.max(0.25, Math.min(3.0, rate));
     audioEngine.setPlaybackRate(clamped);
     set({ playbackRate: clamped });
+    void tauriApi.saveSetting('playbackRate', clamped);
   },
 
   setVisualizerMode: (visualizerMode) => {
@@ -482,11 +595,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const clamped = Math.max(-1, Math.min(1, pan));
     audioEngine.setBalance(clamped);
     set({ stereoBalance: clamped });
+    void tauriApi.saveSetting('stereoBalance', clamped);
   },
 
   setNightMode: (enabled) => {
     audioEngine.setNightMode(enabled);
     set({ nightMode: enabled });
+    void tauriApi.saveSetting('nightMode', enabled);
   },
 
   loadLyricsForItem: async (item) => {
@@ -522,6 +637,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
         });
       }
     } catch {
+      if (get().currentItem?.id !== item.id) return;
       set({
         lyrics: { source: 'none', synced: false, lines: [], plainLyrics: null },
         lyricsLoading: false,
@@ -578,8 +694,15 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       queue: s.queue.map((q) => (q.id === updated.id ? updated : q)),
     }));
   },
-  setActiveSubtitleTrack: (activeSubtitleTrack) =>
-    set({ activeSubtitleTrack, customSubtitles: [], customSubtitleLabel: null }),
+  syncItemFavorite: (mediaId, isFavorite) => {
+    set((s) => ({
+      currentItem:
+        s.currentItem?.id === mediaId ? { ...s.currentItem, isFavorite } : s.currentItem,
+      queue: s.queue.map((q) => (q.id === mediaId ? { ...q, isFavorite } : q)),
+    }));
+  },
+  // Preserve loaded external customSubtitles so toggling subtitles Off or clicking the ★ custom track never deletes them!
+  setActiveSubtitleTrack: (activeSubtitleTrack) => set({ activeSubtitleTrack }),
   setCustomSubtitles: (customSubtitles, customSubtitleLabel) =>
     set({ customSubtitles, customSubtitleLabel, activeSubtitleTrack: -1 }),
 
@@ -616,6 +739,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   cancelSleepTimer: () => {
     sleepFadeStarted = false;
     audioEngine.setVolume(get().volume);
+    audioEngine.setMuted(get().muted);
     set({
       sleepTimer: { active: false, mode: 'minutes', endsAtMs: null, fadeOutSeconds: 10 },
     });
@@ -632,17 +756,20 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (remMs <= 0) {
       sleepFadeStarted = false;
       audioEngine.pauseAudio();
+      const t = getTranslations(useUIStore.getState().language);
       set({
         isPlaying: false,
         sleepTimer: { active: false, mode: 'minutes', endsAtMs: null, fadeOutSeconds: 10 },
       });
-      useUIStore.getState().showToast('Hẹn giờ tắt đã dừng phát nhạc/phim', 'info');
+      useUIStore.getState().showToast(t.player.sleepStoppedTimer, 'info');
+      get().broadcastMiniSync();
     }
   },
 
   broadcastMiniSync: () => {
-    const s = get();
     const ui = useUIStore.getState();
+    if (!ui.miniPlayerOpen) return;
+    const s = get();
     const server = useLibraryStore.getState().serverInfo;
     const payload: MiniPlayerSyncPayload = {
       currentItem: s.currentItem,
@@ -650,7 +777,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       currentTime: s.currentTime,
       duration: s.duration,
       volume: s.volume,
+      muted: s.muted,
       theme: ui.theme,
+      language: ui.language,
+      glassBlur: ui.glassBlur,
+      auroraIntensity: ui.auroraIntensity,
       adaptiveColors: ui.adaptiveColors,
       artworkUrl: buildArtworkUrl(s.currentItem, server),
       bassEnergy: s.isPlaying ? audioEngine.getBassEnergy() : 0,
@@ -670,6 +801,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const eqGains = parse<number[]>('eqGains', [...EQ_PRESETS[1].gains]);
     const eqPresetId = parse<string>('eqPresetId', 'aurora');
     const bassBoost = parse<number>('bassBoost', EQ_PRESETS[1].bassBoost ?? 0);
+    const stereoBalance = parse<number>('stereoBalance', 0);
+    const nightMode = parse<boolean>('nightMode', false);
+    const volume = Math.max(0, Math.min(2.0, parse<number>('volume', 0.85)));
+    const muted = parse<boolean>('muted', false);
+    const shuffle = parse<boolean>('shuffle', false);
+    const repeat = parse<RepeatMode>('repeat', 'off');
+    const playbackRate = Math.max(0.25, Math.min(3.0, parse<number>('playbackRate', 1.0)));
     const crossfadeSeconds = parse<number>('crossfadeSeconds', 0);
     const ambilightEnabled = parse<boolean>('ambilightEnabled', true);
     const visualizerMode = parse<VisualizerMode>('visualizerMode', 'ribbon');
@@ -680,12 +818,24 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     audioEngine.setAllEqBands(eqGains);
     audioEngine.setBassBoost(bassBoost);
+    audioEngine.setBalance(stereoBalance);
+    audioEngine.setNightMode(nightMode);
+    audioEngine.setVolume(volume);
+    audioEngine.setMuted(muted);
+    audioEngine.setPlaybackRate(playbackRate);
     audioEngine.setCrossfadeSeconds(crossfadeSeconds);
 
     set({
       eqGains,
       eqPresetId,
       bassBoost,
+      stereoBalance,
+      nightMode,
+      volume,
+      muted,
+      shuffle,
+      repeat,
+      playbackRate,
       crossfadeSeconds,
       ambilightEnabled,
       visualizerMode,

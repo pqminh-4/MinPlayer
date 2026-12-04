@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Disc3,
@@ -36,6 +36,21 @@ export function MusicPage() {
 
   const listParentRef = useRef<HTMLDivElement>(null);
 
+  // Close playlist dropdown when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!playlistMenuFor) return;
+    const onOutside = () => setPlaylistMenuFor(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPlaylistMenuFor(null);
+    };
+    window.addEventListener('click', onOutside);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', onOutside);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [playlistMenuFor]);
+
   const audioItems = useMemo(() => items.filter((i) => i.mediaType === 'audio'), [items]);
 
   const filteredTracks = useMemo(() => {
@@ -44,7 +59,7 @@ export function MusicPage() {
       if (selectedGroup) {
         if (tab === 'albums' && (item.album || t.music.unknownAlbum) !== selectedGroup) return false;
         if (tab === 'artists' && (item.artist || t.music.unknownArtist) !== selectedGroup) return false;
-        if (tab === 'genres' && (item.genre || 'Khác') !== selectedGroup) return false;
+        if (tab === 'genres' && (item.genre || t.common.other) !== selectedGroup) return false;
       }
       if (!q) return true;
       return (
@@ -54,7 +69,7 @@ export function MusicPage() {
         (item.genre || '').toLowerCase().includes(q)
       );
     });
-  }, [audioItems, query, selectedGroup, tab, t.music.unknownAlbum, t.music.unknownArtist]);
+  }, [audioItems, query, selectedGroup, tab, t.music.unknownAlbum, t.music.unknownArtist, t.common.other]);
 
   const groupedCollections = useMemo(() => {
     const map = new Map<string, { name: string; subtitle: string; tracks: MediaItem[]; sample: MediaItem }>();
@@ -64,7 +79,7 @@ export function MusicPage() {
           ? item.album || t.music.unknownAlbum
           : tab === 'artists'
             ? item.artist || t.music.unknownArtist
-            : item.genre || 'Khác';
+            : item.genre || t.common.other;
       const entry = map.get(key);
       if (entry) {
         entry.tracks.push(item);
@@ -84,7 +99,7 @@ export function MusicPage() {
     return Array.from(map.values())
       .filter((g) => !q || g.name.toLowerCase().includes(q) || g.subtitle.toLowerCase().includes(q))
       .sort((a, b) => b.tracks.length - a.tracks.length);
-  }, [audioItems, tab, query, t.music.unknownAlbum, t.music.unknownArtist]);
+  }, [audioItems, tab, query, t.music.unknownAlbum, t.music.unknownArtist, t.common.other]);
 
   const rowVirtualizer = useVirtualizer({
     count: filteredTracks.length,
@@ -96,15 +111,24 @@ export function MusicPage() {
   const handleAddMusicFolder = async () => {
     const folder = await tauriApi.pickFolder();
     if (!folder) return;
-    await addFolder(folder, 'music');
-    showToast(`Đang quét thư mục nhạc: ${folder}`, 'success');
+    try {
+      await addFolder(folder, 'music');
+      showToast(`${t.music.scanningMusicFolder}: ${folder}`, 'success');
+    } catch (e) {
+      showToast(String(e), 'error');
+    }
   };
 
   const handlePlayAll = (shuffleFirst = false) => {
     if (filteredTracks.length === 0) return;
-    const list = shuffleFirst
-      ? [...filteredTracks].sort(() => Math.random() - 0.5)
-      : filteredTracks;
+    const list = [...filteredTracks];
+    if (shuffleFirst) {
+      // Unbiased Fisher-Yates shuffle
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+    }
     void playMedia(list[0], list);
   };
 
@@ -208,7 +232,7 @@ export function MusicPage() {
           </div>
           <h3 className="text-lg font-semibold text-white">{t.music.noMusic}</h3>
           <p className="mt-1 max-w-md text-xs text-slate-400">
-            Hỗ trợ MP3, FLAC, WAV, OGG, Opus, M4A, ALAC kèm ảnh bìa, lời bài hát đồng bộ và Equalizer 10 băng tần.
+            {t.music.noMusicDesc}
           </p>
           <button
             onClick={handleAddMusicFolder}
@@ -223,11 +247,11 @@ export function MusicPage() {
           {/* Table Header */}
           <div className="grid grid-cols-[44px_1fr_24%_110px_72px_96px] items-center gap-3 border-b border-white/10 px-4 py-2.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
             <span className="text-center">#</span>
-            <span>Bài hát</span>
-            <span className="hidden md:block">Album</span>
-            <span className="hidden sm:block">Chất lượng</span>
-            <span className="text-right">Thời lượng</span>
-            <span className="text-right">Thao tác</span>
+            <span>{t.music.colTrack}</span>
+            <span className="hidden md:block">{t.music.colAlbum}</span>
+            <span className="hidden sm:block">{t.music.colQuality}</span>
+            <span className="text-right">{t.music.colDuration}</span>
+            <span className="text-right">{t.music.colActions}</span>
           </div>
 
           {/* Virtualized Rows */}
@@ -243,6 +267,7 @@ export function MusicPage() {
                 const track = filteredTracks[vRow.index];
                 const isActive = currentItem?.id === track.id;
                 const lossless = isLosslessTrack(track);
+                const flipMenuUp = vRow.index >= Math.max(0, filteredTracks.length - 3);
                 return (
                   <div
                     key={track.id}
@@ -253,11 +278,11 @@ export function MusicPage() {
                       width: '100%',
                       height: `${vRow.size}px`,
                       transform: `translateY(${vRow.start}px)`,
+                      zIndex: playlistMenuFor === track.id ? 25 : undefined,
                     }}
                     className="py-0.5"
                   >
                     <div
-                      onDoubleClick={() => void playMedia(track, filteredTracks)}
                       className={`group grid h-full grid-cols-[44px_1fr_24%_110px_72px_96px] items-center gap-3 rounded-xl px-2 transition ${
                         isActive
                           ? 'aurora-active-nav'
@@ -334,19 +359,20 @@ export function MusicPage() {
                         <button
                           onClick={() => {
                             addToQueue([track]);
-                            showToast(`Đã thêm "${track.title}" vào hàng chờ`, 'info');
+                            showToast(`${t.music.addedToQueue}: "${track.title}"`, 'info');
                           }}
-                          title="Thêm vào hàng chờ"
+                          title={t.music.addToQueue}
                           className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
                         >
                           <ListPlus size={14} />
                         </button>
                         {playlists.length > 0 && (
                           <button
-                            onClick={() =>
-                              setPlaylistMenuFor(playlistMenuFor === track.id ? null : track.id)
-                            }
-                            title="Thêm vào Playlist"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPlaylistMenuFor(playlistMenuFor === track.id ? null : track.id);
+                            }}
+                            title={t.music.addToPlaylist}
                             className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
                           >
                             <Plus size={14} />
@@ -354,9 +380,14 @@ export function MusicPage() {
                         )}
 
                         {playlistMenuFor === track.id && (
-                          <div className="aurora-floating absolute top-9 right-0 z-30 w-44 rounded-xl p-1.5 text-left">
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className={`aurora-floating absolute right-0 z-30 w-44 rounded-xl p-1.5 text-left ${
+                              flipMenuUp ? 'bottom-9' : 'top-9'
+                            }`}
+                          >
                             <div className="px-2 py-1 text-[10px] font-semibold text-slate-400 uppercase">
-                              Thêm vào Playlist
+                              {t.music.addToPlaylist}
                             </div>
                             {playlists.map((pl) => (
                               <button
@@ -364,7 +395,7 @@ export function MusicPage() {
                                 onClick={() => {
                                   void addToPlaylist(pl.id, track.id);
                                   setPlaylistMenuFor(null);
-                                  showToast(`Đã thêm vào "${pl.name}"`, 'success');
+                                  showToast(`${t.music.addedToPlaylist} "${pl.name}"`, 'success');
                                 }}
                                 className="block w-full truncate rounded-lg px-2 py-1.5 text-xs text-slate-200 hover:bg-white/10 hover:text-white"
                               >

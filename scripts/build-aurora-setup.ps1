@@ -21,7 +21,14 @@ if (-not $SkipMainBuild) {
 }
 
 $nsisDir = Join-Path $root "src-tauri\target\release\bundle\nsis"
-$innerSetup = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+$innerSetup = Get-ChildItem -Path $nsisDir -Filter "*_${version}_*-setup.exe" -ErrorAction SilentlyContinue |
+  Sort-Object LastWriteTime -Descending |
+  Select-Object -First 1
+if (-not $innerSetup) {
+  $innerSetup = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending |
+    Select-Object -First 1
+}
 if (-not $innerSetup) {
   throw "Could not find compiled NSIS setup .exe in $nsisDir"
 }

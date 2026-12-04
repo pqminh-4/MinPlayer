@@ -52,13 +52,23 @@ export function CommandPalette() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (commandPaletteOpen) {
-      setQuery('');
-      setFtsResults([]);
-      setSelectedIdx(0);
-      setTimeout(() => inputRef.current?.focus(), 40);
-    }
-  }, [commandPaletteOpen]);
+    if (!commandPaletteOpen) return;
+    setQuery('');
+    setFtsResults([]);
+    setSelectedIdx(0);
+    const focusId = window.setTimeout(() => inputRef.current?.focus(), 40);
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setCommandPaletteOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.clearTimeout(focusId);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [commandPaletteOpen, setCommandPaletteOpen]);
 
   useEffect(() => {
     if (!commandPaletteOpen) return;
@@ -98,69 +108,78 @@ export function CommandPalette() {
     const base: QuickCmd[] = [
       {
         id: 'cmd-eq',
-        label: 'Mở Equalizer 10 băng tần & Bass Boost',
+        label: t.commandPalette.cmdEq,
         hint: 'Audio DSP',
         icon: Sliders,
         run: () => setEqOpen(true),
       },
       {
         id: 'cmd-mini',
-        label: 'Bật / Tắt cửa sổ Mini-Player nổi',
+        label: t.commandPalette.cmdMini,
         hint: 'Alt+Shift+M',
         icon: PictureInPicture2,
         run: () => void tauriApi.toggleMiniPlayer(),
       },
       {
         id: 'cmd-sleep-30',
-        label: 'Hẹn giờ tắt sau 30 phút (Sleep Timer)',
+        label: t.commandPalette.cmdSleep30,
         hint: 'Fade-out',
         icon: Clock,
         run: () => {
           setSleepTimerMinutes(30);
-          showToast('Đã đặt hẹn giờ tắt sau 30 phút', 'success');
+          showToast(`${t.sleep.setMinutesToast} 30 ${t.sleep.minutes}`, 'success');
         },
       },
       {
         id: 'cmd-sleep-modal',
-        label: 'Tùy chỉnh hẹn giờ tắt...',
+        label: t.commandPalette.cmdSleepModal,
         hint: 'Sleep Timer',
         icon: Clock,
         run: () => setSleepTimerOpen(true),
       },
       {
         id: 'cmd-folder',
-        label: 'Thêm thư mục Nhạc / Phim vào thư viện',
+        label: t.commandPalette.cmdFolder,
         hint: 'Library',
         icon: FolderPlus,
         run: async () => {
           const picked = await tauriApi.pickFolder();
-          if (picked) await addFolder(picked, 'mixed');
+          if (picked) {
+            try {
+              await addFolder(picked, 'mixed');
+            } catch (e) {
+              showToast(String(e), 'error');
+            }
+          }
         },
       },
       {
         id: 'cmd-streams',
-        label: 'Mở trang Trực tuyến / Radio / IPTV',
+        label: t.commandPalette.cmdStreams,
         hint: 'Streams',
         icon: Sparkles,
         run: () => setActiveNav('streams'),
       },
       {
         id: 'cmd-check-update',
-        label: 'Kiểm tra cập nhật phiên bản mới (Auto-Update)',
+        label: t.commandPalette.cmdCheckUpdate,
         hint: 'Updater',
         icon: ArrowDownToLine,
         run: () => void checkForUpdates({ silent: false }),
       },
-      ...AURORA_THEMES.map((th) => ({
-        id: `theme-${th.id}`,
-        label: `Đổi giao diện Aurora: ${language === 'vi' ? th.nameVi : th.nameEn}`,
-        hint: 'Theme',
-        icon: Palette,
-        run: () => {
-          setTheme(th.id);
-          showToast(`Aurora Theme: ${th.nameVi}`, 'info');
-        },
-      })),
+      ...AURORA_THEMES.map((th) => {
+        const themeName = language === 'vi' ? th.nameVi : th.nameEn;
+        return {
+          id: `theme-${th.id}`,
+          label: `${t.commandPalette.cmdThemePrefix}: ${themeName}`,
+          hint: 'Theme',
+          icon: Palette,
+          run: () => {
+            setTheme(th.id);
+            showToast(`Aurora Theme: ${themeName}`, 'info');
+          },
+        };
+      }),
     ];
 
     const q = query.trim().toLowerCase();
@@ -171,6 +190,7 @@ export function CommandPalette() {
   }, [
     query,
     language,
+    t,
     setEqOpen,
     setSleepTimerMinutes,
     setSleepTimerOpen,

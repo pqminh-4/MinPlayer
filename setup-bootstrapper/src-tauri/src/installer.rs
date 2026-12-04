@@ -115,7 +115,10 @@ pub fn detect_existing_install() -> (Option<String>, Option<String>) {
 
     let def = default_install_dir();
     if def.join("minplayer.exe").exists() {
-        return (Some("1.0.0".into()), Some(def.to_string_lossy().to_string()));
+        return (
+            Some(APP_VERSION.into()),
+            Some(def.to_string_lossy().to_string()),
+        );
     }
     (None, None)
 }
@@ -159,10 +162,39 @@ pub fn get_free_disk_bytes(path_str: &str) -> u64 {
     0
 }
 
-pub fn build_nsis_raw_args(target_dir: &str) -> String {
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub fn validate_and_normalize_install_dir(raw: &str) -> Result<String, String> {
+    let stripped = raw.trim().trim_matches('"').trim();
+    if stripped.is_empty() {
+        return Err("Thư mục cài đặt không được để trống.".into());
+    }
+    if stripped.chars().any(|c| matches!(c, '\r' | '\n' | '\0' | '"')) {
+        return Err("Đường dẫn thư mục cài đặt chứa ký tự không hợp lệ.".into());
+    }
+    let normalized = stripped.replace('/', "\\");
+    let clean = normalized.trim_end_matches('\\');
+    if clean.is_empty() {
+        return Err("Thư mục cài đặt không hợp lệ.".into());
+    }
+    // Avoid bare drive root (e.g. "D:\" -> "D:" which NSIS treats as drive-relative)
+    let bytes = clean.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Ok(format!("{clean}\\MinPlayer"));
+    }
+    Ok(clean.to_string())
+}
+
+pub fn build_nsis_raw_args(target_dir: &str) -> Result<String, String> {
     // Per official NSIS spec: /D= MUST be the final argument and MUST NOT be quoted!
-    let clean = target_dir.trim().trim_matches('"').trim_end_matches('\\');
-    format!("/S /D={clean}")
+    let clean = validate_and_normalize_install_dir(target_dir)?;
+    Ok(format!("/S /D={clean}"))
 }
 
 pub fn write_setup_seed_to_dir(app_data_dir: &Path, opts: &InstallOptions) -> Result<PathBuf, String> {
@@ -388,6 +420,17 @@ fn apply_windows_personalization(opts: &InstallOptions) -> Result<(), String> {
                 let _ = ow_key.set_value("MinPlayer.MediaFile", &"");
             }
         }
+
+        // Notify Windows Explorer shell so Open With associations refresh immediately
+        use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+        unsafe {
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
     }
 
     // 4. Write First-Run Personalization Seed (read once by MinPlayer on startup)
@@ -404,9 +447,13 @@ fn apply_windows_personalization(_opts: &InstallOptions) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn execute_full_install(app: AppHandle, opts: InstallOptions) -> Result<(), String> {
+pub async fn execute_full_install(app: AppHandle, mut opts: InstallOptions) -> Result<(), String> {
+    let normalized_dir = validate_and_normalize_install_dir(&opts.install_dir)?;
+    opts.install_dir = normalized_dir;
+
     let tmp_dir = std::env::temp_dir().join(format!("MinPlayerSetup_{}", std::process::id()));
     std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let _tmp_guard = TempDirGuard(tmp_dir.clone());
 
     let payload_exe = resolve_nsis_payload(&app, &tmp_dir).await?;
 
@@ -420,7 +467,7 @@ pub async fn execute_full_install(app: AppHandle, opts: InstallOptions) -> Resul
     );
 
     // Run inner NSIS installer silently (/S /D=<target_dir> unquoted)
-    let raw_args = build_nsis_raw_args(&opts.install_dir);
+    let raw_args = build_nsis_raw_args(&opts.install_dir)?;
     let exe_clone = payload_exe.clone();
     let status = tokio::task::spawn_blocking(move || {
         let mut cmd = Command::new(&exe_clone);
@@ -438,7 +485,6 @@ pub async fn execute_full_install(app: AppHandle, opts: InstallOptions) -> Resul
     .map_err(|e| format!("Không thể chạy trình cài đặt NSIS: {e}"))?;
 
     if !status.success() {
-        let _ = std::fs::remove_dir_all(&tmp_dir);
         return Err(format!("Bộ cài NSIS kết thúc với mã lỗi: {:?}", status.code()));
     }
 
@@ -456,8 +502,6 @@ pub async fn execute_full_install(app: AppHandle, opts: InstallOptions) -> Resul
         .await
         .map_err(|e| e.to_string())??;
 
-    let _ = std::fs::remove_dir_all(&tmp_dir);
-
     let _ = app.emit(
         "setup-progress",
         InstallProgressEvent {
@@ -470,7 +514,8 @@ pub async fn execute_full_install(app: AppHandle, opts: InstallOptions) -> Resul
 }
 
 pub fn launch_installed_app(install_dir: &str) -> Result<(), String> {
-    let exe = find_installed_exe(Path::new(install_dir));
+    let normalized = validate_and_normalize_install_dir(install_dir)?;
+    let exe = find_installed_exe(Path::new(&normalized));
     if !exe.exists() {
         return Err(format!("Không tìm thấy tệp thực thi tại {}", exe.display()));
     }
@@ -487,9 +532,28 @@ mod tests {
     #[test]
     fn test_nsis_raw_args_unquoted_path_with_spaces() {
         assert_eq!(
-            build_nsis_raw_args(r#" "C:\Users\Phan Minh\AppData\Local\MinPlayer\" "#),
+            build_nsis_raw_args(r#" "C:\Users\Phan Minh\AppData\Local\MinPlayer\" "#).unwrap(),
             r"/S /D=C:\Users\Phan Minh\AppData\Local\MinPlayer"
         );
+    }
+
+    #[test]
+    fn test_validate_install_dir_handles_drive_root_and_rejects_invalid() {
+        assert_eq!(
+            validate_and_normalize_install_dir(r"D:\").unwrap(),
+            r"D:\MinPlayer"
+        );
+        assert_eq!(
+            validate_and_normalize_install_dir("E:").unwrap(),
+            r"E:\MinPlayer"
+        );
+        assert_eq!(
+            build_nsis_raw_args(r"D:\").unwrap(),
+            r"/S /D=D:\MinPlayer"
+        );
+        assert!(validate_and_normalize_install_dir("   ").is_err());
+        assert!(validate_and_normalize_install_dir("C:\\Apps\nEvil").is_err());
+        assert!(validate_and_normalize_install_dir("C:\\Apps\0Evil").is_err());
     }
 
     #[test]

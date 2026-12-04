@@ -4,6 +4,7 @@ import { relaunch } from '@tauri-apps/plugin-process';
 import { isTauriEnv, tauriApi } from '@/lib/tauri';
 import { audioEngine } from '@/lib/audioEngine';
 import { shouldNotifyUpdate } from '@/lib/updaterUtils';
+import { getTranslations } from '@/i18n/translations';
 import { usePlayerStore, isVideoLikeItem } from './usePlayerStore';
 import { useUIStore } from './useUIStore';
 
@@ -58,7 +59,6 @@ interface UpdaterState {
   triggerSimulatedUpdate: () => void;
 }
 
-// Keep live Tauri Update instance outside Zustand serialization
 let activeNativeUpdate: Update | null = null;
 let simulationCancelFlag = false;
 
@@ -69,9 +69,19 @@ const EMPTY_PROGRESS: UpdateDownloadProgress = {
   speedBytesPerSec: 0,
 };
 
+function isUpdaterBusy(status: UpdaterStatus): boolean {
+  return (
+    status === 'checking' ||
+    status === 'downloading' ||
+    status === 'verifying' ||
+    status === 'installing' ||
+    status === 'restarting'
+  );
+}
+
 export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   status: 'idle',
-  currentVersion: '1.0.0',
+  currentVersion: '1.1.0',
   availableUpdate: null,
   progress: EMPTY_PROGRESS,
   errorMessage: null,
@@ -113,11 +123,11 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 
   checkForUpdates: async (opts) => {
     const silent = Boolean(opts?.silent);
-    const { status } = get();
-    if (status === 'checking' || status === 'downloading' || status === 'installing') {
+    if (isUpdaterBusy(get().status)) {
       return;
     }
 
+    const t = getTranslations(useUIStore.getState().language);
     set({ status: 'checking', errorMessage: null });
     const now = Date.now();
 
@@ -125,9 +135,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       set({ status: 'up_to_date', lastCheckedAt: now });
       void tauriApi.saveSetting('lastUpdateCheckAt', now);
       if (!silent) {
-        useUIStore
-          .getState()
-          .showToast('Đang chạy bản Preview Web — dùng nút "Mô phỏng cập nhật" để test UI.', 'info');
+        useUIStore.getState().showToast(t.updater.webPreviewToast, 'info');
       }
       return;
     }
@@ -141,7 +149,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
         activeNativeUpdate = null;
         set({ status: 'up_to_date', availableUpdate: null });
         if (!silent) {
-          useUIStore.getState().showToast('MinPlayer đang ở phiên bản mới nhất!', 'success');
+          useUIStore.getState().showToast(t.updater.upToDateToast, 'success');
         }
         return;
       }
@@ -164,20 +172,23 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (silent) {
-        // Silent background check never alarms user when offline or before first GitHub Release
         set({ status: 'idle', errorMessage: null });
       } else {
         set({ status: 'error', errorMessage: msg });
-        useUIStore.getState().showToast(`Không thể kiểm tra cập nhật: ${msg}`, 'error');
+        useUIStore.getState().showToast(`${t.updater.checkFailedPrefix}: ${msg}`, 'error');
       }
     }
   },
 
   startUpdateInstall: async () => {
     const { availableUpdate, status } = get();
-    if (!availableUpdate || status === 'downloading' || status === 'installing') return;
+    if (!availableUpdate || isUpdaterBusy(status)) return;
 
-    // 1. Pre-update safety hook: save movie resume progress, pause playback, close Mini-Player
+    const ui = useUIStore.getState();
+    const t = getTranslations(ui.language);
+    const prevMinimizeToTray = ui.minimizeToTray;
+
+    // 1. Pre-update safety hook
     const player = usePlayerStore.getState();
     if (player.currentItem && isVideoLikeItem(player.currentItem) && player.currentTime > 2) {
       const posMs = Math.floor(player.currentTime * 1000);
@@ -191,7 +202,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
     // 2. Simulated Dev Preview Update Flow
     if (availableUpdate.isSimulated) {
       simulationCancelFlag = false;
-      const totalBytes = 42_800_000; // 42.8 MB realistic NSIS package
+      const totalBytes = 42_800_000;
       set({
         status: 'downloading',
         errorMessage: null,
@@ -200,7 +211,10 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
 
       const steps = 22;
       for (let i = 1; i <= steps; i++) {
-        if (simulationCancelFlag) return;
+        if (simulationCancelFlag) {
+          void tauriApi.setMinimizeToTray(prevMinimizeToTray);
+          return;
+        }
         await new Promise((r) => setTimeout(r, 140));
         const ratio = i / steps;
         const downloaded = Math.round(totalBytes * ratio);
@@ -222,6 +236,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       set({ status: 'restarting' });
       await new Promise((r) => setTimeout(r, 900));
 
+      void tauriApi.setMinimizeToTray(prevMinimizeToTray);
       set({
         status: 'up_to_date',
         currentVersion: availableUpdate.version,
@@ -232,16 +247,14 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       });
       useUIStore
         .getState()
-        .showToast(
-          `Mô phỏng cập nhật thành công lên v${availableUpdate.version} (Ed25519 Verified)!`,
-          'success',
-        );
+        .showToast(`${t.updater.simSuccessToast} v${availableUpdate.version} (Ed25519 Verified)!`, 'success');
       return;
     }
 
     // 3. Real Signed Tauri v2 Updater Download + Verify + NSIS Passive Install
     if (!activeNativeUpdate) {
-      set({ status: 'error', errorMessage: 'Phiên cập nhật đã hết hạn, vui lòng kiểm tra lại.' });
+      void tauriApi.setMinimizeToTray(prevMinimizeToTray);
+      set({ status: 'error', errorMessage: t.updater.sessionExpired });
       return;
     }
 
@@ -311,9 +324,11 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       set({ status: 'restarting' });
       await relaunch();
     } catch (err) {
+      // Restore minimizeToTray so tray behavior isn't silently broken after a failed update
+      void tauriApi.setMinimizeToTray(prevMinimizeToTray);
       const msg = err instanceof Error ? err.message : String(err);
       set({ status: 'error', errorMessage: msg });
-      useUIStore.getState().showToast(`Cập nhật thất bại: ${msg}`, 'error');
+      useUIStore.getState().showToast(`${t.updater.updateFailedPrefix}: ${msg}`, 'error');
     }
   },
 
@@ -321,6 +336,7 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
     const v = get().availableUpdate?.version ?? null;
     if (!v) return;
     simulationCancelFlag = true;
+    const t = getTranslations(useUIStore.getState().language);
     set({
       skippedVersion: v,
       modalOpen: false,
@@ -328,13 +344,14 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
       status: 'idle',
     });
     void tauriApi.saveSetting('skippedUpdateVersion', v);
-    useUIStore.getState().showToast(`Đã bỏ qua phiên bản v${v}`, 'info');
+    useUIStore.getState().showToast(`${t.updater.skippedToast} v${v}`, 'info');
   },
 
   clearSkippedVersion: () => {
+    const t = getTranslations(useUIStore.getState().language);
     set({ skippedVersion: null });
     void tauriApi.saveSetting('skippedUpdateVersion', null);
-    useUIStore.getState().showToast('Đã khôi phục thông báo cho các phiên bản đã bỏ qua', 'info');
+    useUIStore.getState().showToast(t.updater.restoredSkippedToast, 'info');
   },
 
   triggerSimulatedUpdate: () => {
@@ -355,14 +372,10 @@ export const useUpdaterStore = create<UpdaterState>((set, get) => ({
         version: nextSimVersion,
         date: new Date().toISOString(),
         isSimulated: true,
-        body: `### Tính Năng Mới
-- Hỗ trợ Auto-Updater ký số mật mã Ed25519 tự cập nhật 1 chạm không hỏi UAC.
-- Bổ sung bộ lọc khử tiếng ồn thông minh cho Cinema Pro Night Mode.
-- Tối ưu hóa tốc độ quét thư viện nhạc Lossless FLAC nhanh hơn 2.4 lần.
-
-### Sửa Lỗi & Tối Ưu
-- Cải thiện độ mượt hiệu ứng kính mờ Aurora khi chuyển đổi giữa 6 chủ đề.
-- Sửa lỗi hiển thị phụ đề ASS nhiều dòng có ký tự đặc biệt tiếng Việt.`,
+        body: `### What's New
+- Ed25519 cryptographically signed 1-click Auto-Updater (NSIS Passive, no UAC).
+- Verified GPU Hardware Encoder support (NVENC / QSV / AMF) with automatic software fallback.
+- Enhanced Cinema Pro subtitle & keyframe-accurate MKV seeking.`,
       },
     });
   },

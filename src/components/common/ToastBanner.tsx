@@ -13,7 +13,7 @@ export function ToastBanner() {
           initial={{ opacity: 0, y: -20, scale: 0.95 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -16, scale: 0.95 }}
-          className="aurora-floating pointer-events-none fixed top-16 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-medium text-white"
+          className="aurora-floating pointer-events-none fixed top-16 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-medium text-white"
         >
           {toast.tone === 'success' ? (
             <CheckCircle2 size={15} className="text-emerald-400" />

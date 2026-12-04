@@ -22,6 +22,7 @@ import { useLibraryStore } from '@/store/useLibraryStore';
 import { ArtworkThumb } from '@/components/common/ArtworkThumb';
 import { AudioVisualizer } from './AudioVisualizer';
 import { formatTime, isLosslessTrack } from '@/lib/format';
+import { getTranslations } from '@/i18n/translations';
 import type { VisualizerMode } from '@/types/media';
 
 const VIS_ORDER: VisualizerMode[] = ['ribbon', 'bars', 'orb', 'off'];
@@ -50,14 +51,17 @@ export function FloatingDock() {
   } = usePlayerStore();
 
   const {
+    language,
     eqOpen,
     setEqOpen,
     queueOpen,
     setQueueOpen,
     nowPlayingOpen,
     setNowPlayingOpen,
+    cinemaOpen,
     setCinemaOpen,
   } = useUIStore();
+  const t = getTranslations(language);
 
   const { toggleFavorite, items } = useLibraryStore();
 
@@ -81,12 +85,13 @@ export function FloatingDock() {
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-4 pb-3.5">
       <div className="aurora-floating pointer-events-auto relative mx-auto flex h-[78px] max-w-[1440px] items-center justify-between gap-4 overflow-hidden rounded-2xl px-4">
-        {/* Subtle ambient visualizer ribbon behind dock */}
+        {/* Subtle ambient visualizer ribbon behind dock — suspended when obscured by fullscreen overlay */}
         {liveItem && visualizerMode !== 'off' && (
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-11 opacity-28">
             <AudioVisualizer
               mode={visualizerMode === 'orb' ? 'ribbon' : visualizerMode}
               isPlaying={isPlaying}
+              hidden={cinemaOpen || nowPlayingOpen}
               compact
               className="h-full w-full"
             />
@@ -100,7 +105,7 @@ export function FloatingDock() {
               <button
                 onClick={openImmersiveStage}
                 className="group relative shrink-0 overflow-hidden rounded-xl transition hover:scale-105"
-                title="Mở toàn màn hình"
+                title={t.player.openFullscreen}
               >
                 <ArtworkThumb item={liveItem} className="h-12 w-12" />
                 <div className="absolute inset-0 flex items-center justify-center bg-black/45 opacity-0 transition group-hover:opacity-100">
@@ -132,7 +137,7 @@ export function FloatingDock() {
                 className={`shrink-0 rounded-lg p-1.5 transition hover:bg-white/10 ${
                   liveItem.isFavorite ? 'text-rose-400' : 'text-slate-400 hover:text-white'
                 }`}
-                title="Yêu thích"
+                title={t.player.favorite}
               >
                 <Heart size={16} fill={liveItem.isFavorite ? 'currentColor' : 'none'} />
               </button>
@@ -143,8 +148,8 @@ export function FloatingDock() {
                 <AudioWaveform size={18} className="text-slate-500" />
               </div>
               <div className="text-xs">
-                <div className="font-medium text-slate-300">Chưa phát nội dung</div>
-                <div className="text-[11px] text-slate-500">Chọn bài hát, phim hoặc thả tệp</div>
+                <div className="font-medium text-slate-300">{t.player.notPlaying}</div>
+                <div className="text-[11px] text-slate-500">{t.player.notPlayingHint}</div>
               </div>
             </div>
           )}
@@ -158,7 +163,7 @@ export function FloatingDock() {
               className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
                 shuffle ? 'text-[rgb(var(--aurora-1))]' : 'text-slate-400 hover:text-white'
               }`}
-              title="Trộn bài (Shuffle)"
+              title={t.player.shuffleTooltip}
             >
               <Shuffle size={15} />
             </button>
@@ -166,7 +171,7 @@ export function FloatingDock() {
               onClick={() => void playPrev()}
               disabled={!liveItem}
               className="rounded-lg p-1.5 text-slate-200 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
-              title="Trước"
+              title={t.player.prevTooltip}
             >
               <SkipBack size={18} fill="currentColor" />
             </button>
@@ -175,7 +180,7 @@ export function FloatingDock() {
               onClick={() => void togglePlay()}
               disabled={!liveItem}
               className="aurora-btn-primary flex h-10 w-10 items-center justify-center rounded-full disabled:opacity-40"
-              title="Phát / Tạm dừng (Space)"
+              title={t.player.playPauseTooltip}
             >
               {isPlaying ? (
                 <Pause size={18} fill="currentColor" />
@@ -188,7 +193,7 @@ export function FloatingDock() {
               onClick={() => void playNext(false)}
               disabled={!liveItem}
               className="rounded-lg p-1.5 text-slate-200 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
-              title="Tiếp theo"
+              title={t.player.nextTooltip}
             >
               <SkipForward size={18} fill="currentColor" />
             </button>
@@ -197,7 +202,7 @@ export function FloatingDock() {
               className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
                 repeat !== 'off' ? 'text-[rgb(var(--aurora-1))]' : 'text-slate-400 hover:text-white'
               }`}
-              title={`Lặp lại: ${repeat}`}
+              title={`${t.player.repeatTooltip}: ${repeat}`}
             >
               {repeat === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
             </button>
@@ -252,7 +257,7 @@ export function FloatingDock() {
           {liveItem && !isVideo && (
             <button
               onClick={() => setNowPlayingOpen(!nowPlayingOpen)}
-              title="Lời bài hát & Now Playing"
+              title={t.player.lyricsOverlayTooltip}
               className={`rounded-lg p-2 transition hover:bg-white/10 ${
                 nowPlayingOpen ? 'bg-white/12 text-[rgb(var(--aurora-1))]' : 'text-slate-300'
               }`}
@@ -263,7 +268,7 @@ export function FloatingDock() {
 
           <button
             onClick={cycleVisualizer}
-            title={`Chế độ sóng nhạc: ${visualizerMode}`}
+            title={`${t.player.visualizerModeTooltip}: ${visualizerMode}`}
             className={`rounded-lg p-2 transition hover:bg-white/10 ${
               visualizerMode !== 'off' ? 'text-[rgb(var(--aurora-2))]' : 'text-slate-400'
             }`}
@@ -273,7 +278,7 @@ export function FloatingDock() {
 
           <button
             onClick={() => setEqOpen(!eqOpen)}
-            title="Equalizer 10 băng tần"
+            title={t.player.eqTooltip}
             className={`rounded-lg p-2 transition hover:bg-white/10 ${
               eqOpen ? 'bg-white/12 text-[rgb(var(--aurora-1))]' : 'text-slate-300'
             }`}
@@ -283,7 +288,7 @@ export function FloatingDock() {
 
           <button
             onClick={() => setQueueOpen(!queueOpen)}
-            title="Danh sách chờ (Queue)"
+            title={t.player.queueTooltip}
             className={`rounded-lg p-2 transition hover:bg-white/10 ${
               queueOpen ? 'bg-white/12 text-[rgb(var(--aurora-1))]' : 'text-slate-300'
             }`}
@@ -296,7 +301,7 @@ export function FloatingDock() {
             <button
               onClick={toggleMute}
               className="rounded-lg p-1.5 text-slate-300 transition hover:bg-white/10 hover:text-white"
-              title="Tắt / Bật âm thanh (M)"
+              title={t.player.muteTooltip}
             >
               {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
             </button>
@@ -308,7 +313,7 @@ export function FloatingDock() {
               value={muted ? 0 : volume}
               onChange={(e) => setVolume(parseFloat(e.target.value))}
               className="aurora-slider w-20"
-              title={`Âm lượng: ${Math.round((muted ? 0 : volume) * 100)}% (hỗ trợ boost 200%)`}
+              title={`${t.player.volumeTooltip}: ${Math.round((muted ? 0 : volume) * 100)}%`}
             />
             <span
               className={`font-mono-num w-9 text-right text-[10px] ${

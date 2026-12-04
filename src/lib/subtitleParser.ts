@@ -17,13 +17,34 @@ function parseTimestamp(ts: string): number {
   return parseFloat(clean) || 0;
 }
 
-function stripTags(text: string): string {
+function decodeHtmlEntities(text: string): string {
   return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : _;
+    })
+    .replace(/&amp;/gi, '&');
+}
+
+function stripTags(text: string): string {
+  const cleaned = text
     .replace(/\{\\[^}]*\}/g, '') // ASS override tags {\an8} {\pos(...)}
-    .replace(/<[^>]+>/g, '') // HTML/VTT tags <i>, <font>, <c>
+    // Strip only real HTML/WebVTT formatting tags so dialogue like "<3" or "a < b && c > d" survives intact
+    .replace(/<\/?(?:i|b|u|s|font|span|ruby|rt|rp|v|c|lang|br)\b[^>]*>/gi, '')
+    .replace(/<\d{1,2}:\d{2}:\d{2}[.,]\d{1,3}>/g, '') // WebVTT inline karaoke timestamps
     .replace(/\\N|\\n/g, '\n')
     .replace(/\\h/g, ' ')
     .trim();
+  return decodeHtmlEntities(cleaned);
 }
 
 export function parseAss(raw: string): SubtitleCue[] {
@@ -82,7 +103,9 @@ export function parseAss(raw: string): SubtitleCue[] {
 }
 
 export function parseSrtOrVtt(raw: string): SubtitleCue[] {
-  const cleaned = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  let cleaned = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  // Separate WEBVTT header even if the first cue immediately follows with a single newline
+  cleaned = cleaned.replace(/^WEBVTT[^\n]*\n(?!\n)/, 'WEBVTT\n\n');
   const blocks = cleaned.split(/\n{2,}/);
   const cues: SubtitleCue[] = [];
   let idCounter = 1;
@@ -93,7 +116,12 @@ export function parseSrtOrVtt(raw: string): SubtitleCue[] {
       .map((l) => l.trim())
       .filter(Boolean);
     if (lines.length === 0) continue;
-    if (lines[0].startsWith('WEBVTT') || lines[0].startsWith('NOTE') || lines[0].startsWith('STYLE')) {
+    if (
+      lines[0].startsWith('NOTE') ||
+      lines[0].startsWith('STYLE') ||
+      lines[0].startsWith('REGION') ||
+      (lines[0].startsWith('WEBVTT') && !lines.some((l) => l.includes('-->')))
+    ) {
       continue;
     }
 

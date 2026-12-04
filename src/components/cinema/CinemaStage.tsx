@@ -31,6 +31,7 @@ import { useUIStore } from '@/store/useUIStore';
 import { audioEngine } from '@/lib/audioEngine';
 import {
   buildPlaybackUrl,
+  buildSeekAnchorUrl,
   buildStoryboardMetaUrl,
   buildSubtitleUrl,
   formatAudioTrackLabel,
@@ -85,11 +86,13 @@ export function CinemaStage() {
     setActiveAudioTrack,
     setVideoAudioDelayMs,
     setCinemaDspEnabled,
+    setNightMode,
     updateCurrentItem,
     setActiveSubtitleTrack,
     setCustomSubtitles,
     updateSubtitleStyle,
     playMedia,
+    playNext,
   } = usePlayerStore();
 
   const { serverInfo, items, updateItemResumeLocally, replaceItemLocally } = useLibraryStore();
@@ -107,11 +110,17 @@ export function CinemaStage() {
   const ambilightCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const hudTimerRef = useRef<number | null>(null);
+  const clickTimerRef = useRef<number | null>(null);
+  const loadSeqRef = useRef(0);
+  const pendingLoadedCleanupRef = useRef<(() => void) | null>(null);
+  const pendingNativeReloadRef = useRef<{ sec: number; audioTrack: number } | null>(null);
+  const openMenuRef = useRef<'none' | 'sub' | 'audio' | 'speed' | 'aspect'>('none');
 
   const [hudVisible, setHudVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isTranscoded, setIsTranscoded] = useState(false);
   const [transcodeOffset, setTranscodeOffset] = useState(0);
+  const [scrubSec, setScrubSec] = useState<number | null>(null);
   const [loadedCues, setLoadedCues] = useState<SubtitleCue[]>([]);
   const [storyboard, setStoryboard] = useState<StoryboardInfo | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{ sec: number; xPct: number } | null>(null);
@@ -121,13 +130,14 @@ export function CinemaStage() {
   const [refreshingTracks, setRefreshingTracks] = useState(false);
   const [videoElKey, setVideoElKey] = useState(0);
 
+  openMenuRef.current = openMenu;
+
   const needsWebAudioDsp =
     cinemaDspEnabled || volume > 1.01 || nightMode || videoAudioDelayMs > 0;
 
   const isVideo = currentItem ? isVideoLikeItem(currentItem) : false;
-  const active = cinemaOpen && currentItem && isVideo;
+  const active = Boolean(cinemaOpen && currentItem && isVideo);
 
-  // Find next episode if watching a TV series
   const nextEpisode = useMemo(() => {
     if (!currentItem?.seriesName) return null;
     const sameSeries = items
@@ -146,23 +156,45 @@ export function CinemaStage() {
     return idx >= 0 && idx + 1 < sameSeries.length ? sameSeries[idx + 1] : null;
   }, [currentItem, items]);
 
-  const wakeHud = useCallback(() => {
-    setHudVisible(true);
-    if (hudTimerRef.current) window.clearTimeout(hudTimerRef.current);
-    hudTimerRef.current = window.setTimeout(() => {
-      if (usePlayerStore.getState().isPlaying) {
-        setHudVisible(false);
-        setOpenMenu('none');
-      }
-    }, 2800);
+  const clearHudTimer = useCallback(() => {
+    if (hudTimerRef.current !== null) {
+      window.clearTimeout(hudTimerRef.current);
+      hudTimerRef.current = null;
+    }
   }, []);
 
-  // Load media source (Direct / HLS.js / FFmpeg Smart Transcode)
+  const wakeHud = useCallback(() => {
+    setHudVisible(true);
+    clearHudTimer();
+    hudTimerRef.current = window.setTimeout(() => {
+      // Never auto-hide HUD while a settings popover is open or playback is paused
+      if (usePlayerStore.getState().isPlaying && openMenuRef.current === 'none') {
+        setHudVisible(false);
+      }
+    }, 2800);
+  }, [clearHudTimer]);
+
+  useEffect(() => {
+    return () => {
+      clearHudTimer();
+      if (clickTimerRef.current !== null) {
+        window.clearTimeout(clickTimerRef.current);
+      }
+    };
+  }, [clearHudTimer]);
+
+  // Load media source (Direct / HLS.js / FFmpeg Smart Transcode with keyframe-aligned offset)
   const loadVideoSource = useCallback(
     (startSec: number, audioTrackIdx: number) => {
       const video = videoRef.current;
       if (!video || !currentItem) return;
 
+      const mySeq = ++loadSeqRef.current;
+
+      if (pendingLoadedCleanupRef.current) {
+        pendingLoadedCleanupRef.current();
+        pendingLoadedCleanupRef.current = null;
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -177,51 +209,107 @@ export function CinemaStage() {
       setIsTranscoded(transcoded);
       setTranscodeOffset(transcoded ? startSec : 0);
 
-      // Only route <video> into Web Audio DSP when user actually needs >100% boost, Night Mode, EQ, or Delay.
-      // Otherwise let WebView2 use its native OS hardware-clocked A/V sync (0ms drift even on 4-hour movies!).
-      const pState = usePlayerStore.getState();
-      const useDsp =
-        pState.cinemaDspEnabled ||
-        pState.volume > 1.01 ||
-        pState.nightMode ||
-        pState.videoAudioDelayMs > 0 ||
-        audioEngine.isVideoAttached(video);
+      const applySourceToVideo = (resolvedOffset: number) => {
+        if (loadSeqRef.current !== mySeq) return;
+        const vid = videoRef.current;
+        if (!vid) return;
 
-      if (useDsp) {
-        audioEngine.attachVideoElement(video);
-        video.volume = 1;
-        video.muted = false;
-        audioEngine.setVolume(pState.volume);
-        audioEngine.setMuted(pState.muted);
-        audioEngine.setVideoAudioDelay(pState.videoAudioDelayMs);
-      } else {
-        video.volume = Math.max(0, Math.min(1, pState.volume));
-        video.muted = pState.muted;
-      }
-      video.playbackRate = pState.playbackRate;
+        setTranscodeOffset(transcoded ? resolvedOffset : 0);
 
-      if (isHls && Hls.isSupported()) {
-        const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
-        hls.loadSource(url);
-        hls.attachMedia(video);
-        hls.on(Hls.Events.MANIFEST_PARSED, () => {
-          void video.play().catch(() => {});
-        });
-        hlsRef.current = hls;
-      } else {
-        video.src = url;
-        video.load();
-        const onLoaded = () => {
-          if (!transcoded && startSec > 0.5 && Number.isFinite(video.duration)) {
-            video.currentTime = Math.min(video.duration - 1, startSec);
-          }
-          void video.play().catch(() => {});
-        };
-        video.addEventListener('loadedmetadata', onLoaded, { once: true });
+        const pState = usePlayerStore.getState();
+        const useDsp =
+          pState.cinemaDspEnabled ||
+          pState.volume > 1.01 ||
+          pState.nightMode ||
+          pState.videoAudioDelayMs > 0 ||
+          audioEngine.isVideoAttached(vid);
+
+        if (useDsp) {
+          audioEngine.attachVideoElement(vid);
+          vid.volume = 1;
+          vid.muted = false;
+          audioEngine.setVolume(pState.volume);
+          audioEngine.setMuted(pState.muted);
+          audioEngine.setVideoAudioDelay(pState.videoAudioDelayMs);
+        } else {
+          vid.volume = Math.max(0, Math.min(1, pState.volume));
+          vid.muted = pState.muted;
+        }
+        vid.playbackRate = pState.playbackRate;
+
+        if (isHls && Hls.isSupported()) {
+          const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
+          hls.loadSource(url);
+          hls.attachMedia(vid);
+          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+            if (loadSeqRef.current !== mySeq) return;
+            if (usePlayerStore.getState().isPlaying) {
+              void vid.play().catch(() => {});
+            }
+          });
+          hls.on(Hls.Events.ERROR, (_ev, data) => {
+            if (data.fatal && loadSeqRef.current === mySeq) {
+              if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+                hls.startLoad();
+              } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                hls.recoverMediaError();
+              } else {
+                const tr = getTranslations(useUIStore.getState().language);
+                showToast(tr.cinema.videoLoadError, 'error');
+                setIsPlayingExternal(false);
+              }
+            }
+          });
+          hlsRef.current = hls;
+        } else {
+          vid.src = url;
+          vid.load();
+          const onLoaded = () => {
+            if (loadSeqRef.current !== mySeq) return;
+            if (!transcoded && startSec > 0.5 && Number.isFinite(vid.duration)) {
+              vid.currentTime = Math.min(vid.duration - 1, startSec);
+            }
+            if (usePlayerStore.getState().isPlaying) {
+              void vid.play().catch(() => {});
+            }
+          };
+          vid.addEventListener('loadedmetadata', onLoaded, { once: true });
+          pendingLoadedCleanupRef.current = () => {
+            vid.removeEventListener('loadedmetadata', onLoaded);
+          };
+        }
+      };
+
+      // Probe exact prior keyframe timestamp for stream-copied MKV seeks so subtitles stay 0ms synced!
+      if (transcoded && startSec > 0.1 && currentItem.mediaType === 'video') {
+        const anchorUrl = buildSeekAnchorUrl(currentItem.id, startSec, serverInfo);
+        if (anchorUrl) {
+          fetch(anchorUrl)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data: { actualStartSec?: number } | null) => {
+              const actual =
+                data && typeof data.actualStartSec === 'number' && Number.isFinite(data.actualStartSec)
+                  ? data.actualStartSec
+                  : startSec;
+              applySourceToVideo(actual);
+            })
+            .catch(() => applySourceToVideo(startSec));
+          return;
+        }
       }
+
+      applySourceToVideo(startSec);
     },
-    [currentItem, serverInfo],
+    [currentItem, serverInfo, setIsPlayingExternal, showToast],
   );
+
+  // Cleanly reload video right after remounting <video key={videoElKey}> when resetting to Native Sync
+  useEffect(() => {
+    if (!active || !pendingNativeReloadRef.current) return;
+    const { sec, audioTrack } = pendingNativeReloadRef.current;
+    pendingNativeReloadRef.current = null;
+    loadVideoSource(sec, audioTrack);
+  }, [videoElKey, active, loadVideoSource]);
 
   // Sync native <video> volume/mute & lazily engage Web Audio DSP only when needed
   useEffect(() => {
@@ -257,8 +345,9 @@ export function CinemaStage() {
           replaceItemLocally(refreshed);
           updateCurrentItem(refreshed);
           if (!silent) {
+            const tr = getTranslations(useUIStore.getState().language);
             showToast(
-              `Đã phát hiện ${refreshed.audioTracks.length} luồng âm thanh & ${refreshed.subtitleTracks.length} phụ đề`,
+              `${tr.cinema.detectedTracksToast} ${refreshed.audioTracks.length} ${tr.cinema.audioStreamsUnit} & ${refreshed.subtitleTracks.length} ${tr.cinema.subtitlesUnit}`,
               'success',
             );
           }
@@ -272,7 +361,6 @@ export function CinemaStage() {
     [currentItem, replaceItemLocally, updateCurrentItem, showToast],
   );
 
-  // Switch dubbing/commentary audio track seamlessly at the exact current timestamp (no reset!)
   const handleSwitchAudioTrack = useCallback(
     (trackIdx: number) => {
       if (!currentItem) return;
@@ -282,8 +370,9 @@ export function CinemaStage() {
       loadVideoSource(resumeAt, trackIdx);
       const track = currentItem.audioTracks.find((tr) => tr.index === trackIdx);
       if (track) {
+        const tr = getTranslations(useUIStore.getState().language);
         showToast(
-          `Đã chuyển âm thanh: ${formatAudioTrackLabel(track, language)}`,
+          `${tr.cinema.switchedAudioToast}: ${formatAudioTrackLabel(track, language)}`,
           'success',
         );
       }
@@ -291,77 +380,92 @@ export function CinemaStage() {
     [currentItem, language, loadVideoSource, setActiveAudioTrack, showToast],
   );
 
-  // Reset back to pure Native Hardware A/V Sync cleanly at current timestamp
+  // Reset back to pure Native Hardware A/V Sync cleanly (including turning off nightMode)
   const handleResetToNativeSync = useCallback(() => {
-    const resumeAt = usePlayerStore.getState().currentTime;
+    const pState = usePlayerStore.getState();
+    const resumeAt = pState.currentTime;
+    const audioTrack = pState.activeAudioTrack;
     setCinemaDspEnabled(false);
+    setNightMode(false);
     setVideoAudioDelayMs(0);
-    if (volume > 1) setVolume(1);
+    if (pState.volume > 1) setVolume(1);
     audioEngine.detachVideoTracking();
+    pendingNativeReloadRef.current = { sec: resumeAt, audioTrack };
     setVideoElKey((k) => k + 1);
-    setTimeout(() => {
-      loadVideoSource(resumeAt, usePlayerStore.getState().activeAudioTrack);
-    }, 30);
-    showToast('Đã chuyển sang Đồng bộ phần cứng gốc (0ms drift)', 'success');
-  }, [loadVideoSource, setCinemaDspEnabled, setVideoAudioDelayMs, setVolume, showToast, volume]);
+    const tr = getTranslations(useUIStore.getState().language);
+    showToast(tr.cinema.resetToNativeToast, 'success');
+  }, [setCinemaDspEnabled, setNightMode, setVideoAudioDelayMs, setVolume, showToast]);
 
   // Trigger initial load ONLY when opening Cinema or switching to a different movie
   useEffect(() => {
     if (!active || !currentItem) return;
     setNextEpDismissed(false);
     setStoryboard(null);
+    setScrubSec(null);
+
     const resumeSec =
       !currentItem.completed && currentItem.resumePositionMs > 3000
         ? currentItem.resumePositionMs / 1000
         : 0;
     loadVideoSource(resumeSec, usePlayerStore.getState().activeAudioTrack);
 
-    // Auto re-probe if audio tracks were missing from earlier scans
     if (currentItem.mediaType === 'video' && currentItem.filePath && currentItem.audioTracks.length === 0) {
       void handleRefreshTracks(true);
     }
 
-    // Fetch hover storyboard thumbnails lazily (now keyframe-only, non-CPU-starving!)
+    const sbAbort = new AbortController();
     if (currentItem.mediaType === 'video' && currentItem.filePath) {
       const sbUrl = buildStoryboardMetaUrl(currentItem.id, serverInfo);
       if (sbUrl) {
-        fetch(sbUrl)
-          .then((r) => (r.ok ? r.json() : null))
+        fetch(sbUrl, { signal: sbAbort.signal })
+          .then((r) => (r.status === 200 ? r.json() : null))
           .then((data: StoryboardInfo | null) => {
-            if (data) setStoryboard(data);
+            if (data && !sbAbort.signal.aborted) setStoryboard(data);
           })
           .catch(() => {});
       }
     }
 
+    const videoEl = videoRef.current;
     return () => {
+      sbAbort.abort();
+      if (pendingLoadedCleanupRef.current) {
+        pendingLoadedCleanupRef.current();
+        pendingLoadedCleanupRef.current = null;
+      }
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      // Explicitly terminate active HTTP transcode stream when closing Cinema or switching movies
+      if (videoEl) {
+        videoEl.pause();
+        videoEl.removeAttribute('src');
+        videoEl.load();
+      }
     };
   }, [active, currentItem?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Sync play/pause state to HTMLVideoElement
+  // Sync play/pause state to HTMLVideoElement without spinning up unused AudioContext in Native Sync mode
   useEffect(() => {
     const video = videoRef.current;
     if (!active || !video) return;
     if (isPlaying && video.paused) {
-      audioEngine.ensureGraph();
+      if (needsWebAudioDsp || audioEngine.isVideoAttached(video)) {
+        audioEngine.ensureGraph();
+      }
       void video.play().catch(() => {});
     } else if (!isPlaying && !video.paused) {
       video.pause();
     }
-  }, [active, isPlaying]);
+  }, [active, isPlaying, needsWebAudioDsp]);
 
-  // Sync playback rate
   useEffect(() => {
     if (videoRef.current) {
       videoRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate]);
 
-  // Handle external seek requests (from Mini-Player / A-B loop / shortcuts)
   const performVideoSeek = useCallback(
     (targetSec: number) => {
       const video = videoRef.current;
@@ -384,7 +488,7 @@ export function CinemaStage() {
     }
   }, [pendingVideoSeek, active, performVideoSeek, clearPendingVideoSeek]);
 
-  // Load selected subtitle track (embedded or external sidecar)
+  // Load selected subtitle track with AbortController so slow FFmpeg extractions never overwrite newer selections
   useEffect(() => {
     if (!active || !currentItem) {
       setLoadedCues([]);
@@ -402,19 +506,20 @@ export function CinemaStage() {
     const subUrl = buildSubtitleUrl(currentItem.id, activeSubtitleTrack, serverInfo);
     if (!subUrl) return;
 
-    fetch(subUrl)
+    const controller = new AbortController();
+    fetch(subUrl, { signal: controller.signal })
       .then((r) => (r.ok ? r.text() : ''))
       .then((text) => {
-        if (text) {
-          setLoadedCues(parseSubtitleAuto(text, trackMeta?.codec));
-        } else {
-          setLoadedCues([]);
-        }
+        if (controller.signal.aborted) return;
+        setLoadedCues(text ? parseSubtitleAuto(text, trackMeta?.codec) : []);
       })
-      .catch(() => setLoadedCues([]));
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadedCues([]);
+      });
+    return () => controller.abort();
   }, [active, currentItem, activeSubtitleTrack, customSubtitles, serverInfo]);
 
-  // Real-Time Ambient Glow (Ambilight) sampler (~8fps offscreen 16x9 canvas)
+  // Real-Time Ambient Glow (Ambilight) sampler
   useEffect(() => {
     if (!active || !ambilightEnabled || !isPlaying) {
       if (!ambilightEnabled) {
@@ -476,7 +581,7 @@ export function CinemaStage() {
         setLocalAmbilightRgb(triple);
         setAmbilightColors(triple);
       } catch {
-        // Remote non-CORS HLS stream may taint canvas; silently fall back to Aurora theme
+        // Remote non-CORS stream may taint canvas
       }
     }, 160);
 
@@ -489,7 +594,7 @@ export function CinemaStage() {
   // Persist watch progress every 5s
   useEffect(() => {
     if (!active || !currentItem || currentItem.mediaType !== 'video') return;
-    const id = window.setInterval(() => {
+    const persistNow = () => {
       const s = usePlayerStore.getState();
       if (s.currentItem?.id === currentItem.id && s.currentTime > 2) {
         const posMs = Math.floor(s.currentTime * 1000);
@@ -497,91 +602,41 @@ export function CinemaStage() {
         void tauriApi.updateResumeProgress(currentItem.id, posMs, completed);
         updateItemResumeLocally(currentItem.id, posMs, completed);
       }
-    }, 5000);
+    };
+    const id = window.setInterval(persistNow, 5000);
     return () => {
       window.clearInterval(id);
-      const s = usePlayerStore.getState();
-      if (s.currentItem?.id === currentItem.id && s.currentTime > 2) {
-        const posMs = Math.floor(s.currentTime * 1000);
-        const completed = s.duration > 0 && s.currentTime / s.duration >= 0.94;
-        void tauriApi.updateResumeProgress(currentItem.id, posMs, completed);
-        updateItemResumeLocally(currentItem.id, posMs, completed);
-      }
+      persistNow();
     };
   }, [active, currentItem, updateItemResumeLocally]);
 
-  // Cinema keyboard shortcuts (F fullscreen, S screenshot, G/H sub delay, ,/. frame step, Arrows)
-  useEffect(() => {
-    if (!active) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === 'f' || e.key === 'F') {
-        e.preventDefault();
-        toggleFullscreen();
-      } else if (e.key === 'Escape') {
-        if (isFullscreen) toggleFullscreen();
-        else handleCloseCinema();
-      } else if (e.key === 'g' || e.key === 'G') {
-        updateSubtitleStyle({ delayMs: subtitleStyle.delayMs - 100 });
-        showToast(`Phụ đề: ${subtitleStyle.delayMs - 100} ms`, 'info');
-      } else if (e.key === 'h' || e.key === 'H') {
-        updateSubtitleStyle({ delayMs: subtitleStyle.delayMs + 100 });
-        showToast(`Phụ đề: +${subtitleStyle.delayMs + 100} ms`, 'info');
-      } else if (e.key === 'j' || e.key === 'J') {
-        const nextDelay = Math.max(0, videoAudioDelayMs - 100);
-        setVideoAudioDelayMs(nextDelay);
-        showToast(`Độ trễ âm thanh: +${nextDelay} ms`, 'info');
-      } else if (e.key === 'k' || e.key === 'K') {
-        const nextDelay = Math.min(3000, videoAudioDelayMs + 100);
-        setVideoAudioDelayMs(nextDelay);
-        showToast(`Độ trễ âm thanh: +${nextDelay} ms`, 'info');
-      } else if ((e.key === 'a' || e.key === 'A') && currentItem && currentItem.audioTracks.length > 1) {
-        const nextIdx = (activeAudioTrack + 1) % currentItem.audioTracks.length;
-        handleSwitchAudioTrack(nextIdx);
-      } else if (e.key === 's' || e.key === 'S') {
-        void handleCaptureScreenshot();
-      } else if (e.key === '.' && videoRef.current) {
-        videoRef.current.pause();
-        setIsPlayingExternal(false);
-        performVideoSeek(currentTime + 1 / 24);
-      } else if (e.key === ',' && videoRef.current) {
-        videoRef.current.pause();
-        setIsPlayingExternal(false);
-        performVideoSeek(Math.max(0, currentTime - 1 / 24));
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        performVideoSeek(currentTime + (e.shiftKey ? 30 : 10));
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        performVideoSeek(Math.max(0, currentTime - (e.shiftKey ? 30 : 10)));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
+  const toggleFullscreen = useCallback(() => {
+    setIsFullscreen((prev) => {
+      const next = !prev;
+      tauriApi.windowControls.setFullscreen(next);
+      return next;
+    });
+  }, []);
 
-  const toggleFullscreen = () => {
-    const next = !isFullscreen;
-    setIsFullscreen(next);
-    tauriApi.windowControls.setFullscreen(next);
-  };
-
-  const handleCloseCinema = () => {
-    if (isFullscreen) {
-      setIsFullscreen(false);
-      tauriApi.windowControls.setFullscreen(false);
-    }
+  const handleCloseCinema = useCallback(() => {
+    setIsFullscreen((prev) => {
+      if (prev) tauriApi.windowControls.setFullscreen(false);
+      return false;
+    });
     if (videoRef.current) {
       videoRef.current.pause();
     }
     setIsPlayingExternal(false);
     setAmbilightColors(null);
+    setOpenMenu('none');
     setCinemaOpen(false);
-  };
+  }, [setAmbilightColors, setCinemaOpen, setIsPlayingExternal]);
 
-  const handleCaptureScreenshot = async () => {
+  const handleCaptureScreenshot = useCallback(async () => {
     const video = videoRef.current;
-    if (!video || !currentItem || video.videoWidth === 0) return;
+    const item = usePlayerStore.getState().currentItem;
+    if (!video || !item || video.videoWidth === 0) return;
+    const tr = getTranslations(useUIStore.getState().language);
     try {
       const canvas = document.createElement('canvas');
       canvas.width = video.videoWidth;
@@ -590,12 +645,94 @@ export function CinemaStage() {
       if (!ctx) return;
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const dataUrl = canvas.toDataURL('image/png');
-      const savedPath = await tauriApi.saveVideoScreenshot(dataUrl, currentItem.title);
-      showToast(`${t.cinema.screenshotSaved}: ${savedPath}`, 'success');
+      const savedPath = await tauriApi.saveVideoScreenshot(dataUrl, item.title);
+      showToast(`${tr.cinema.screenshotSaved}: ${savedPath}`, 'success');
     } catch (err) {
-      showToast(`Không thể chụp khung hình: ${String(err)}`, 'error');
+      showToast(`${tr.cinema.screenshotFailed}: ${String(err)}`, 'error');
     }
-  };
+  }, [showToast]);
+
+  // Cinema keyboard shortcuts — properly scoped dependencies + modifier key guards
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      // Do not intercept Escape when a modal is open above Cinema
+      const ui = useUIStore.getState();
+      if (ui.commandPaletteOpen || ui.sleepTimerOpen) return;
+
+      const p = usePlayerStore.getState();
+      const tr = getTranslations(ui.language);
+
+      if (e.key === 'f' || e.key === 'F') {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (e.key === 'Escape') {
+        if (isFullscreen) toggleFullscreen();
+        else handleCloseCinema();
+      } else if (e.key === 'g' || e.key === 'G') {
+        const nextDelay = p.subtitleStyle.delayMs - 100;
+        updateSubtitleStyle({ delayMs: nextDelay });
+        showToast(`${tr.cinema.subtitles}: ${nextDelay >= 0 ? `+${nextDelay}` : nextDelay} ms`, 'info');
+      } else if (e.key === 'h' || e.key === 'H') {
+        const nextDelay = p.subtitleStyle.delayMs + 100;
+        updateSubtitleStyle({ delayMs: nextDelay });
+        showToast(`${tr.cinema.subtitles}: ${nextDelay >= 0 ? `+${nextDelay}` : nextDelay} ms`, 'info');
+      } else if (e.key === 'j' || e.key === 'J') {
+        const nextDelay = Math.max(0, p.videoAudioDelayMs - 100);
+        setVideoAudioDelayMs(nextDelay);
+        showToast(`${tr.cinema.audioDelayToast}: +${nextDelay} ms`, 'info');
+      } else if (e.key === 'k' || e.key === 'K') {
+        const nextDelay = Math.min(3000, p.videoAudioDelayMs + 100);
+        setVideoAudioDelayMs(nextDelay);
+        showToast(`${tr.cinema.audioDelayToast}: +${nextDelay} ms`, 'info');
+      } else if ((e.key === 'a' || e.key === 'A') && p.currentItem && p.currentItem.audioTracks.length > 1) {
+        const nextIdx = (p.activeAudioTrack + 1) % p.currentItem.audioTracks.length;
+        handleSwitchAudioTrack(nextIdx);
+      } else if (e.key === 's' || e.key === 'S') {
+        void handleCaptureScreenshot();
+      } else if ((e.key === '.' || e.key === ',') && videoRef.current) {
+        if (isTranscoded) {
+          showToast(tr.cinema.frameStepTranscodeHint, 'info');
+          return;
+        }
+        videoRef.current.pause();
+        setIsPlayingExternal(false);
+        const delta = e.key === '.' ? 1 / 24 : -1 / 24;
+        performVideoSeek(Math.max(0, p.currentTime + delta));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        performVideoSeek(p.currentTime + (e.shiftKey ? 30 : 10));
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        performVideoSeek(Math.max(0, p.currentTime - (e.shiftKey ? 30 : 10)));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    active,
+    isFullscreen,
+    isTranscoded,
+    toggleFullscreen,
+    handleCloseCinema,
+    updateSubtitleStyle,
+    setVideoAudioDelayMs,
+    handleSwitchAudioTrack,
+    handleCaptureScreenshot,
+    setIsPlayingExternal,
+    performVideoSeek,
+    showToast,
+  ]);
 
   const handleLoadExternalSubtitle = async () => {
     const file = await tauriApi.pickSubtitleFile();
@@ -607,7 +744,7 @@ export function CinemaStage() {
       const label = file.split(/[\\/]/).pop() || 'External Sub';
       setCustomSubtitles(cues, label);
       setOpenMenu('none');
-      showToast(`Đã nạp phụ đề "${label}" (${cues.length} dòng)`, 'success');
+      showToast(`${t.cinema.subtitleLoaded} "${label}" (${cues.length} ${t.cinema.subtitleLines})`, 'success');
     } catch (e) {
       showToast(String(e), 'error');
     }
@@ -627,9 +764,54 @@ export function CinemaStage() {
     }
   };
 
+  const handleVideoSurfaceClick = () => {
+    setOpenMenu('none');
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+      return;
+    }
+    clickTimerRef.current = window.setTimeout(() => {
+      clickTimerRef.current = null;
+      setIsPlayingExternal(!usePlayerStore.getState().isPlaying);
+    }, 210);
+  };
+
+  const handleVideoSurfaceDoubleClick = () => {
+    if (clickTimerRef.current !== null) {
+      window.clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = null;
+    }
+    toggleFullscreen();
+  };
+
+  const handleVideoEnded = () => {
+    const p = usePlayerStore.getState();
+    if (p.sleepTimer.active && p.sleepTimer.mode === 'end_of_track') {
+      void playNext(false);
+      return;
+    }
+    if (p.repeat === 'one' && currentItem) {
+      performVideoSeek(0);
+      setIsPlayingExternal(true);
+      return;
+    }
+    if (nextEpisode && !nextEpDismissed) {
+      void playMedia(nextEpisode);
+      return;
+    }
+    if (p.queue.length > 1) {
+      void playNext(false);
+    } else {
+      setIsPlayingExternal(false);
+    }
+  };
+
+  const displayedTime = scrubSec !== null ? scrubSec : currentTime;
+
   const activeCues = useMemo(
-    () => getActiveSubtitleCues(loadedCues, currentTime, subtitleStyle.delayMs),
-    [loadedCues, currentTime, subtitleStyle.delayMs],
+    () => getActiveSubtitleCues(loadedCues, displayedTime, subtitleStyle.delayMs),
+    [loadedCues, displayedTime, subtitleStyle.delayMs],
   );
 
   const remainingSec = duration > 0 ? Math.max(0, Math.ceil(duration - currentTime)) : 999;
@@ -649,7 +831,6 @@ export function CinemaStage() {
 
   const resBadge = formatResolution(currentItem?.videoWidth, currentItem?.videoHeight);
 
-  // Calculate storyboard thumbnail crop frame on hover
   const hoverThumbStyle = useMemo(() => {
     if (!hoverInfo || !storyboard) return null;
     const frameIdx = Math.min(
@@ -667,6 +848,14 @@ export function CinemaStage() {
     };
   }, [hoverInfo, storyboard]);
 
+  const commitScrub = () => {
+    if (scrubSec !== null) {
+      const target = scrubSec;
+      setScrubSec(null);
+      performVideoSeek(target);
+    }
+  };
+
   return (
     <AnimatePresence>
       {active && currentItem && (
@@ -675,7 +864,7 @@ export function CinemaStage() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onMouseMove={wakeHud}
-          className={`fixed inset-x-0 bottom-0 z-45 flex flex-col items-center justify-center overflow-hidden bg-[#03050b] ${
+          className={`fixed inset-x-0 bottom-0 z-40 flex flex-col items-center justify-center overflow-hidden bg-[#03050b] ${
             isFullscreen ? 'top-0' : 'top-12'
           } ${hudVisible ? 'cursor-default' : 'cursor-none'}`}
         >
@@ -695,11 +884,8 @@ export function CinemaStage() {
 
           {/* Video Surface */}
           <div
-            onClick={() => {
-              setOpenMenu('none');
-              setIsPlayingExternal(!isPlaying);
-            }}
-            onDoubleClick={toggleFullscreen}
+            onClick={handleVideoSurfaceClick}
+            onDoubleClick={handleVideoSurfaceDoubleClick}
             className="relative z-10 flex h-full w-full items-center justify-center p-2 sm:p-5"
           >
             <video
@@ -708,6 +894,7 @@ export function CinemaStage() {
               crossOrigin="anonymous"
               playsInline
               onTimeUpdate={(e) => {
+                if (scrubSec !== null) return;
                 const v = e.currentTarget;
                 const realTime = transcodeOffset + (v.currentTime || 0);
                 const realDur =
@@ -718,13 +905,13 @@ export function CinemaStage() {
                       : 0;
                 setProgressExternal(realTime, realDur);
               }}
-              onEnded={() => {
-                if (nextEpisode && !nextEpDismissed) {
-                  void playMedia(nextEpisode);
-                } else {
-                  setIsPlayingExternal(false);
-                }
+              onError={() => {
+                // Ignore empty-src reset errors during cleanup
+                if (!videoRef.current?.getAttribute('src')) return;
+                showToast(t.cinema.videoLoadError, 'error');
+                setIsPlayingExternal(false);
               }}
+              onEnded={handleVideoEnded}
               className={`${videoAspectClass} rounded-2xl shadow-[0_24px_90px_rgba(0,0,0,0.85)]`}
             />
 
@@ -849,7 +1036,7 @@ export function CinemaStage() {
               </button>
               <button
                 onClick={() => setEqOpen(true)}
-                title="Equalizer & Night Compressor"
+                title={t.player.equalizer}
                 className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
               >
                 <Sliders size={15} />
@@ -863,7 +1050,7 @@ export function CinemaStage() {
               </button>
               <button
                 onClick={toggleFullscreen}
-                title="Toàn màn hình (F)"
+                title={t.cinema.fullscreenTitle}
                 className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
               >
                 {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
@@ -883,7 +1070,7 @@ export function CinemaStage() {
             }}
           >
             <div className="aurora-floating relative mx-auto max-w-6xl rounded-2xl px-4 py-3">
-              {/* Timeline with Hover Storyboard Preview */}
+              {/* Timeline with Hover Storyboard Preview & Commit-on-Release Scrubbing */}
               <div
                 className="relative mb-2.5 flex items-center gap-3"
                 onMouseMove={(e) => {
@@ -916,14 +1103,14 @@ export function CinemaStage() {
                 )}
 
                 <span className="font-mono-num w-11 text-right text-xs text-slate-200">
-                  {formatTime(currentTime)}
+                  {formatTime(displayedTime)}
                 </span>
                 <div className="relative flex flex-1 items-center">
                   <div className="pointer-events-none absolute inset-x-0 h-[6px] overflow-hidden rounded-full bg-white/15">
                     <div
                       className="h-full rounded-full"
                       style={{
-                        width: `${duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}%`,
+                        width: `${duration > 0 ? Math.min(100, (displayedTime / duration) * 100) : 0}%`,
                         background:
                           'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
                       }}
@@ -946,8 +1133,18 @@ export function CinemaStage() {
                     min={0}
                     max={duration || 1}
                     step={0.25}
-                    value={Math.min(duration || 1, currentTime)}
-                    onChange={(e) => performVideoSeek(parseFloat(e.target.value))}
+                    value={Math.min(duration || 1, displayedTime)}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      if (isTranscoded) {
+                        setScrubSec(val);
+                      } else {
+                        performVideoSeek(val);
+                      }
+                    }}
+                    onPointerUp={commitScrub}
+                    onMouseUp={commitScrub}
+                    onKeyUp={commitScrub}
                     className="aurora-slider relative z-10 w-full"
                   />
                 </div>
@@ -958,7 +1155,6 @@ export function CinemaStage() {
 
               {/* Cinema Controls Row */}
               <div className="flex flex-wrap items-center justify-between gap-3">
-                {/* Left Transport + Volume 200% */}
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => performVideoSeek(Math.max(0, currentTime - 10))}
@@ -970,6 +1166,7 @@ export function CinemaStage() {
                   <button
                     onClick={() => setIsPlayingExternal(!isPlaying)}
                     className="aurora-btn-primary flex h-9 w-9 items-center justify-center rounded-full"
+                    title={t.player.playPauseTooltip}
                   >
                     {isPlaying ? (
                       <Pause size={17} fill="currentColor" />
@@ -988,6 +1185,7 @@ export function CinemaStage() {
                   <div className="ml-2 flex items-center gap-1.5">
                     <button
                       onClick={toggleMute}
+                      title={t.player.muteTooltip}
                       className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white"
                     >
                       {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
@@ -1011,13 +1209,14 @@ export function CinemaStage() {
                   </div>
                 </div>
 
-                {/* Right Cinema Pro Popovers: A-B Loop, Speed, Aspect, Audio Track, Subtitles */}
+                {/* Right Cinema Pro Popovers */}
                 <div className="relative flex flex-wrap items-center gap-1.5 text-xs">
                   {/* A-B Loop */}
                   <div className="aurora-pill flex items-center gap-1 rounded-xl px-2 py-1">
                     <Repeat size={13} className={abLoop.b ? 'text-amber-300' : 'text-slate-400'} />
                     <button
                       onClick={() => setAbLoopPoint('a')}
+                      title={t.cinema.setA}
                       className={`rounded px-1.5 py-0.5 text-[11px] ${
                         abLoop.a !== null ? 'bg-amber-400/25 text-amber-200' : 'text-slate-300 hover:text-white'
                       }`}
@@ -1026,6 +1225,7 @@ export function CinemaStage() {
                     </button>
                     <button
                       onClick={() => setAbLoopPoint('b')}
+                      title={t.cinema.setB}
                       className={`rounded px-1.5 py-0.5 text-[11px] ${
                         abLoop.b !== null ? 'bg-amber-400/25 text-amber-200' : 'text-slate-300 hover:text-white'
                       }`}
@@ -1035,6 +1235,7 @@ export function CinemaStage() {
                     {(abLoop.a !== null || abLoop.b !== null) && (
                       <button
                         onClick={() => setAbLoopPoint('clear')}
+                        title={t.cinema.clearAB}
                         className="px-1 text-[10px] text-rose-300 hover:text-rose-200"
                       >
                         ✕
@@ -1045,6 +1246,7 @@ export function CinemaStage() {
                   {/* Speed */}
                   <button
                     onClick={() => setOpenMenu(openMenu === 'speed' ? 'none' : 'speed')}
+                    title={t.cinema.speed}
                     className="aurora-pill font-mono-num flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-slate-200"
                   >
                     <Gauge size={13} />
@@ -1054,13 +1256,14 @@ export function CinemaStage() {
                   {/* Aspect */}
                   <button
                     onClick={() => setOpenMenu(openMenu === 'aspect' ? 'none' : 'aspect')}
+                    title={t.cinema.aspect}
                     className="aurora-pill flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-slate-200"
                   >
                     <Ratio size={13} />
                     {aspectRatio}
                   </button>
 
-                  {/* Audio & Dubbing Track Switcher + A/V Sync (Always Visible!) */}
+                  {/* Audio & Dubbing Track Switcher + A/V Sync */}
                   <button
                     onClick={() => setOpenMenu(openMenu === 'audio' ? 'none' : 'audio')}
                     className={`aurora-pill flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 ${
@@ -1068,7 +1271,7 @@ export function CinemaStage() {
                         ? 'border-cyan-400/45 text-cyan-200'
                         : 'text-slate-200'
                     }`}
-                    title="Chọn luồng âm thanh / thuyết minh (phím A) & chỉnh đồng bộ tiếng (J/K)"
+                    title={t.cinema.audioTrackHint}
                   >
                     <Languages size={13} />
                     <span className="max-w-[130px] truncate">
@@ -1148,22 +1351,21 @@ export function CinemaStage() {
                       <div className="flex items-center justify-between gap-2">
                         <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
                           <Languages size={14} className="text-[rgb(var(--aurora-1))]" />
-                          Luồng âm thanh & Thuyết minh
+                          {t.cinema.audioTrackTitle}
                         </span>
                         {currentItem.mediaType === 'video' && (
                           <button
                             onClick={() => void handleRefreshTracks(false)}
                             disabled={refreshingTracks}
                             className="aurora-pill flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] text-cyan-200 disabled:opacity-50"
-                            title="Quét lại danh sách luồng âm thanh bằng FFprobe"
+                            title={t.cinema.rescanTracksTooltip}
                           >
                             <RefreshCw size={11} className={refreshingTracks ? 'animate-spin' : ''} />
-                            Quét lại
+                            {t.cinema.rescanTracks}
                           </button>
                         )}
                       </div>
 
-                      {/* Embedded Audio / Dubbing Track List */}
                       <div className="max-h-44 space-y-1 overflow-y-auto">
                         {currentItem.audioTracks.length > 0 ? (
                           currentItem.audioTracks.map((tr) => {
@@ -1200,16 +1402,15 @@ export function CinemaStage() {
                           })
                         ) : (
                           <div className="rounded-xl border border-white/8 bg-white/[0.03] px-3 py-2.5 text-[11px] text-slate-400">
-                            Chưa đọc được danh sách luồng âm thanh. Bấm &quot;Quét lại&quot; để dò bằng FFprobe.
+                            {t.cinema.noAudioTracks}
                           </div>
                         )}
                       </div>
 
-                      {/* Real-Time Audio Delay (Fixes audio-ahead-of-video immediately!) */}
                       <div className="space-y-2 border-t border-white/10 pt-3">
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="font-medium text-slate-200">
-                            Làm trễ âm thanh (J / K)
+                            {t.cinema.audioDelayLabel}
                           </span>
                           <span className="font-mono-num font-semibold text-cyan-200">
                             +{videoAudioDelayMs} ms
@@ -1246,13 +1447,12 @@ export function CinemaStage() {
                         </div>
                       </div>
 
-                      {/* Hardware A/V Sync vs Cinema DSP Status */}
                       <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-[11px]">
                         <span className="text-slate-300">
                           {needsWebAudioDsp ? (
-                            <span className="text-amber-200">Cinema DSP (EQ / Boost / Delay)</span>
+                            <span className="text-amber-200">{t.cinema.cinemaDspActive}</span>
                           ) : (
-                            <span className="text-emerald-300">● Đồng bộ gốc (0ms drift)</span>
+                            <span className="text-emerald-300">{t.cinema.nativeSyncActive}</span>
                           )}
                         </span>
                         {needsWebAudioDsp ? (
@@ -1260,14 +1460,14 @@ export function CinemaStage() {
                             onClick={handleResetToNativeSync}
                             className="aurora-pill rounded-lg px-2 py-1 text-[10px] text-emerald-200"
                           >
-                            Về gốc
+                            {t.cinema.resetToNative}
                           </button>
                         ) : (
                           <button
                             onClick={() => setCinemaDspEnabled(true)}
                             className="aurora-pill rounded-lg px-2 py-1 text-[10px] text-slate-300"
                           >
-                            Bật EQ phim
+                            {t.cinema.enableCinemaEq}
                           </button>
                         )}
                       </div>
@@ -1334,7 +1534,6 @@ export function CinemaStage() {
                         ))}
                       </div>
 
-                      {/* Real-time Subtitle Styling */}
                       <div className="space-y-2.5 border-t border-white/10 pt-3">
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="text-slate-300">{t.cinema.subSize}</span>
@@ -1388,7 +1587,7 @@ export function CinemaStage() {
                         />
 
                         <div className="flex items-center justify-between pt-1">
-                          <span className="text-[11px] text-slate-300">Màu chữ</span>
+                          <span className="text-[11px] text-slate-300">{t.cinema.subColor}</span>
                           <div className="flex items-center gap-1.5">
                             {['#ffffff', '#fde047', '#67e8f9', '#fda4af'].map((col) => (
                               <button

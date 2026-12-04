@@ -64,16 +64,24 @@ export function HomePage() {
   const handleAddFolder = async () => {
     const picked = await tauriApi.pickFolder();
     if (!picked) return;
-    await addFolder(picked, 'mixed');
-    showToast(`Đang quét thư mục: ${picked}`, 'success');
+    try {
+      await addFolder(picked, 'mixed');
+      showToast(`${t.titlebar.scanningFolder}: ${picked}`, 'success');
+    } catch (e) {
+      showToast(String(e), 'error');
+    }
   };
 
   const handleOpenFile = async () => {
     const paths = await tauriApi.pickMediaFiles();
     if (paths.length === 0) return;
-    const imported = await importFiles(paths);
-    if (imported.length > 0) {
-      await playMedia(imported[0], imported);
+    try {
+      const imported = await importFiles(paths);
+      if (imported.length > 0) {
+        await playMedia(imported[0], imported);
+      }
+    } catch (e) {
+      showToast(String(e), 'error');
     }
   };
 
@@ -124,9 +132,11 @@ export function HomePage() {
               {items.length > 0 && (
                 <button
                   onClick={() => {
-                    void rescanAll().then((n) =>
-                      showToast(`Quét xong thư viện (+${n} tệp cập nhật)`, 'success'),
-                    );
+                    void rescanAll()
+                      .then((n) =>
+                        showToast(`${t.home.rescanDone} (+${n} ${t.home.filesUpdated})`, 'success'),
+                      )
+                      .catch((e) => showToast(String(e), 'error'));
                   }}
                   className="aurora-pill flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs text-slate-300"
                 >
@@ -181,7 +191,7 @@ export function HomePage() {
               onClick={() => setActiveNav('streams')}
               className="aurora-pill rounded-xl px-5 py-2.5 text-xs font-medium text-cyan-200"
             >
-              Thử Kênh Radio / Phim Trực Tuyến Ngay →
+              {t.home.tryFreeStreams}
             </button>
           </div>
         </section>
@@ -198,7 +208,7 @@ export function HomePage() {
               onClick={() => setActiveNav('cinema')}
               className="text-xs text-cyan-300 hover:underline"
             >
-              Xem tất cả
+              {t.common.viewAll}
             </button>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

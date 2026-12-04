@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { BarChart3, Clock, Disc3, Flame, History, Play } from 'lucide-react';
+import { BarChart3, Clock, Disc3, Flame, History, Play, Tag } from 'lucide-react';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUIStore } from '@/store/useUIStore';
@@ -12,21 +12,21 @@ export function InsightsPage() {
   const { playMedia } = usePlayerStore();
   const { language } = useUIStore();
   const t = getTranslations(language);
+  const locale = language === 'vi' ? 'vi-VN' : 'en-US';
 
   useEffect(() => {
     void refreshInsights();
   }, [refreshInsights]);
 
   const maxArtistPlays = Math.max(1, ...(insights?.topArtists.map((a) => a.plays) ?? [1]));
+  const maxGenreCount = Math.max(1, ...(insights?.topGenres.map((g) => g.count) ?? [1]));
   const maxDayPlays = Math.max(1, ...(insights?.recentActivity.map((d) => d.plays) ?? [1]));
 
   return (
     <div className="h-full space-y-6 overflow-y-auto px-6 pt-6 pb-32">
       <div>
         <h1 className="font-display text-2xl font-bold text-white">{t.insights.title}</h1>
-        <p className="mt-0.5 text-xs text-slate-400">
-          Dữ liệu lưu trữ cục bộ hoàn toàn riêng tư trong SQLite.
-        </p>
+        <p className="mt-0.5 text-xs text-slate-400">{t.insights.privacyNote}</p>
       </div>
 
       {/* KPI Cards */}
@@ -62,12 +62,12 @@ export function InsightsPage() {
         </div>
       </div>
 
-      {/* Activity & Top Artists */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      {/* Activity, Top Artists & Top Genres */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
         <div className="aurora-card rounded-2xl p-5">
           <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-white">
             <BarChart3 size={16} className="text-[rgb(var(--aurora-1))]" />
-            Hoạt Động 14 Ngày Gần Nhất
+            {t.insights.activity14Days}
           </div>
           {insights && insights.recentActivity.length > 0 ? (
             <div className="flex h-44 items-end gap-2 pt-4">
@@ -87,8 +87,8 @@ export function InsightsPage() {
               ))}
             </div>
           ) : (
-            <div className="flex h-40 items-center justify-center text-xs text-slate-400">
-              Hãy bắt đầu nghe nhạc hoặc xem phim để xem biểu đồ hoạt động!
+            <div className="flex h-40 items-center justify-center text-center text-xs text-slate-400">
+              {t.insights.noActivityYet}
             </div>
           )}
         </div>
@@ -101,7 +101,9 @@ export function InsightsPage() {
                 <div key={art.name} className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
                     <span className="truncate font-medium text-slate-200">{art.name}</span>
-                    <span className="font-mono-num text-cyan-200">{art.plays} lượt</span>
+                    <span className="font-mono-num text-cyan-200">
+                      {art.plays} {t.common.plays}
+                    </span>
                   </div>
                   <div className="h-2 overflow-hidden rounded-full bg-white/8">
                     <div
@@ -118,7 +120,45 @@ export function InsightsPage() {
             </div>
           ) : (
             <div className="flex h-40 items-center justify-center text-xs text-slate-400">
-              Chưa có dữ liệu nghệ sĩ.
+              {t.insights.noArtistData}
+            </div>
+          )}
+        </div>
+
+        <div className="aurora-card rounded-2xl p-5">
+          <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-white">
+            <Tag size={15} className="text-[rgb(var(--aurora-3))]" />
+            {t.insights.topGenres}
+          </div>
+          {insights && insights.topGenres.length > 0 ? (
+            <div className="space-y-3">
+              {insights.topGenres.map((genre) => {
+                const label = genre.name || t.common.other;
+                return (
+                  <div key={label} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="truncate font-medium text-slate-200">{label}</span>
+                      <span className="font-mono-num text-indigo-200">
+                        {genre.count} {t.common.items}
+                      </span>
+                    </div>
+                    <div className="h-2 overflow-hidden rounded-full bg-white/8">
+                      <div
+                        className="h-full rounded-full"
+                        style={{
+                          width: `${(genre.count / maxGenreCount) * 100}%`,
+                          background:
+                            'linear-gradient(90deg, rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
+                        }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex h-40 items-center justify-center text-xs text-slate-400">
+              {t.insights.noGenreData}
             </div>
           )}
         </div>
@@ -131,7 +171,7 @@ export function InsightsPage() {
           {t.insights.recentHistory}
         </div>
         {history.length === 0 ? (
-          <p className="text-xs text-slate-400">Chưa có lịch sử phát nào.</p>
+          <p className="text-xs text-slate-400">{t.insights.noHistoryYet}</p>
         ) : (
           <div className="space-y-1.5">
             {history.slice(0, 25).map((h) => (
@@ -146,7 +186,7 @@ export function InsightsPage() {
                       {h.item?.title || h.mediaId}
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      {new Date(h.playedAt).toLocaleString('vi-VN')}
+                      {new Date(h.playedAt).toLocaleString(locale)}
                     </div>
                   </div>
                 </div>

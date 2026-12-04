@@ -43,7 +43,9 @@ try {
   [System.IO.File]::WriteAllText($manifestPath, $manifest)
 
   # Verify pubkey inside tauri.conf.json matches the local .pub file
-  $conf = Get-Content -Raw "d:\Antigravity\MinPlayer\src-tauri\tauri.conf.json" | ConvertFrom-Json
+  $repoRoot = Split-Path -Parent $PSScriptRoot
+  $confPath = Join-Path $repoRoot "src-tauri\tauri.conf.json"
+  $conf = Get-Content -Raw $confPath | ConvertFrom-Json
   $expectedPub = (Get-Content -Raw "$KeyPath.pub").Trim()
   if ($conf.plugins.updater.pubkey.Trim() -ne $expectedPub) {
     throw "Pubkey mismatch between tauri.conf.json and $KeyPath.pub!"

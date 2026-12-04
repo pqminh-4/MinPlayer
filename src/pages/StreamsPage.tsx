@@ -30,7 +30,7 @@ const FEATURED_FREE_STREAMS = [
 ];
 
 export function StreamsPage() {
-  const { items, addStream, deleteMediaItem } = useLibraryStore();
+  const { items, addStream, batchAddStreams, deleteMediaItem } = useLibraryStore();
   const { playMedia, currentItem } = usePlayerStore();
   const { language, showToast } = useUIStore();
   const t = getTranslations(language);
@@ -50,7 +50,7 @@ export function StreamsPage() {
       setTitle('');
       setUrl('');
       await playMedia(saved, [saved, ...streams]);
-      showToast(`Đã lưu & phát "${saved.title}"`, 'success');
+      showToast(`${t.streams.savedAndPlaying} "${saved.title}"`, 'success');
     } catch (err) {
       showToast(String(err), 'error');
     }
@@ -62,12 +62,16 @@ export function StreamsPage() {
     setImporting(true);
     try {
       const entries = await tauriApi.parseM3uFile(file);
-      let added = 0;
-      for (const entry of entries.slice(0, 60)) {
-        await addStream(entry.title, entry.url, entry.group || 'IPTV / M3U');
-        added++;
-      }
-      showToast(`Đã nhập ${added} kênh từ danh sách M3U`, 'success');
+      const batch = entries.slice(0, 200).map((e) => ({
+        title: e.title,
+        url: e.url,
+        genre: e.group || 'IPTV / M3U',
+      }));
+      const added = await batchAddStreams(batch);
+      showToast(
+        `${t.streams.importedM3uPrefix} ${added} ${t.streams.importedM3uSuffix}`,
+        'success',
+      );
     } catch (err) {
       showToast(String(err), 'error');
     } finally {
@@ -79,7 +83,10 @@ export function StreamsPage() {
     try {
       const existing = streams.find((s) => s.streamUrl === preset.url);
       const item = existing ?? (await addStream(preset.title, preset.url, preset.genre));
-      await playMedia(item, streams.length > 0 ? streams : [item]);
+      const freshStreams = useLibraryStore
+        .getState()
+        .items.filter((i) => i.mediaType === 'stream');
+      await playMedia(item, freshStreams.length > 0 ? freshStreams : [item]);
     } catch (err) {
       showToast(String(err), 'error');
     }
@@ -139,11 +146,11 @@ export function StreamsPage() {
       {streams.length > 0 && (
         <section className="space-y-3">
           <h2 className="font-display text-sm font-semibold tracking-wider text-slate-300 uppercase">
-            Kênh Đã Lưu ({streams.length})
+            {t.streams.savedStreams} ({streams.length})
           </h2>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {streams.map((s) => {
-              const isHls = (s.streamUrl || '').includes('.m3u8');
+              const isHls = (s.streamUrl || '').toLowerCase().includes('.m3u8');
               const isActive = currentItem?.id === s.id;
               return (
                 <div

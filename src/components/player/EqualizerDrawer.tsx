@@ -44,7 +44,7 @@ export function EqualizerDrawer() {
           animate={{ x: 0, opacity: 1 }}
           exit={{ x: 460, opacity: 0 }}
           transition={{ type: 'spring', damping: 28, stiffness: 280 }}
-          className="aurora-floating fixed top-14 right-3 bottom-24 z-40 flex w-[430px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl"
+          className="aurora-floating fixed top-14 right-3 bottom-24 z-45 flex w-[430px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl"
         >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
@@ -202,7 +202,7 @@ export function EqualizerDrawer() {
                 <div className="mb-1.5 flex items-center justify-between text-xs">
                   <span className="font-medium text-slate-200">{t.player.crossfade}</span>
                   <span className="font-mono-num text-cyan-200">
-                    {crossfadeSeconds === 0 ? 'Tắt' : `${crossfadeSeconds}s`}
+                    {crossfadeSeconds === 0 ? t.common.off : `${crossfadeSeconds}s`}
                   </span>
                 </div>
                 <input

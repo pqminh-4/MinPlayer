@@ -52,6 +52,15 @@ export function isLosslessTrack(item: MediaItem): boolean {
   return ['flac', 'wav', 'alac', 'aiff', 'pcm_s16le', 'pcm_s24le', 'pcm_f32le'].includes(c);
 }
 
+function shortHash(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
 export function buildArtworkUrl(
   item: MediaItem | null | undefined,
   server: MediaServerInfo | null,
@@ -61,7 +70,8 @@ export function buildArtworkUrl(
     if (item.artworkPath.startsWith('http://') || item.artworkPath.startsWith('https://')) {
       return item.artworkPath;
     }
-    return `${server.baseUrl}/api/media/artwork/${item.id}?token=${encodeURIComponent(server.token)}`;
+    const ver = shortHash(item.artworkPath);
+    return `${server.baseUrl}/api/media/artwork/${item.id}?token=${encodeURIComponent(server.token)}&v=${ver}`;
   }
   return null;
 }
@@ -220,4 +230,17 @@ export function buildStoryboardMetaUrl(
 ): string | null {
   if (!server?.baseUrl) return null;
   return `${server.baseUrl}/api/media/storyboard/${mediaId}?token=${encodeURIComponent(server.token)}`;
+}
+
+export function buildSeekAnchorUrl(
+  mediaId: string,
+  targetSec: number,
+  server: MediaServerInfo | null,
+): string | null {
+  if (!server?.baseUrl) return null;
+  const params = new URLSearchParams({
+    token: server.token,
+    t: Math.max(0, targetSec).toFixed(3),
+  });
+  return `${server.baseUrl}/api/media/seek-anchor/${mediaId}?${params.toString()}`;
 }

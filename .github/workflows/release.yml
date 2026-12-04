@@ -48,8 +48,30 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Install Aurora Setup Bootstrapper dependencies
+        shell: pwsh
+        run: pnpm --dir setup-bootstrapper install --frozen-lockfile
+
+      - name: Type-check main frontend
+        run: pnpm exec tsc -b --noEmit
+
+      - name: Type-check Aurora Setup frontend
+        run: pnpm --dir setup-bootstrapper exec tsc --noEmit
+
       - name: Run frontend unit tests
         run: pnpm test
+
+      - name: Run Rust Clippy (main app)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust unit tests (main app)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Run Rust Clippy (Aurora Setup)
+        run: cargo clippy --manifest-path setup-bootstrapper/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust unit tests (Aurora Setup)
+        run: cargo test --manifest-path setup-bootstrapper/src-tauri/Cargo.toml
 
       - name: Build, Sign Ed25519 & Publish GitHub Release
         uses: tauri-apps/tauri-action@v0
@@ -68,10 +90,6 @@ jobs:
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
-
-      - name: Install Aurora Setup Bootstrapper dependencies
-        shell: pwsh
-        run: pnpm --dir setup-bootstrapper install --frozen-lockfile
 
       - name: Build All-in-One Offline Aurora Setup Bootstrapper
         shell: pwsh

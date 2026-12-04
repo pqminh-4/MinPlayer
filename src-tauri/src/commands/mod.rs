@@ -1,7 +1,10 @@
 use crate::db::Database;
 use crate::media::ffmpeg::FfmpegToolkit;
-use crate::media::scanner::{extract_dominant_colors, index_single_file, scan_folder_with_progress};
+use crate::media::scanner::{
+    extract_dominant_colors, index_single_file_with_id, scan_folder_with_progress,
+};
 use crate::media::watcher::LibraryWatcher;
+use crate::media::{cleanup_cached_media_files, read_allowed_text_file};
 use crate::models::{
     InsightsData, LibraryFolder, LyricsLookupResponse, MediaItem, MediaServerInfo, ParsedM3uEntry,
     PlayHistoryEntry, Playlist, SetupSeedConfig,
@@ -9,12 +12,17 @@ use crate::models::{
 use crate::online::{fetch_tmdb_poster, lookup_lyrics, parse_m3u_content};
 use base64::Engine;
 use chrono::Utc;
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
+
+const ALLOWED_TEXT_EXTS: &[&str] = &["srt", "vtt", "ass", "ssa", "lrc", "txt"];
+const ALLOWED_M3U_EXTS: &[&str] = &["m3u", "m3u8"];
+const MAX_TEXT_FILE_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 
 pub struct AppState {
     pub db: Database,
@@ -28,11 +36,76 @@ pub struct AppState {
     pub startup_files: Mutex<Vec<String>>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchStreamInput {
+    pub title: String,
+    pub url: String,
+    pub genre: Option<String>,
+}
+
+fn build_stream_media_item(title: &str, trimmed_url: &str, genre: Option<String>) -> MediaItem {
+    MediaItem {
+        id: Uuid::new_v4().to_string(),
+        file_path: None,
+        stream_url: Some(trimmed_url.to_string()),
+        media_type: "stream".into(),
+        title: if title.trim().is_empty() {
+            "Live Stream".into()
+        } else {
+            title.trim().to_string()
+        },
+        artist: Some("Online Stream".into()),
+        album: genre.clone(),
+        album_artist: None,
+        genre: genre.or_else(|| Some("Live Stream".into())),
+        year: None,
+        track_number: None,
+        disc_number: None,
+        series_name: None,
+        season_number: None,
+        episode_number: None,
+        duration_ms: 0,
+        file_size: 0,
+        bitrate: None,
+        sample_rate: None,
+        channels: None,
+        video_width: None,
+        video_height: None,
+        video_codec: None,
+        video_pix_fmt: None,
+        audio_codec: None,
+        container: Some(if trimmed_url.to_lowercase().contains(".m3u8") {
+            "hls".into()
+        } else {
+            "stream".into()
+        }),
+        audio_tracks: vec![],
+        subtitle_tracks: vec![],
+        artwork_path: None,
+        dominant_color: Some("#2dd4bf".into()),
+        accent_color: Some("#38bdf8".into()),
+        lyrics_path: None,
+        resume_position_ms: 0,
+        completed: false,
+        play_count: 0,
+        is_favorite: false,
+        last_played_at: None,
+        added_at: Utc::now().timestamp_millis(),
+        file_mtime: None,
+        needs_transcode: false,
+    }
+}
+
 #[tauri::command]
 pub fn get_server_info(state: State<'_, AppState>) -> MediaServerInfo {
-    let ff = state.ffmpeg.read().unwrap().clone();
+    let ff = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
     MediaServerInfo {
-        base_url: state.server_base_url.read().unwrap().clone(),
+        base_url: state
+            .server_base_url
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
         token: state.server_token.clone(),
         ffmpeg_available: ff.available,
         ffmpeg_version: ff.version,
@@ -46,13 +119,17 @@ pub fn update_ffmpeg_path(
     custom_path: String,
 ) -> Result<MediaServerInfo, String> {
     let detected = FfmpegToolkit::detect(Some(&custom_path));
-    *state.ffmpeg.write().unwrap() = detected.clone();
+    *state.ffmpeg.write().unwrap_or_else(|e| e.into_inner()) = detected.clone();
     let _ = state.db.set_setting(
         "ffmpegPath",
         &serde_json::to_string(&custom_path).unwrap_or_else(|_| "\"\"".into()),
     );
     Ok(MediaServerInfo {
-        base_url: state.server_base_url.read().unwrap().clone(),
+        base_url: state
+            .server_base_url
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
         token: state.server_token.clone(),
         ffmpeg_available: detected.available,
         ffmpeg_version: detected.version,
@@ -87,12 +164,13 @@ pub async fn refresh_media_tracks(
         return Ok(existing);
     };
     let db = state.db.clone();
-    let ffmpeg = state.ffmpeg.read().unwrap().clone();
+    let ffmpeg = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
     let cache_dir = state.cache_dir.clone();
+    let existing_id = existing.id.clone();
 
     let updated = tauri::async_runtime::spawn_blocking(move || {
         let path = PathBuf::from(&fp);
-        if let Some(fresh) = index_single_file(&path, &ffmpeg, &cache_dir) {
+        if let Some(fresh) = index_single_file_with_id(&path, &ffmpeg, &cache_dir, Some(&existing_id)) {
             db.upsert_media_item(&fresh)
         } else {
             Ok(existing)
@@ -126,12 +204,15 @@ pub async fn add_folder(
     path: String,
     kind: String,
 ) -> Result<LibraryFolder, String> {
-    let folder = state.db.add_folder(&path, &kind)?;
-    state.watcher.watch_path(PathBuf::from(&path));
-    let db = state.db.clone();
-    let ffmpeg = state.ffmpeg.read().unwrap().clone();
-    let cache_dir = state.cache_dir.clone();
     let folder_path = PathBuf::from(&path);
+    if !folder_path.is_dir() {
+        return Err("Thư mục không tồn tại hoặc không hợp lệ".into());
+    }
+    let folder = state.db.add_folder(&path, &kind)?;
+    state.watcher.watch_path(folder_path.clone(), kind.clone());
+    let db = state.db.clone();
+    let ffmpeg = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let cache_dir = state.cache_dir.clone();
     let kind_owned = kind.clone();
     let app_clone = app.clone();
 
@@ -146,15 +227,23 @@ pub async fn add_folder(
 }
 
 #[tauri::command]
-pub fn remove_folder(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    state.db.remove_folder(&id)
+pub fn remove_folder(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let (removed_path, removed_items) = state.db.remove_folder(&id)?;
+    if let Some(fp) = removed_path {
+        state.watcher.unwatch_path(Path::new(&fp));
+    }
+    for (mid, art) in removed_items {
+        cleanup_cached_media_files(&state.cache_dir, &mid, art.as_deref());
+    }
+    let _ = app.emit("library-updated", ());
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn rescan_all_folders(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
     let folders = state.db.list_folders()?;
     let db = state.db.clone();
-    let ffmpeg = state.ffmpeg.read().unwrap().clone();
+    let ffmpeg = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
     let cache_dir = state.cache_dir.clone();
     let app_clone = app.clone();
 
@@ -186,18 +275,35 @@ pub async fn import_local_files(
     paths: Vec<String>,
 ) -> Result<Vec<MediaItem>, String> {
     let db = state.db.clone();
-    let ffmpeg = state.ffmpeg.read().unwrap().clone();
+    let ffmpeg = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
     let cache_dir = state.cache_dir.clone();
+    let watcher = state.watcher.clone();
 
     let imported = tauri::async_runtime::spawn_blocking(move || {
         let mut out = Vec::new();
         for p_str in paths {
             let path = PathBuf::from(&p_str);
             if path.is_dir() {
-                let _ = db.add_folder(&p_str, "mixed");
+                if db.add_folder(&p_str, "mixed").is_ok() {
+                    watcher.watch_path(path.clone(), "mixed".into());
+                }
                 let _ = scan_folder_with_progress(&path, "mixed", &db, &ffmpeg, &cache_dir, |_| {});
+                // Also collect scanned items in this folder so callers (drag-and-drop) can start playback immediately
+                if let Ok(all) = db.get_all_media(None) {
+                    let norm = p_str.trim_end_matches(['\\', '/']);
+                    for it in all {
+                        if let Some(ref fp) = it.file_path {
+                            if fp.starts_with(norm) && !out.iter().any(|x: &MediaItem| x.id == it.id) {
+                                out.push(it);
+                            }
+                        }
+                    }
+                }
             } else if path.is_file() {
-                if let Some(item) = index_single_file(&path, &ffmpeg, &cache_dir) {
+                let existing_id = db.get_media_id_by_path(&p_str).ok().flatten();
+                if let Some(item) =
+                    index_single_file_with_id(&path, &ffmpeg, &cache_dir, existing_id.as_deref())
+                {
                     if let Ok(saved) = db.upsert_media_item(&item) {
                         out.push(saved);
                     }
@@ -225,70 +331,57 @@ pub fn add_stream(
     if !(trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://")) {
         return Err("URL phải bắt đầu bằng http:// hoặc https://".into());
     }
-    let item = MediaItem {
-        id: Uuid::new_v4().to_string(),
-        file_path: None,
-        stream_url: Some(trimmed_url.to_string()),
-        media_type: "stream".into(),
-        title: if title.trim().is_empty() {
-            "Live Stream".into()
-        } else {
-            title.trim().to_string()
-        },
-        artist: Some("Online Stream".into()),
-        album: genre.clone(),
-        album_artist: None,
-        genre: genre.or_else(|| Some("Live Stream".into())),
-        year: None,
-        track_number: None,
-        disc_number: None,
-        series_name: None,
-        season_number: None,
-        episode_number: None,
-        duration_ms: 0,
-        file_size: 0,
-        bitrate: None,
-        sample_rate: None,
-        channels: None,
-        video_width: None,
-        video_height: None,
-        video_codec: None,
-        audio_codec: None,
-        container: Some(if trimmed_url.contains(".m3u8") {
-            "hls".into()
-        } else {
-            "stream".into()
-        }),
-        audio_tracks: vec![],
-        subtitle_tracks: vec![],
-        artwork_path: None,
-        dominant_color: Some("#2dd4bf".into()),
-        accent_color: Some("#38bdf8".into()),
-        lyrics_path: None,
-        resume_position_ms: 0,
-        completed: false,
-        play_count: 0,
-        is_favorite: false,
-        last_played_at: None,
-        added_at: Utc::now().timestamp_millis(),
-        file_mtime: None,
-        needs_transcode: false,
-    };
+    let item = build_stream_media_item(&title, trimmed_url, genre);
     let saved = state.db.upsert_media_item(&item)?;
     let _ = app.emit("library-updated", ());
     Ok(saved)
 }
 
 #[tauri::command]
+pub fn batch_add_streams(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    entries: Vec<BatchStreamInput>,
+) -> Result<usize, String> {
+    let existing_urls: std::collections::HashSet<String> = state
+        .db
+        .get_all_media(Some("stream"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|m| m.stream_url)
+        .collect();
+
+    let mut added = 0usize;
+    for entry in entries {
+        let trimmed_url = entry.url.trim();
+        if !(trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://")) {
+            continue;
+        }
+        if existing_urls.contains(trimmed_url) {
+            continue;
+        }
+        let item = build_stream_media_item(&entry.title, trimmed_url, entry.genre);
+        if state.db.upsert_media_item(&item).is_ok() {
+            added += 1;
+        }
+    }
+    if added > 0 {
+        let _ = app.emit("library-updated", ());
+    }
+    Ok(added)
+}
+
+#[tauri::command]
 pub fn delete_media_item(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
-    state.db.delete_media_item(&id)?;
+    let art = state.db.delete_media_item(&id)?;
+    cleanup_cached_media_files(&state.cache_dir, &id, art.as_deref());
     let _ = app.emit("library-updated", ());
     Ok(())
 }
 
 #[tauri::command]
 pub fn parse_m3u_file(path: String) -> Result<Vec<ParsedM3uEntry>, String> {
-    let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let content = read_allowed_text_file(Path::new(&path), ALLOWED_M3U_EXTS, MAX_TEXT_FILE_BYTES)?;
     Ok(parse_m3u_content(&content))
 }
 
@@ -389,7 +482,7 @@ pub fn save_setting(
 
 #[tauri::command]
 pub fn read_text_file(path: String) -> Result<String, String> {
-    std::fs::read_to_string(&path).map_err(|e| format!("Không thể đọc tệp: {e}"))
+    read_allowed_text_file(Path::new(&path), ALLOWED_TEXT_EXTS, MAX_TEXT_FILE_BYTES)
 }
 
 #[tauri::command]
@@ -418,14 +511,22 @@ pub async fn enrich_tmdb_poster(
     state: State<'_, AppState>,
     media_id: String,
     api_key: String,
+    language: Option<String>,
 ) -> Result<MediaItem, String> {
     let item = state
         .db
         .get_media_by_id(&media_id)?
         .ok_or_else(|| "Media not found".to_string())?;
     let query_title = item.series_name.as_deref().unwrap_or(&item.title);
-    let art_path =
-        fetch_tmdb_poster(query_title, item.year, &api_key, &state.cache_dir, &media_id).await?;
+    let art_path = fetch_tmdb_poster(
+        query_title,
+        item.year,
+        &api_key,
+        &state.cache_dir,
+        &media_id,
+        language.as_deref(),
+    )
+    .await?;
     let (dom, acc) = extract_dominant_colors(Path::new(&art_path));
     state
         .db
@@ -459,8 +560,14 @@ pub fn save_video_screenshot(data_url: String, title: String) -> Result<String, 
         .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' })
         .take(40)
         .collect();
-    let ts = Utc::now().format("%Y%m%d_%H%M%S");
-    let out_file = base_dir.join(format!("{}_{}.png", safe_title.trim(), ts));
+    let trimmed_title = safe_title.trim();
+    let prefix = if trimmed_title.is_empty() {
+        "MinPlayer"
+    } else {
+        trimmed_title
+    };
+    let ts = Utc::now().format("%Y%m%d_%H%M%S_%3f");
+    let out_file = base_dir.join(format!("{prefix}_{ts}.png"));
     std::fs::write(&out_file, bytes).map_err(|e| e.to_string())?;
     Ok(out_file.to_string_lossy().to_string())
 }
@@ -489,7 +596,6 @@ pub fn set_minimize_to_tray(state: State<'_, AppState>, enabled: bool) {
 
 #[tauri::command]
 pub fn prepare_for_update(app: AppHandle, state: State<'_, AppState>) {
-    // Allow Windows NSIS installer to exit cleanly without tray interception or locked Mini-Player
     state.minimize_to_tray.store(false, Ordering::Relaxed);
     if let Some(mini) = app.get_webview_window("mini") {
         let _ = mini.close();
@@ -520,6 +626,7 @@ pub fn take_startup_files(state: State<'_, AppState>) -> Vec<String> {
 pub fn toggle_mini_player(app: AppHandle) -> Result<bool, String> {
     if let Some(mini) = app.get_webview_window("mini") {
         let _ = mini.close();
+        let _ = app.emit("mini-visibility", false);
         return Ok(false);
     }
 
@@ -539,6 +646,47 @@ pub fn toggle_mini_player(app: AppHandle) -> Result<bool, String> {
     {
         let _ = window_vibrancy::apply_acrylic(&win, Some((8, 12, 24, 210)));
     }
+    let app_for_close = app.clone();
+    win.on_window_event(move |ev| {
+        if let tauri::WindowEvent::Destroyed = ev {
+            let _ = app_for_close.emit("mini-visibility", false);
+        }
+    });
+    let _ = app.emit("mini-visibility", true);
     let _ = win.set_focus();
     Ok(true)
+}
+
+#[tauri::command]
+pub fn update_tray_language(app: AppHandle, language: String) -> Result<(), String> {
+    crate::rebuild_tray_menu(&app, &language)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{decode_text_bytes, read_allowed_text_file};
+
+    #[test]
+    fn test_read_allowed_text_file_blocks_disallowed_extensions() {
+        let tmp = std::env::temp_dir().join(format!("minplayer_sec_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let secret = tmp.join("secret.key");
+        let sub = tmp.join("movie.srt");
+        std::fs::write(&secret, "PRIVATE_KEY").unwrap();
+        std::fs::write(&sub, "1\n00:00:01,000 --> 00:00:02,000\nXin chào\n").unwrap();
+
+        assert!(read_allowed_text_file(&secret, ALLOWED_TEXT_EXTS, MAX_TEXT_FILE_BYTES).is_err());
+        let ok = read_allowed_text_file(&sub, ALLOWED_TEXT_EXTS, MAX_TEXT_FILE_BYTES).unwrap();
+        assert!(ok.contains("Xin chào"));
+
+        // UTF-16 LE BOM decoding test
+        let mut utf16 = vec![0xFFu8, 0xFEu8];
+        for unit in "Phụ đề tiếng Việt".encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_text_bytes(&utf16), "Phụ đề tiếng Việt");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

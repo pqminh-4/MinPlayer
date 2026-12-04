@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Clock, Moon, X } from 'lucide-react';
 import { useUIStore } from '@/store/useUIStore';
@@ -13,6 +13,18 @@ export function SleepTimerModal() {
     usePlayerStore();
   const t = getTranslations(language);
   const [customMin, setCustomMin] = useState('25');
+
+  useEffect(() => {
+    if (!sleepTimerOpen) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSleepTimerOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [sleepTimerOpen, setSleepTimerOpen]);
 
   return (
     <AnimatePresence>
@@ -39,7 +51,7 @@ export function SleepTimerModal() {
                 <div>
                   <h3 className="font-display text-base font-bold text-white">{t.sleep.title}</h3>
                   <p className="text-[11px] text-slate-400">
-                    Tự động giảm dần âm lượng mượt mà 10 giây trước khi dừng
+                    {t.sleep.subtitle}
                   </p>
                 </div>
               </div>
@@ -58,7 +70,7 @@ export function SleepTimerModal() {
                   onClick={() => {
                     setSleepTimerMinutes(m);
                     setSleepTimerOpen(false);
-                    showToast(`Hẹn giờ tắt sau ${m} phút`, 'success');
+                    showToast(`${t.sleep.setMinutesToast} ${m} ${t.sleep.minutes}`, 'success');
                   }}
                   className="aurora-pill flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-medium text-white"
                 >
@@ -72,7 +84,7 @@ export function SleepTimerModal() {
               onClick={() => {
                 setSleepTimerEndOfTrack();
                 setSleepTimerOpen(false);
-                showToast('Sẽ dừng khi hết bài hát / tập phim hiện tại', 'success');
+                showToast(t.sleep.setEndOfTrackToast, 'success');
               }}
               className="aurora-pill mt-3 w-full rounded-xl py-2.5 text-xs font-medium text-cyan-200"
             >
@@ -86,7 +98,7 @@ export function SleepTimerModal() {
                 if (val > 0 && val <= 600) {
                   setSleepTimerMinutes(val);
                   setSleepTimerOpen(false);
-                  showToast(`Hẹn giờ tắt sau ${val} phút`, 'success');
+                  showToast(`${t.sleep.setMinutesToast} ${val} ${t.sleep.minutes}`, 'success');
                 }
               }}
               className="mt-3 flex gap-2"
@@ -98,10 +110,10 @@ export function SleepTimerModal() {
                 value={customMin}
                 onChange={(e) => setCustomMin(e.target.value)}
                 className="flex-1 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-xs text-white outline-none focus:border-cyan-400/50"
-                placeholder="Số phút tùy chọn..."
+                placeholder={t.sleep.customPlaceholder}
               />
               <button type="submit" className="aurora-btn-primary rounded-xl px-4 py-2 text-xs">
-                Đặt
+                {t.common.set}
               </button>
             </form>
 
@@ -110,7 +122,7 @@ export function SleepTimerModal() {
                 onClick={() => {
                   cancelSleepTimer();
                   setSleepTimerOpen(false);
-                  showToast('Đã huỷ hẹn giờ tắt', 'info');
+                  showToast(t.sleep.cancelledToast, 'info');
                 }}
                 className="mt-4 w-full rounded-xl border border-rose-400/35 bg-rose-500/15 py-2 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
               >

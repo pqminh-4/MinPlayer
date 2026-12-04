@@ -33,9 +33,13 @@ interface LibraryState {
   rescanAll: () => Promise<number>;
   importFiles: (paths: string[]) => Promise<MediaItem[]>;
   addStream: (title: string, url: string, genre?: string) => Promise<MediaItem>;
+  batchAddStreams: (
+    entries: { title: string; url: string; genre?: string | null }[],
+  ) => Promise<number>;
   deleteMediaItem: (id: string) => Promise<void>;
   toggleFavorite: (mediaId: string) => Promise<boolean>;
   updateItemResumeLocally: (mediaId: string, positionMs: number, completed: boolean) => void;
+  incrementItemPlayLocally: (mediaId: string) => void;
   replaceItemLocally: (item: MediaItem) => void;
 
   createPlaylist: (name: string, description?: string) => Promise<Playlist>;
@@ -118,7 +122,7 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   importFiles: async (paths) => {
     const imported = await tauriApi.importLocalFiles(paths);
-    await get().refreshLibrary();
+    await Promise.all([get().refreshLibrary(), get().refreshFolders()]);
     return imported;
   },
 
@@ -126,6 +130,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const item = await tauriApi.addStream(title, url, genre);
     await get().refreshLibrary();
     return item;
+  },
+
+  batchAddStreams: async (entries) => {
+    const added = await tauriApi.batchAddStreams(entries);
+    if (added > 0) {
+      await get().refreshLibrary();
+    }
+    return added;
   },
 
   deleteMediaItem: async (id) => {
@@ -146,6 +158,16 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       items: s.items.map((i) =>
         i.id === mediaId
           ? { ...i, resumePositionMs: positionMs, completed, lastPlayedAt: Date.now() }
+          : i,
+      ),
+    }));
+  },
+
+  incrementItemPlayLocally: (mediaId) => {
+    set((s) => ({
+      items: s.items.map((i) =>
+        i.id === mediaId
+          ? { ...i, playCount: i.playCount + 1, lastPlayedAt: Date.now() }
           : i,
       ),
     }));

@@ -91,6 +91,13 @@ export const tauriApi = {
     return invoke<MediaItem>('add_stream', { title, url, genre: genre ?? null });
   },
 
+  async batchAddStreams(
+    entries: { title: string; url: string; genre?: string | null }[],
+  ): Promise<number> {
+    if (!isTauriEnv()) return 0;
+    return invoke<number>('batch_add_streams', { entries });
+  },
+
   async deleteMediaItem(id: string): Promise<void> {
     return invoke('delete_media_item', { id });
   },
@@ -181,8 +188,16 @@ export const tauriApi = {
     return invoke<LyricsLookupResponse>('lookup_media_lyrics', { mediaId });
   },
 
-  async enrichTmdbPoster(mediaId: string, apiKey: string): Promise<MediaItem> {
-    return invoke<MediaItem>('enrich_tmdb_poster', { mediaId, apiKey });
+  async enrichTmdbPoster(
+    mediaId: string,
+    apiKey: string,
+    language?: string,
+  ): Promise<MediaItem> {
+    return invoke<MediaItem>('enrich_tmdb_poster', {
+      mediaId,
+      apiKey,
+      language: language ?? null,
+    });
   },
 
   async saveVideoScreenshot(dataUrl: string, title: string): Promise<string> {
@@ -219,11 +234,11 @@ export const tauriApi = {
   },
 
   async getAppVersion(): Promise<string> {
-    if (!isTauriEnv()) return '1.0.0';
+    if (!isTauriEnv()) return '1.1.0';
     try {
       return await getVersion();
     } catch {
-      return '1.0.0';
+      return '1.1.0';
     }
   },
 
@@ -238,6 +253,11 @@ export const tauriApi = {
   async toggleMiniPlayer(): Promise<boolean> {
     if (!isTauriEnv()) return false;
     return invoke<boolean>('toggle_mini_player');
+  },
+
+  async updateTrayLanguage(language: string): Promise<void> {
+    if (!isTauriEnv()) return;
+    await invoke('update_tray_language', { language }).catch(() => {});
   },
 
   // Native File / Folder Dialogs
@@ -316,6 +336,16 @@ export const tauriApi = {
   onTrayAction(cb: (action: string) => void): Promise<UnlistenFn> {
     if (!isTauriEnv()) return Promise.resolve(() => {});
     return listen<string>('tray-action', (e) => cb(e.payload));
+  },
+
+  onOpenFiles(cb: (paths: string[]) => void): Promise<UnlistenFn> {
+    if (!isTauriEnv()) return Promise.resolve(() => {});
+    return listen<string[]>('open-files', (e) => cb(e.payload));
+  },
+
+  onMiniVisibility(cb: (visible: boolean) => void): Promise<UnlistenFn> {
+    if (!isTauriEnv()) return Promise.resolve(() => {});
+    return listen<boolean>('mini-visibility', (e) => cb(e.payload));
   },
 
   emitEvent: <T,>(event: string, payload: T) => {

@@ -48,6 +48,8 @@ pub struct MediaItem {
     pub video_width: Option<i32>,
     pub video_height: Option<i32>,
     pub video_codec: Option<String>,
+    #[serde(default)]
+    pub video_pix_fmt: Option<String>,
     pub audio_codec: Option<String>,
     pub container: Option<String>,
     pub audio_tracks: Vec<AudioTrackInfo>,

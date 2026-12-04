@@ -14,13 +14,98 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use uuid::Uuid;
+
+const TRAY_ID: &str = "minplayer-tray";
+
+fn build_localized_tray_menu(app: &AppHandle, lang: &str) -> Result<Menu<tauri::Wry>, String> {
+    let is_en = lang == "en";
+    let show_i = MenuItem::with_id(
+        app,
+        "show",
+        if is_en { "Open MinPlayer" } else { "Mở MinPlayer" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let play_i = MenuItem::with_id(
+        app,
+        "play_pause",
+        if is_en { "Play / Pause" } else { "Phát / Tạm dừng" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let next_i = MenuItem::with_id(
+        app,
+        "next",
+        if is_en { "Next Track" } else { "Bài tiếp theo" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let prev_i = MenuItem::with_id(
+        app,
+        "prev",
+        if is_en { "Previous Track" } else { "Bài trước" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let mini_i = MenuItem::with_id(
+        app,
+        "mini",
+        if is_en {
+            "Toggle Mini-Player"
+        } else {
+            "Bật / Tắt Mini-Player"
+        },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+    let quit_i = MenuItem::with_id(
+        app,
+        "quit",
+        if is_en { "Quit MinPlayer" } else { "Thoát MinPlayer" },
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
+
+    Menu::with_items(app, &[&show_i, &play_i, &next_i, &prev_i, &mini_i, &quit_i])
+        .map_err(|e| e.to_string())
+}
+
+pub fn rebuild_tray_menu(app: &AppHandle, lang: &str) -> Result<(), String> {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let menu = build_localized_tray_menu(app, lang)?;
+        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // Focus existing main window and forward any files opened via Windows "Open With"
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+            let files: Vec<String> = argv
+                .into_iter()
+                .skip(1)
+                .filter(|arg| !arg.starts_with('-') && std::path::Path::new(arg).exists())
+                .collect();
+            if !files.is_empty() {
+                let _ = app.emit("open-files", files);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
@@ -39,12 +124,15 @@ pub fn run() {
             let db_path = app_data.join("minplayer.db");
             let db = Database::open(&db_path)?;
 
-            // Check custom FFmpeg path from saved settings
-            let custom_ffmpeg = db
-                .get_all_settings()
-                .ok()
-                .and_then(|s| s.get("ffmpegPath").cloned())
-                .and_then(|v| serde_json::from_str::<String>(&v).ok());
+            let saved_settings = db.get_all_settings().unwrap_or_default();
+            let custom_ffmpeg = saved_settings
+                .get("ffmpegPath")
+                .and_then(|v| serde_json::from_str::<String>(v).ok());
+            let initial_lang = saved_settings
+                .get("language")
+                .and_then(|v| serde_json::from_str::<String>(v).ok())
+                .unwrap_or_else(|| "vi".into());
+
             let ffmpeg = Arc::new(RwLock::new(FfmpegToolkit::detect(custom_ffmpeg.as_deref())));
 
             let token = Uuid::new_v4().to_string().replace('-', "");
@@ -58,17 +146,16 @@ pub fn run() {
                 base_url: base_url.clone(),
                 storyboard_inflight: Arc::new(Mutex::new(std::collections::HashSet::new())),
                 storyboard_sem: Arc::new(tokio::sync::Semaphore::new(1)),
+                http_client: MediaServerState::build_proxy_client(),
             };
 
             let started_url = tauri::async_runtime::block_on(start_media_server(server_state))?;
-            *base_url.write().unwrap() = started_url;
+            *base_url.write().unwrap_or_else(|e| e.into_inner()) = started_url;
 
             let minimize_to_tray = Arc::new(AtomicBool::new(false));
-            if let Ok(settings) = db.get_all_settings() {
-                if let Some(v) = settings.get("minimizeToTray") {
-                    if let Ok(b) = serde_json::from_str::<bool>(v) {
-                        minimize_to_tray.store(b, Ordering::Relaxed);
-                    }
+            if let Some(v) = saved_settings.get("minimizeToTray") {
+                if let Ok(b) = serde_json::from_str::<bool>(v) {
+                    minimize_to_tray.store(b, Ordering::Relaxed);
                 }
             }
 
@@ -96,22 +183,14 @@ pub fn run() {
                 startup_files: Mutex::new(startup_files),
             });
 
-            // Apply optional subtle Windows Acrylic vibrancy on main window
             #[cfg(target_os = "windows")]
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = window_vibrancy::apply_acrylic(&main_win, Some((8, 12, 22, 185)));
             }
 
-            // Build System Tray
-            let show_i = MenuItem::with_id(app, "show", "Mở MinPlayer", true, None::<&str>)?;
-            let play_i = MenuItem::with_id(app, "play_pause", "Phát / Tạm dừng", true, None::<&str>)?;
-            let next_i = MenuItem::with_id(app, "next", "Bài tiếp theo", true, None::<&str>)?;
-            let prev_i = MenuItem::with_id(app, "prev", "Bài trước", true, None::<&str>)?;
-            let mini_i = MenuItem::with_id(app, "mini", "Bật / Tắt Mini-Player", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Thoát MinPlayer", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&show_i, &play_i, &next_i, &prev_i, &mini_i, &quit_i])?;
-
-            let mut tray_builder = TrayIconBuilder::new()
+            // Build localized System Tray
+            let tray_menu = build_localized_tray_menu(app.handle(), &initial_lang)?;
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&tray_menu)
                 .tooltip("MinPlayer — Aurora Glass Media Suite")
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -154,21 +233,24 @@ pub fn run() {
             }
             let _ = tray_builder.build(app);
 
-            // Intercept close if minimize-to-tray is enabled
+            // Intercept close if minimize-to-tray is enabled; otherwise close mini-player cleanly too
             if let Some(main_win) = app.get_webview_window("main") {
                 let tray_flag = minimize_to_tray.clone();
                 let win_clone = main_win.clone();
+                let app_close = app.handle().clone();
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         if tray_flag.load(Ordering::Relaxed) {
                             api.prevent_close();
                             let _ = win_clone.hide();
+                        } else if let Some(mini) = app_close.get_webview_window("mini") {
+                            let _ = mini.close();
                         }
                     }
                 });
             }
 
-            // Register Global Media Keys gracefully (ignore if another player grabbed them)
+            // Register Global Media Keys gracefully
             let shortcut_app = app.handle().clone();
             let shortcuts = [
                 ("MediaPlayPause", "play_pause"),
@@ -201,6 +283,7 @@ pub fn run() {
             commands::rescan_all_folders,
             commands::import_local_files,
             commands::add_stream,
+            commands::batch_add_streams,
             commands::delete_media_item,
             commands::parse_m3u_file,
             commands::parse_m3u_text,
@@ -226,6 +309,7 @@ pub fn run() {
             commands::consume_setup_seed,
             commands::take_startup_files,
             commands::toggle_mini_player,
+            commands::update_tray_language,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MinPlayer");

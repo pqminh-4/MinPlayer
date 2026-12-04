@@ -41,7 +41,7 @@ export const setupApi = {
   async getContext(): Promise<SetupContext> {
     if (!isTauriEnv()) {
       return {
-        version: '1.0.0',
+        version: '1.1.0',
         author: 'Phan Quốc Minh',
         repoUrl: 'https://github.com/pqminh-4/MinPlayer',
         defaultInstallDir: 'C:\\Users\\User\\AppData\\Local\\MinPlayer',

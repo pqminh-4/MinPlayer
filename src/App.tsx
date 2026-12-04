@@ -27,7 +27,7 @@ import { SettingsPage } from '@/pages/SettingsPage';
 
 import { useUIStore } from '@/store/useUIStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
-import { usePlayerStore } from '@/store/usePlayerStore';
+import { usePlayerStore, isVideoLikeItem } from '@/store/usePlayerStore';
 import { useUpdaterStore } from '@/store/useUpdaterStore';
 import { audioEngine } from '@/lib/audioEngine';
 import { bindMediaSessionHandlers } from '@/lib/mediaSession';
@@ -51,19 +51,33 @@ export default function App() {
   const { initVersion, hydrateUpdaterSettings } = useUpdaterStore();
   const t = getTranslations(language);
 
-  // 1. Initial Bootstrap + Rust Event Wiring
+  // 1. Initial Bootstrap + Rust Event Wiring (StrictMode-safe with cancellation flag)
   useEffect(() => {
+    let cancelled = false;
     void initVersion();
     let updateInitialTimer: number | null = null;
     let updatePeriodicTimer: number | null = null;
+    let scanClearTimer: number | null = null;
+    let libraryRefreshTimer: number | null = null;
+
+    const handleOpenPaths = async (paths: string[]) => {
+      if (paths.length === 0) return;
+      const imported = await useLibraryStore.getState().importFiles(paths);
+      if (!cancelled && imported.length > 0) {
+        await usePlayerStore.getState().playMedia(imported[0], imported);
+        const tr = getTranslations(useUIStore.getState().language);
+        useUIStore.getState().showToast(`${tr.player.playingNow} "${imported[0].title}"`, 'success');
+      }
+    };
 
     void bootstrap().then(async (rawSettings) => {
+      if (cancelled) return;
       hydrateSettings(rawSettings);
       hydratePlayerSettings(rawSettings);
       hydrateUpdaterSettings(rawSettings);
 
-      // Apply first-run personalization written by MinPlayer Aurora Setup Bootstrapper
       const seed = await tauriApi.consumeSetupSeed();
+      if (cancelled) return;
       if (seed) {
         const ui = useUIStore.getState();
         if (seed.theme) {
@@ -75,27 +89,22 @@ export default function App() {
         if (seed.initialFolder) {
           void useLibraryStore.getState().addFolder(seed.initialFolder, 'mixed');
         }
-        ui.showToast('Chào mừng đến với MinPlayer! Đã áp dụng thiết lập cá nhân hoá của bạn.', 'success');
+        const tr = getTranslations(useUIStore.getState().language);
+        ui.showToast(tr.player.welcomeSeedApplied, 'success');
       }
 
-      // Auto-open files launched from Windows Explorer ("Open With -> MinPlayer")
       const cliFiles = await tauriApi.takeStartupFiles();
-      if (cliFiles.length > 0) {
-        const imported = await useLibraryStore.getState().importFiles(cliFiles);
-        if (imported.length > 0) {
-          await usePlayerStore.getState().playMedia(imported[0], imported);
-        }
+      if (!cancelled && cliFiles.length > 0) {
+        await handleOpenPaths(cliFiles);
       }
 
-      if (useUpdaterStore.getState().autoCheckEnabled) {
-        // Gentle 4s delay after startup so app launch stays instant
+      if (!cancelled && useUpdaterStore.getState().autoCheckEnabled) {
         updateInitialTimer = window.setTimeout(() => {
-          void useUpdaterStore.getState().checkForUpdates({ silent: true });
+          if (!cancelled) void useUpdaterStore.getState().checkForUpdates({ silent: true });
         }, 4000);
-        // Periodic background check every 6 hours
         updatePeriodicTimer = window.setInterval(
           () => {
-            if (useUpdaterStore.getState().autoCheckEnabled) {
+            if (!cancelled && useUpdaterStore.getState().autoCheckEnabled) {
               void useUpdaterStore.getState().checkForUpdates({ silent: true });
             }
           },
@@ -130,15 +139,65 @@ export default function App() {
       onSeekTo: (sec) => usePlayerStore.getState().seek(sec),
     });
 
+    // Keep player state in sync whenever library items change (favorite toggle, deletion, watcher prune)
+    const unsubLibrary = useLibraryStore.subscribe((state, prevState) => {
+      if (state.items === prevState.items) return;
+      const p = usePlayerStore.getState();
+      if (!p.currentItem) return;
+      const live = state.items.find((i) => i.id === p.currentItem!.id);
+      if (!live) {
+        p.stopPlaybackForDeletedItem(p.currentItem.id);
+      } else if (live.isFavorite !== p.currentItem.isFavorite) {
+        p.syncItemFavorite(live.id, live.isFavorite);
+      }
+    });
+
+    // Push theme/language/blur changes immediately to Mini-Player when open
+    const unsubUi = useUIStore.subscribe((state, prevState) => {
+      if (
+        state.miniPlayerOpen &&
+        (state.theme !== prevState.theme ||
+          state.language !== prevState.language ||
+          state.glassBlur !== prevState.glassBlur ||
+          state.auroraIntensity !== prevState.auroraIntensity ||
+          state.adaptiveColors !== prevState.adaptiveColors)
+      ) {
+        usePlayerStore.getState().broadcastMiniSync();
+      }
+    });
+
     const unlisteners: Promise<() => void>[] = [
       tauriApi.onScanProgress((ev) => {
+        if (scanClearTimer !== null) {
+          window.clearTimeout(scanClearTimer);
+          scanClearTimer = null;
+        }
         setScanProgress(ev);
         if (ev.done) {
-          setTimeout(() => setScanProgress(null), 2500);
+          scanClearTimer = window.setTimeout(() => {
+            scanClearTimer = null;
+            setScanProgress(null);
+          }, 2500);
         }
       }),
       tauriApi.onLibraryUpdated(() => {
-        void refreshLibrary();
+        // Debounce bursty watcher / batch updates into a single SQLite fetch
+        if (libraryRefreshTimer !== null) {
+          window.clearTimeout(libraryRefreshTimer);
+        }
+        libraryRefreshTimer = window.setTimeout(() => {
+          libraryRefreshTimer = null;
+          void refreshLibrary();
+        }, 250);
+      }),
+      tauriApi.onOpenFiles((paths) => {
+        void handleOpenPaths(paths);
+      }),
+      tauriApi.onMiniVisibility((visible) => {
+        useUIStore.getState().setMiniPlayerOpen(visible);
+        if (visible) {
+          usePlayerStore.getState().broadcastMiniSync();
+        }
       }),
       tauriApi.onTrayAction((action) => {
         const p = usePlayerStore.getState();
@@ -153,7 +212,10 @@ export default function App() {
         else if (cmd.action === 'next') void p.playNext(false);
         else if (cmd.action === 'prev') void p.playPrev();
         else if (cmd.action === 'seek' && cmd.value !== undefined) p.seek(cmd.value);
-        else if (cmd.action === 'request_sync') p.broadcastMiniSync();
+        else if (cmd.action === 'request_sync') {
+          useUIStore.getState().setMiniPlayerOpen(true);
+          p.broadcastMiniSync();
+        }
       }),
     ];
 
@@ -169,6 +231,7 @@ export default function App() {
           const paths = ev.payload.paths || [];
           if (paths.length === 0) return;
 
+          const tr = getTranslations(useUIStore.getState().language);
           const subFiles = paths.filter((p) => /\.(srt|vtt|ass|ssa)$/i.test(p));
           const lrcFiles = paths.filter((p) => /\.lrc$/i.test(p));
           const mediaPaths = paths.filter(
@@ -182,7 +245,7 @@ export default function App() {
               const cues = parseSubtitleAuto(raw, ext);
               const label = subFiles[0].split(/[\\/]/).pop() || 'Dropped Subtitle';
               usePlayerStore.getState().setCustomSubtitles(cues, label);
-              showToast(`Đã gắn phụ đề "${label}" (${cues.length} dòng)`, 'success');
+              showToast(`${tr.cinema.subtitleLoaded} "${label}" (${cues.length} ${tr.cinema.subtitleLines})`, 'success');
             } catch (e) {
               showToast(String(e), 'error');
             }
@@ -192,17 +255,21 @@ export default function App() {
             try {
               const raw = await tauriApi.readTextFile(lrcFiles[0]);
               usePlayerStore.getState().loadCustomLrcText(raw);
-              showToast('Đã nạp lời bài hát .lrc', 'success');
+              showToast(tr.player.lrcLoadedToast, 'success');
             } catch (e) {
               showToast(String(e), 'error');
             }
           }
 
           if (mediaPaths.length > 0) {
-            const imported = await importFiles(mediaPaths);
-            if (imported.length > 0) {
-              await usePlayerStore.getState().playMedia(imported[0], imported);
-              showToast(`Đang phát "${imported[0].title}"`, 'success');
+            try {
+              const imported = await importFiles(mediaPaths);
+              if (imported.length > 0) {
+                await usePlayerStore.getState().playMedia(imported[0], imported);
+                showToast(`${tr.player.playingNow} "${imported[0].title}"`, 'success');
+              }
+            } catch (e) {
+              showToast(String(e), 'error');
             }
           }
         }
@@ -211,27 +278,32 @@ export default function App() {
     }
 
     return () => {
-      if (updateInitialTimer) window.clearTimeout(updateInitialTimer);
-      if (updatePeriodicTimer) window.clearInterval(updatePeriodicTimer);
+      cancelled = true;
+      unsubLibrary();
+      unsubUi();
+      if (updateInitialTimer !== null) window.clearTimeout(updateInitialTimer);
+      if (updatePeriodicTimer !== null) window.clearInterval(updatePeriodicTimer);
+      if (scanClearTimer !== null) window.clearTimeout(scanClearTimer);
+      if (libraryRefreshTimer !== null) window.clearTimeout(libraryRefreshTimer);
       for (const p of unlisteners) {
         void p.then((fn) => fn());
       }
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 2. Sleep Timer + Periodic Mini-Player Sync Ticker (1s)
+  // 2. Sleep Timer + Conditional Mini-Player Sync Ticker (1s)
   useEffect(() => {
     const id = window.setInterval(() => {
       const p = usePlayerStore.getState();
       p.tickSleepTimer();
-      if (p.isPlaying) {
+      if (p.isPlaying && useUIStore.getState().miniPlayerOpen) {
         p.broadcastMiniSync();
       }
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  // 3. Global App Keyboard Shortcuts (Ctrl+K, Space, M)
+  // 3. Global App Keyboard Shortcuts (Ctrl+K, Space, M, ArrowLeft/ArrowRight for Music)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -239,18 +311,33 @@ export default function App() {
         setCommandPaletteOpen(!useUIStore.getState().commandPaletteOpen);
         return;
       }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      const target = e.target as HTMLElement | null;
       if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement ||
-        e.target instanceof HTMLSelectElement
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable
       ) {
         return;
       }
+      if (useUIStore.getState().commandPaletteOpen) return;
+
       if (e.code === 'Space') {
         e.preventDefault();
         void usePlayerStore.getState().togglePlay();
       } else if (e.key === 'm' || e.key === 'M') {
         usePlayerStore.getState().toggleMute();
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        // CinemaStage handles video arrows; handle audio arrows globally as documented in Settings
+        const p = usePlayerStore.getState();
+        const cinemaOpen = useUIStore.getState().cinemaOpen;
+        if (p.currentItem && !cinemaOpen && !isVideoLikeItem(p.currentItem)) {
+          e.preventDefault();
+          const delta = (e.shiftKey ? 30 : 10) * (e.key === 'ArrowRight' ? 1 : -1);
+          p.seek(Math.max(0, p.currentTime + delta));
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);

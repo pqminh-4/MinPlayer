@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { audioEngine } from '@/lib/audioEngine';
+import { useUIStore } from '@/store/useUIStore';
 import type { VisualizerMode } from '@/types/media';
 
 interface AudioVisualizerProps {
@@ -7,6 +8,8 @@ interface AudioVisualizerProps {
   isPlaying: boolean;
   className?: string;
   compact?: boolean;
+  /** Suspend animation completely when obscured by a fullscreen overlay */
+  hidden?: boolean;
 }
 
 function readCssRgb(varName: string, fallback: string): string {
@@ -19,11 +22,24 @@ export function AudioVisualizer({
   isPlaying,
   className = 'h-24 w-full',
   compact = false,
+  hidden = false,
 }: AudioVisualizerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const theme = useUIStore((s) => s.theme);
+  const adaptiveColors = useUIStore((s) => s.adaptiveColors);
+  const colorsRef = useRef<[string, string, string]>(['45 212 191', '56 189 248', '129 140 248']);
+
+  // Cache CSS theme variables only when theme/adaptive colors change instead of calling getComputedStyle at 60fps
+  useEffect(() => {
+    colorsRef.current = [
+      readCssRgb('--aurora-1', '45 212 191'),
+      readCssRgb('--aurora-2', '56 189 248'),
+      readCssRgb('--aurora-3', '129 140 248'),
+    ];
+  }, [theme, adaptiveColors]);
 
   useEffect(() => {
-    if (mode === 'off') return;
+    if (mode === 'off' || hidden) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -33,28 +49,26 @@ export function AudioVisualizer({
     const barCount = compact ? 28 : 56;
     const peaks = new Float32Array(barCount);
     let phase = 0;
+    let cssWidth = 0;
+    let cssHeight = 0;
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
+      cssWidth = rect.width;
+      cssHeight = rect.height;
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      canvas.width = Math.max(1, Math.floor(cssWidth * dpr));
+      canvas.height = Math.max(1, Math.floor(cssHeight * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    resize();
-    const ro = new ResizeObserver(resize);
-    ro.observe(canvas);
 
-    const draw = () => {
-      const rect = canvas.getBoundingClientRect();
-      const w = rect.width;
-      const h = rect.height;
+    const drawFrame = () => {
+      const w = cssWidth;
+      const h = cssHeight;
+      if (w <= 0 || h <= 0) return;
+
       ctx.clearRect(0, 0, w, h);
-
-      const c1 = readCssRgb('--aurora-1', '45 212 191');
-      const c2 = readCssRgb('--aurora-2', '56 189 248');
-      const c3 = readCssRgb('--aurora-3', '129 140 248');
-
+      const [c1, c2, c3] = colorsRef.current;
       const freq = audioEngine.getFrequencyData();
       phase += isPlaying ? 0.032 : 0.008;
 
@@ -67,8 +81,10 @@ export function AudioVisualizer({
         grad.addColorStop(1, `rgb(${c1} / 1)`);
 
         for (let i = 0; i < barCount; i++) {
-          // Logarithmic frequency sampling so low/mid/high look balanced
-          const bin = Math.min(freq.length - 1, Math.floor(Math.pow(i / barCount, 1.45) * (freq.length * 0.65)));
+          const bin = Math.min(
+            freq.length - 1,
+            Math.floor(Math.pow(i / barCount, 1.45) * (freq.length * 0.65)),
+          );
           const val = isPlaying ? freq[bin] / 255 : 0.06 + Math.sin(phase + i * 0.25) * 0.03;
           const barH = Math.max(3, val * (h - 6));
 
@@ -136,7 +152,6 @@ export function AudioVisualizer({
         const baseR = Math.min(w, h) * 0.32;
         const rays = 96;
 
-        // Soft inner halo
         const radial = ctx.createRadialGradient(cx, cy, baseR * 0.4, cx, cy, baseR * 1.55);
         radial.addColorStop(0, `rgb(${c1} / 0.22)`);
         radial.addColorStop(0.55, `rgb(${c2} / 0.14)`);
@@ -165,16 +180,31 @@ export function AudioVisualizer({
           ctx.stroke();
         }
       }
-
-      rafId = requestAnimationFrame(draw);
     };
 
-    rafId = requestAnimationFrame(draw);
+    resize();
+    const ro = new ResizeObserver(() => {
+      resize();
+      if (!isPlaying) drawFrame();
+    });
+    ro.observe(canvas);
+
+    if (!isPlaying) {
+      // Draw a single calm static resting frame instead of burning 60fps CPU/GPU while paused
+      drawFrame();
+      return () => ro.disconnect();
+    }
+
+    const loop = () => {
+      drawFrame();
+      rafId = requestAnimationFrame(loop);
+    };
+    rafId = requestAnimationFrame(loop);
     return () => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
     };
-  }, [mode, isPlaying, compact]);
+  }, [mode, isPlaying, compact, hidden, theme, adaptiveColors]);
 
   if (mode === 'off') return null;
 

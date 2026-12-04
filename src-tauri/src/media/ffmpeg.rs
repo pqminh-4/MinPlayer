@@ -28,6 +28,7 @@ pub struct ProbeResult {
     pub video_width: Option<i32>,
     pub video_height: Option<i32>,
     pub video_codec: Option<String>,
+    pub video_pix_fmt: Option<String>,
     pub audio_codec: Option<String>,
     pub container: Option<String>,
     pub audio_tracks: Vec<AudioTrackInfo>,
@@ -55,6 +56,7 @@ struct FfprobeStream {
     index: usize,
     codec_type: Option<String>,
     codec_name: Option<String>,
+    pix_fmt: Option<String>,
     width: Option<i32>,
     height: Option<i32>,
     sample_rate: Option<String>,
@@ -72,6 +74,20 @@ struct FfprobeFormat {
 }
 
 impl FfmpegToolkit {
+    fn derive_ffprobe_bin(ffmpeg_bin: &str) -> String {
+        let p = Path::new(ffmpeg_bin);
+        if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
+            let low = fname.to_lowercase();
+            if low == "ffmpeg.exe" {
+                return p.with_file_name("ffprobe.exe").to_string_lossy().to_string();
+            }
+            if low == "ffmpeg" {
+                return p.with_file_name("ffprobe").to_string_lossy().to_string();
+            }
+        }
+        "ffprobe".to_string()
+    }
+
     fn find_ffmpeg_candidate(custom_ffmpeg: Option<&str>) -> String {
         if let Some(custom) = custom_ffmpeg.map(|s| s.trim()).filter(|s| !s.is_empty()) {
             return custom.to_string();
@@ -127,17 +143,7 @@ impl FfmpegToolkit {
 
     pub fn detect(custom_ffmpeg: Option<&str>) -> Self {
         let ffmpeg_bin = Self::find_ffmpeg_candidate(custom_ffmpeg);
-
-        let ffprobe_bin = if ffmpeg_bin.ends_with("ffmpeg.exe") {
-            ffmpeg_bin.replace("ffmpeg.exe", "ffprobe.exe")
-        } else if ffmpeg_bin.ends_with("ffmpeg") {
-            let mut s = ffmpeg_bin.clone();
-            s.truncate(s.len() - 6);
-            s.push_str("ffprobe");
-            s
-        } else {
-            "ffprobe".to_string()
-        };
+        let ffprobe_bin = Self::derive_ffprobe_bin(&ffmpeg_bin);
 
         let mut cmd = Command::new(&ffmpeg_bin);
         cmd.arg("-version");
@@ -167,6 +173,8 @@ impl FfmpegToolkit {
         }
     }
 
+    /// Detect AND smoke-test a real GPU H.264 encoder so we only enable hardware transcoding
+    /// when the host GPU driver actually succeeds on a 1-frame encode (auto-fallback to libx264).
     fn detect_hw_encoder(ffmpeg_bin: &str) -> Option<String> {
         let mut cmd = Command::new(ffmpeg_bin);
         cmd.args(["-hide_banner", "-encoders"]);
@@ -176,11 +184,51 @@ impl FfmpegToolkit {
         let out = cmd.output().ok()?;
         let stdout = String::from_utf8_lossy(&out.stdout);
         for candidate in ["h264_nvenc", "h264_qsv", "h264_amf"] {
-            if stdout.contains(candidate) {
+            if !stdout.contains(candidate) {
+                continue;
+            }
+            let pix_fmt = if candidate == "h264_qsv" { "nv12" } else { "yuv420p" };
+            let mut test_cmd = Command::new(ffmpeg_bin);
+            test_cmd.args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=256x256:d=0.1",
+                "-frames:v",
+                "1",
+                "-pix_fmt",
+                pix_fmt,
+                "-c:v",
+                candidate,
+                "-f",
+                "null",
+                "-",
+            ]);
+            #[cfg(target_os = "windows")]
+            test_cmd.creation_flags(CREATE_NO_WINDOW);
+
+            if test_cmd.output().map(|o| o.status.success()).unwrap_or(false) {
                 return Some(candidate.to_string());
             }
         }
         None
+    }
+
+    pub fn is_browser_safe_h264_pix_fmt(pix_fmt: Option<&str>) -> bool {
+        matches!(
+            pix_fmt.map(|s| s.trim().to_lowercase()).as_deref(),
+            None | Some("") | Some("yuv420p") | Some("yuvj420p") | Some("nv12")
+        )
+    }
+
+    pub fn can_stream_copy_video(video_codec: Option<&str>, video_pix_fmt: Option<&str>) -> bool {
+        let is_h264 = video_codec
+            .map(|c| c.eq_ignore_ascii_case("h264"))
+            .unwrap_or(false);
+        is_h264 && Self::is_browser_safe_h264_pix_fmt(video_pix_fmt)
     }
 
     pub fn probe_media(&self, path: &Path) -> Option<ProbeResult> {
@@ -277,7 +325,7 @@ impl FfmpegToolkit {
                     != 0;
                 let title = raw_title.or(handler_name).or_else(|| {
                     if is_comment {
-                        Some("Thuyết minh / Bình luận".to_string())
+                        Some("Commentary".to_string())
                     } else {
                         None
                     }
@@ -285,11 +333,11 @@ impl FfmpegToolkit {
 
                 match codec_type {
                     "video" => {
-                        // Skip attached cover art pictures (mjpeg/png with no dimensions or small)
                         if res.video_codec.is_none()
                             && !matches!(codec_name.as_str(), "mjpeg" | "png" | "bmp")
                         {
                             res.video_codec = Some(codec_name);
+                            res.video_pix_fmt = s.pix_fmt;
                             res.video_width = s.width;
                             res.video_height = s.height;
                         }
@@ -312,7 +360,6 @@ impl FfmpegToolkit {
                         audio_idx += 1;
                     }
                     "subtitle" => {
-                        // Text-based subtitles extractable cleanly to WebVTT/ASS
                         if matches!(
                             codec_name.as_str(),
                             "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text"
@@ -335,11 +382,56 @@ impl FfmpegToolkit {
         Some(res)
     }
 
+    /// Find the nearest keyframe PTS <= target_sec so stream-copied seeks align subtitles & timeline to 0ms drift.
+    pub fn probe_keyframe_before(&self, path: &Path, target_sec: f64) -> Option<f64> {
+        if !self.available || target_sec <= 0.1 {
+            return Some(0.0);
+        }
+        let window_start = (target_sec - 18.0).max(0.0);
+        let interval = format!("{:.3}%{:.3}", window_start, target_sec + 0.25);
+
+        let mut cmd = Command::new(&self.ffprobe_bin);
+        cmd.args([
+            "-v",
+            "quiet",
+            "-skip_frame",
+            "nokey",
+            "-select_streams",
+            "V:0",
+            "-show_entries",
+            "packet=pts_time",
+            "-read_intervals",
+            &interval,
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path);
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let output = cmd.output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut best: Option<f64> = None;
+        for line in stdout.lines() {
+            let trimmed = line.trim().trim_end_matches(',');
+            if let Ok(pts) = trimmed.parse::<f64>() {
+                if pts.is_finite() && pts <= target_sec + 0.05 {
+                    best = Some(best.map_or(pts, |cur| cur.max(pts)));
+                }
+            }
+        }
+        best
+    }
+
     pub fn needs_transcode(
         media_type: &str,
         ext: &str,
         video_codec: Option<&str>,
         audio_codec: Option<&str>,
+        video_pix_fmt: Option<&str>,
     ) -> bool {
         let ext_low = ext.to_lowercase();
         let vc = video_codec.unwrap_or("").to_lowercase();
@@ -351,14 +443,27 @@ impl FfmpegToolkit {
             let native_audio_codec = ac.is_empty()
                 || matches!(
                     ac.as_str(),
-                    "mp3" | "flac" | "pcm_s16le" | "pcm_s24le" | "pcm_f32le" | "vorbis" | "opus" | "aac"
+                    "mp3"
+                        | "flac"
+                        | "pcm_s16le"
+                        | "pcm_s24le"
+                        | "pcm_s32le"
+                        | "pcm_u8"
+                        | "pcm_f32le"
+                        | "vorbis"
+                        | "opus"
+                        | "aac"
                 );
             return !(native_audio_ext && native_audio_codec);
         }
 
-        // Video
+        // Video: 10-bit H.264 is NOT natively playable in WebView2 -> requires transcode
         let native_container = matches!(ext_low.as_str(), "mp4" | "m4v" | "webm");
-        let native_video = matches!(vc.as_str(), "h264" | "vp8" | "vp9" | "av1");
+        let native_video = match vc.as_str() {
+            "h264" => Self::is_browser_safe_h264_pix_fmt(video_pix_fmt),
+            "vp8" | "vp9" | "av1" => true,
+            _ => false,
+        };
         let native_audio = ac.is_empty()
             || matches!(ac.as_str(), "aac" | "mp3" | "opus" | "vorbis" | "flac");
 
@@ -416,6 +521,10 @@ impl FfmpegToolkit {
             let _ = std::fs::create_dir_all(parent);
         }
         if !output_vtt.exists() {
+            // Write to unique temp file first, then atomically rename to prevent concurrent write corruption
+            let unique = uuid::Uuid::new_v4().to_string();
+            let tmp_vtt = output_vtt.with_extension(format!("vtt.tmp.{unique}"));
+
             let mut cmd = Command::new(&self.ffmpeg_bin);
             cmd.args(["-y", "-i"])
                 .arg(media_path)
@@ -425,16 +534,21 @@ impl FfmpegToolkit {
                     "-f",
                     "webvtt",
                 ])
-                .arg(output_vtt);
+                .arg(&tmp_vtt);
             #[cfg(target_os = "windows")]
             cmd.creation_flags(CREATE_NO_WINDOW);
 
             let out = cmd.output().map_err(|e| e.to_string())?;
             if !out.status.success() {
+                let _ = std::fs::remove_file(&tmp_vtt);
                 return Err(format!(
                     "Subtitle extract failed: {}",
                     String::from_utf8_lossy(&out.stderr)
                 ));
+            }
+            if std::fs::rename(&tmp_vtt, output_vtt).is_err() {
+                // Another concurrent request may have placed output_vtt first; clean up our temp file
+                let _ = std::fs::remove_file(&tmp_vtt);
             }
         }
         std::fs::read_to_string(output_vtt).map_err(|e| e.to_string())
@@ -463,14 +577,12 @@ impl FfmpegToolkit {
         let interval_sec = (dur_sec / total_frames as f64).max(1.0);
         let frame_width = 160u32;
         let frame_height = 90u32;
+        let actual_rows = total_frames.div_ceil(columns).max(1);
 
         if !sprite_path.exists() {
-            // Fast keyframe seek-sampling: seeks directly to N evenly-spaced timestamps (-ss before -i)
-            // and stitches them into a single sprite in Rust. For a 4-hour 10GB MKV this finishes in ~2s
-            // with near-zero CPU instead of linearly decoding hundreds of thousands of frames!
-            let actual_rows = ((total_frames + columns - 1) / columns).max(1);
             let mut sheet = image::RgbImage::new(columns * frame_width, actual_rows * frame_height);
-            let tmp_frame_dir = sprite_dir.join(format!("tmp_{}_{}", media_id, std::process::id()));
+            let unique = uuid::Uuid::new_v4().to_string();
+            let tmp_frame_dir = sprite_dir.join(format!("tmp_{media_id}_{unique}"));
             let _ = std::fs::create_dir_all(&tmp_frame_dir);
             let mut extracted_any = false;
 
@@ -524,12 +636,19 @@ impl FfmpegToolkit {
             if !extracted_any {
                 return Err("Storyboard frame extraction produced no frames".into());
             }
+            // Atomic save via temp file + rename so concurrent readers never observe partial JPEGs
+            let tmp_sprite = sprite_dir.join(format!("{media_id}.{unique}.tmp.jpg"));
             sheet
-                .save_with_format(&sprite_path, image::ImageFormat::Jpeg)
+                .save_with_format(&tmp_sprite, image::ImageFormat::Jpeg)
                 .map_err(|e| format!("Failed to save storyboard sprite: {e}"))?;
+            if let Err(e) = std::fs::rename(&tmp_sprite, &sprite_path) {
+                let _ = std::fs::remove_file(&tmp_sprite);
+                if !sprite_path.exists() {
+                    return Err(format!("Failed to finalize storyboard sprite: {e}"));
+                }
+            }
         }
 
-        let actual_rows = ((total_frames + columns - 1) / columns).max(1);
         Ok(StoryboardInfo {
             sprite_url: format!("{base_url}/api/media/storyboard-img/{media_id}?token={token}"),
             interval_sec,
@@ -548,24 +667,19 @@ impl FfmpegToolkit {
         start_sec: f64,
         audio_track_idx: Option<usize>,
         video_codec: Option<&str>,
+        video_pix_fmt: Option<&str>,
     ) -> Vec<String> {
-        let can_copy_v = !is_audio_only
-            && video_codec
-                .map(|c| c.eq_ignore_ascii_case("h264"))
-                .unwrap_or(false);
+        let can_copy_v = !is_audio_only && Self::can_stream_copy_video(video_codec, video_pix_fmt);
 
         let mut args = vec![
             "-hide_banner".into(),
             "-loglevel".into(),
             "error".into(),
-            // Generate missing PTS and drop corrupt frames to prevent multi-hour A/V drift
             "-fflags".into(),
             "+genpts+discardcorrupt".into(),
         ];
 
         if start_sec > 0.1 {
-            // When stream-copying video (-c:v copy), -noaccurate_seek guarantees video and audio
-            // both start on the exact same keyframe instead of audio jumping seconds ahead of video!
             if can_copy_v {
                 args.push("-noaccurate_seek".into());
             }
@@ -592,7 +706,6 @@ impl FfmpegToolkit {
             return args;
         }
 
-        // Map first REAL video stream (capital V skips embedded cover art!) and selected audio track
         args.extend(["-map".into(), "0:V:0".into()]);
         if let Some(aidx) = audio_track_idx {
             args.extend(["-map".into(), format!("0:a:{aidx}?")]);
@@ -600,7 +713,6 @@ impl FfmpegToolkit {
             args.extend(["-map".into(), "0:a:0?".into()]);
         }
 
-        // Fast remux if already H.264, otherwise transcode cleanly to H.264
         if can_copy_v {
             args.extend([
                 "-c:v".into(),
@@ -609,21 +721,74 @@ impl FfmpegToolkit {
                 "passthrough".into(),
             ]);
         } else {
-            args.extend([
-                "-c:v".into(),
-                "libx264".into(),
-                "-preset".into(),
-                "veryfast".into(),
-                "-crf".into(),
-                "21".into(),
-                "-pix_fmt".into(),
-                "yuv420p".into(),
-                "-fps_mode".into(),
-                "cfr".into(),
-            ]);
+            match self.hw_encoder.as_deref() {
+                Some("h264_nvenc") => {
+                    args.extend([
+                        "-c:v".into(),
+                        "h264_nvenc".into(),
+                        "-preset".into(),
+                        "p4".into(),
+                        "-rc".into(),
+                        "vbr".into(),
+                        "-cq".into(),
+                        "22".into(),
+                        "-b:v".into(),
+                        "0".into(),
+                        "-pix_fmt".into(),
+                        "yuv420p".into(),
+                        "-fps_mode".into(),
+                        "cfr".into(),
+                    ]);
+                }
+                Some("h264_qsv") => {
+                    args.extend([
+                        "-c:v".into(),
+                        "h264_qsv".into(),
+                        "-preset".into(),
+                        "veryfast".into(),
+                        "-global_quality".into(),
+                        "22".into(),
+                        "-pix_fmt".into(),
+                        "nv12".into(),
+                        "-fps_mode".into(),
+                        "cfr".into(),
+                    ]);
+                }
+                Some("h264_amf") => {
+                    args.extend([
+                        "-c:v".into(),
+                        "h264_amf".into(),
+                        "-quality".into(),
+                        "balanced".into(),
+                        "-rc".into(),
+                        "cqp".into(),
+                        "-qp_i".into(),
+                        "22".into(),
+                        "-qp_p".into(),
+                        "22".into(),
+                        "-pix_fmt".into(),
+                        "yuv420p".into(),
+                        "-fps_mode".into(),
+                        "cfr".into(),
+                    ]);
+                }
+                _ => {
+                    args.extend([
+                        "-c:v".into(),
+                        "libx264".into(),
+                        "-preset".into(),
+                        "veryfast".into(),
+                        "-crf".into(),
+                        "21".into(),
+                        "-pix_fmt".into(),
+                        "yuv420p".into(),
+                        "-fps_mode".into(),
+                        "cfr".into(),
+                    ]);
+                }
+            }
         }
 
-        // Lock audio clock tightly to video PTS over multi-hour streams + uniform 48kHz stereo AAC
         args.extend([
             "-af".into(),
             "aresample=async=1:min_hard_comp=0.100000:first_pts=0".into(),
@@ -655,6 +820,7 @@ impl FfmpegToolkit {
         start_sec: f64,
         audio_track_idx: Option<usize>,
         video_codec: Option<&str>,
+        video_pix_fmt: Option<&str>,
     ) -> Result<tokio::process::Child, String> {
         let args = self.build_transcode_args(
             media_path,
@@ -662,6 +828,7 @@ impl FfmpegToolkit {
             start_sec,
             audio_track_idx,
             video_codec,
+            video_pix_fmt,
         );
         let mut cmd = AsyncCommand::new(&self.ffmpeg_bin);
         cmd.args(&args)
@@ -686,16 +853,17 @@ mod tests {
 
     #[test]
     fn test_needs_transcode_rules() {
-        assert!(!FfmpegToolkit::needs_transcode("audio", "flac", None, Some("flac")));
-        assert!(!FfmpegToolkit::needs_transcode("audio", "mp3", None, Some("mp3")));
-        assert!(FfmpegToolkit::needs_transcode("audio", "wma", None, Some("wmav2")));
-        assert!(!FfmpegToolkit::needs_transcode("video", "mp4", Some("h264"), Some("aac")));
-        assert!(FfmpegToolkit::needs_transcode("video", "mkv", Some("h264"), Some("ac3")));
-        assert!(FfmpegToolkit::needs_transcode("video", "mp4", Some("hevc"), Some("aac")));
+        assert!(!FfmpegToolkit::needs_transcode("audio", "flac", None, Some("flac"), None));
+        assert!(!FfmpegToolkit::needs_transcode("audio", "mp3", None, Some("mp3"), None));
+        assert!(FfmpegToolkit::needs_transcode("audio", "wma", None, Some("wmav2"), None));
+        assert!(!FfmpegToolkit::needs_transcode("video", "mp4", Some("h264"), Some("aac"), Some("yuv420p")));
+        assert!(FfmpegToolkit::needs_transcode("video", "mp4", Some("h264"), Some("aac"), Some("yuv420p10le")));
+        assert!(FfmpegToolkit::needs_transcode("video", "mkv", Some("h264"), Some("ac3"), Some("yuv420p")));
+        assert!(FfmpegToolkit::needs_transcode("video", "mp4", Some("hevc"), Some("aac"), Some("yuv420p")));
     }
 
     #[test]
-    fn test_build_transcode_args_fast_remux_vs_transcode() {
+    fn test_build_transcode_args_fast_remux_vs_transcode_and_gpu() {
         let tk = FfmpegToolkit {
             ffmpeg_bin: "ffmpeg".into(),
             ffprobe_bin: "ffprobe".into(),
@@ -703,7 +871,14 @@ mod tests {
             version: None,
             hw_encoder: None,
         };
-        let copy_args = tk.build_transcode_args(Path::new("movie.mkv"), false, 45.0, Some(1), Some("h264"));
+        let copy_args = tk.build_transcode_args(
+            Path::new("movie.mkv"),
+            false,
+            45.0,
+            Some(1),
+            Some("h264"),
+            Some("yuv420p"),
+        );
         assert!(copy_args.contains(&"copy".to_string()));
         assert!(copy_args.contains(&"-noaccurate_seek".to_string()));
         assert!(copy_args.contains(&"0:V:0".to_string()));
@@ -712,9 +887,41 @@ mod tests {
         assert!(copy_args.contains(&"make_zero".to_string()));
         assert!(copy_args.iter().any(|a| a.contains("aresample=async=1")));
 
-        let hevc_args = tk.build_transcode_args(Path::new("movie.mkv"), false, 0.0, None, Some("hevc"));
-        assert!(hevc_args.contains(&"libx264".to_string()));
-        assert!(!hevc_args.contains(&"-ss".to_string()));
-        assert!(!hevc_args.contains(&"-noaccurate_seek".to_string()));
+        // 10-bit H.264 must NOT stream-copy (WebView2 cannot decode Hi10P)
+        let hi10p_args = tk.build_transcode_args(
+            Path::new("anime.mkv"),
+            false,
+            0.0,
+            None,
+            Some("h264"),
+            Some("yuv420p10le"),
+        );
+        assert!(hi10p_args.contains(&"libx264".to_string()));
+        assert!(!hi10p_args.contains(&"copy".to_string()));
+
+        // Verified GPU encoder is actually used when transcoding HEVC
+        let gpu_tk = FfmpegToolkit {
+            hw_encoder: Some("h264_nvenc".into()),
+            ..tk
+        };
+        let nvenc_args = gpu_tk.build_transcode_args(
+            Path::new("movie.mkv"),
+            false,
+            0.0,
+            None,
+            Some("hevc"),
+            Some("yuv420p10le"),
+        );
+        assert!(nvenc_args.contains(&"h264_nvenc".to_string()));
+        assert!(!nvenc_args.contains(&"libx264".to_string()));
+    }
+
+    #[test]
+    fn test_derive_ffprobe_bin_case_insensitive() {
+        assert_eq!(
+            FfmpegToolkit::derive_ffprobe_bin(r"C:\FFMPEG\BIN\FFMPEG.EXE"),
+            r"C:\FFMPEG\BIN\ffprobe.exe"
+        );
+        assert_eq!(FfmpegToolkit::derive_ffprobe_bin("ffmpeg"), "ffprobe");
     }
 }

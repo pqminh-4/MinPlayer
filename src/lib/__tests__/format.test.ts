@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildArtworkUrl,
   buildPlaybackUrl,
+  buildSeekAnchorUrl,
   formatAudioTrackLabel,
   formatChannelLayout,
   formatFileSize,
@@ -73,5 +75,25 @@ describe('format & playback URL helpers', () => {
     ).toBe('Lồng tiếng Nam');
     expect(formatChannelLayout(6)).toBe('5.1');
     expect(formatChannelLayout(2)).toBe('2.0');
+  });
+
+  it('adds artwork cache-buster hash that updates when artworkPath changes and builds seek-anchor URLs', () => {
+    const url1 = buildArtworkUrl(
+      makeMedia({ artworkPath: 'C:/cache/m1.jpg' }),
+      SERVER,
+    );
+    const url2 = buildArtworkUrl(
+      makeMedia({ artworkPath: 'C:/cache/m1_tmdb_1700000000.jpg' }),
+      SERVER,
+    );
+    expect(url1).toContain('/api/media/artwork/m1?');
+    expect(url1).toContain('v=');
+    expect(url2).toContain('v=');
+    expect(url1).not.toBe(url2);
+
+    const anchorUrl = buildSeekAnchorUrl('m1', 125.5, SERVER);
+    expect(anchorUrl).toBe(
+      'http://127.0.0.1:45555/api/media/seek-anchor/m1?token=secret-token&t=125.500',
+    );
   });
 });

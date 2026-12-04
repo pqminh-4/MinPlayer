@@ -1,13 +1,15 @@
 use crate::db::Database;
+use crate::media::cleanup_cached_media_files;
 use crate::media::ffmpeg::FfmpegToolkit;
 use crate::models::{MediaItem, ScanProgressEvent, SubtitleTrackInfo};
 use chrono::Utc;
 use image::GenericImageView;
-use lofty::file::AudioFile;
+use lofty::file::{AudioFile, FileType};
 use lofty::prelude::{Accessor, TaggedFileExt};
 use lofty::probe::Probe;
 use regex::Regex;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::UNIX_EPOCH;
 use uuid::Uuid;
 use walkdir::WalkDir;
@@ -31,31 +33,51 @@ pub fn classify_extension(ext: &str) -> Option<&'static str> {
     }
 }
 
+pub fn is_sidecar_extension(ext: &str) -> bool {
+    let low = ext.to_lowercase();
+    SUB_EXTS.contains(&low.as_str()) || low == "lrc"
+}
+
 pub fn parse_series_episode(filename_stem: &str) -> (Option<String>, Option<i32>, Option<i32>) {
+    static RE_SE: OnceLock<Regex> = OnceLock::new();
+    static RE_X: OnceLock<Regex> = OnceLock::new();
+    static RE_EP: OnceLock<Regex> = OnceLock::new();
+
+    let re_se = RE_SE.get_or_init(|| Regex::new(r"(?i)^(.*?)\bS(\d{1,2})\s*E(\d{1,3})\b").unwrap());
+    let re_x = RE_X.get_or_init(|| Regex::new(r"(?i)^(.*?)\b(\d{1,2})x(\d{1,3})\b").unwrap());
+    let re_ep = RE_EP
+        .get_or_init(|| Regex::new(r"(?i)^(.*?)\b(?:Tập|Tap|Episode|Ep)\s*(\d{1,3})\b").unwrap());
+
     let cleaned = filename_stem.replace(['.', '_'], " ");
 
     // Match S01E02 or S1 E2
-    let re_se = Regex::new(r"(?i)^(.*?)\bS(\d{1,2})\s*E(\d{1,3})\b").unwrap();
     if let Some(caps) = re_se.captures(&cleaned) {
-        let series = caps.get(1).map(|m| m.as_str().trim().trim_matches('-').trim().to_string()).filter(|s| !s.is_empty());
+        let series = caps
+            .get(1)
+            .map(|m| m.as_str().trim().trim_matches('-').trim().to_string())
+            .filter(|s| !s.is_empty());
         let s = caps.get(2).and_then(|m| m.as_str().parse::<i32>().ok());
         let e = caps.get(3).and_then(|m| m.as_str().parse::<i32>().ok());
         return (series, s, e);
     }
 
     // Match 1x02
-    let re_x = Regex::new(r"(?i)^(.*?)\b(\d{1,2})x(\d{1,3})\b").unwrap();
     if let Some(caps) = re_x.captures(&cleaned) {
-        let series = caps.get(1).map(|m| m.as_str().trim().trim_matches('-').trim().to_string()).filter(|s| !s.is_empty());
+        let series = caps
+            .get(1)
+            .map(|m| m.as_str().trim().trim_matches('-').trim().to_string())
+            .filter(|s| !s.is_empty());
         let s = caps.get(2).and_then(|m| m.as_str().parse::<i32>().ok());
         let e = caps.get(3).and_then(|m| m.as_str().parse::<i32>().ok());
         return (series, s, e);
     }
 
     // Match Vietnamese "Tập 05" / "Tap 5" / "Ep 05" / "Episode 5"
-    let re_ep = Regex::new(r"(?i)^(.*?)\b(?:Tập|Tap|Episode|Ep)\s*(\d{1,3})\b").unwrap();
     if let Some(caps) = re_ep.captures(&cleaned) {
-        let series = caps.get(1).map(|m| m.as_str().trim().trim_matches('-').trim().to_string()).filter(|s| !s.is_empty());
+        let series = caps
+            .get(1)
+            .map(|m| m.as_str().trim().trim_matches('-').trim().to_string())
+            .filter(|s| !s.is_empty());
         let e = caps.get(2).and_then(|m| m.as_str().parse::<i32>().ok());
         return (series, Some(1), e);
     }
@@ -91,7 +113,6 @@ pub fn extract_dominant_colors(image_path: &Path) -> (Option<String>, Option<Str
         sum_b += b as u64;
         count += 1;
 
-        // Favor vibrant aurora-ready colors (not muddy dark or pure white)
         if luma > 0.2 && luma < 0.88 {
             let score = sat * 2.2 + (1.0 - (luma - 0.55).abs());
             if score > best_primary.3 {
@@ -117,13 +138,12 @@ pub fn extract_dominant_colors(image_path: &Path) -> (Option<String>, Option<Str
         return (Some(p), Some(a));
     }
 
-    if count > 0 {
-        let avg = format!(
-            "#{:02x}{:02x}{:02x}",
-            (sum_r / count) as u8,
-            (sum_g / count) as u8,
-            (sum_b / count) as u8
-        );
+    if let (Some(r), Some(g), Some(b)) = (
+        sum_r.checked_div(count),
+        sum_g.checked_div(count),
+        sum_b.checked_div(count),
+    ) {
+        let avg = format!("#{:02x}{:02x}{:02x}", r as u8, g as u8, b as u8);
         return (Some(avg.clone()), Some(avg));
     }
     (None, None)
@@ -211,10 +231,33 @@ fn find_sidecar_lyrics(audio_path: &Path) -> Option<String> {
     None
 }
 
+fn codec_from_lofty_file_type(ft: FileType) -> Option<String> {
+    match ft {
+        FileType::Flac => Some("flac".into()),
+        FileType::Mpeg => Some("mp3".into()),
+        FileType::Wav => Some("pcm_s16le".into()),
+        FileType::Opus => Some("opus".into()),
+        FileType::Vorbis => Some("vorbis".into()),
+        FileType::Aac => Some("aac".into()),
+        FileType::Aiff => Some("aiff".into()),
+        // MP4/M4A may hold either AAC or ALAC -> fall back to ffprobe to identify codec accurately
+        _ => None,
+    }
+}
+
 pub fn index_single_file(
     path: &Path,
     ffmpeg: &FfmpegToolkit,
     cache_dir: &Path,
+) -> Option<MediaItem> {
+    index_single_file_with_id(path, ffmpeg, cache_dir, None)
+}
+
+pub fn index_single_file_with_id(
+    path: &Path,
+    ffmpeg: &FfmpegToolkit,
+    cache_dir: &Path,
+    existing_id: Option<&str>,
 ) -> Option<MediaItem> {
     let ext = path.extension()?.to_str()?.to_lowercase();
     let media_type = classify_extension(&ext)?;
@@ -232,7 +275,10 @@ pub fn index_single_file(
         .unwrap_or("Untitled")
         .to_string();
 
-    let id = Uuid::new_v4().to_string();
+    // Reuse existing DB id when available so re-indexing overwrites artwork in place instead of leaking UUID files
+    let id = existing_id
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     let art_dir = cache_dir.join("artwork");
     let _ = std::fs::create_dir_all(&art_dir);
 
@@ -251,6 +297,7 @@ pub fn index_single_file(
     let mut video_width = None;
     let mut video_height = None;
     let mut video_codec = None;
+    let mut video_pix_fmt = None;
     let mut audio_codec = None;
     let mut container = Some(ext.clone());
     let mut audio_tracks = Vec::new();
@@ -267,6 +314,7 @@ pub fn index_single_file(
             bitrate = props.audio_bitrate().map(|b| b as i64);
             sample_rate = props.sample_rate().map(|s| s as i32);
             channels = props.channels().map(|c| c as i32);
+            audio_codec = codec_from_lofty_file_type(tagged.file_type());
 
             if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
                 if let Some(t) = tag.title() {
@@ -281,7 +329,6 @@ pub fn index_single_file(
                 track_number = tag.track().map(|n| n as i32);
                 disc_number = tag.disk().map(|n| n as i32);
 
-                // Extract embedded album art
                 if let Some(pic) = tag.pictures().first() {
                     let art_file = art_dir.join(format!("{id}.jpg"));
                     if std::fs::write(&art_file, pic.data()).is_ok() {
@@ -291,7 +338,7 @@ pub fn index_single_file(
             }
         }
 
-        // Fallback to ffprobe if duration missing or exotic codec
+        // Only spawn ffprobe when duration is missing or codec is ambiguous/exotic (e.g. WMA, M4A/ALAC)
         if duration_ms == 0 || audio_codec.is_none() {
             if let Some(probe) = ffmpeg.probe_media(path) {
                 if duration_ms == 0 {
@@ -306,7 +353,9 @@ pub fn index_single_file(
                 if channels.is_none() {
                     channels = probe.channels;
                 }
-                audio_codec = probe.audio_codec;
+                if probe.audio_codec.is_some() {
+                    audio_codec = probe.audio_codec;
+                }
                 if title == stem {
                     if let Some(t) = probe.title_tag {
                         title = t;
@@ -343,6 +392,7 @@ pub fn index_single_file(
             video_width = probe.video_width;
             video_height = probe.video_height;
             video_codec = probe.video_codec;
+            video_pix_fmt = probe.video_pix_fmt;
             audio_codec = probe.audio_codec;
             if let Some(c) = probe.container {
                 container = Some(c);
@@ -358,11 +408,9 @@ pub fn index_single_file(
             year = probe.year_tag;
         }
 
-        // Attach external sidecar subtitles (.srt / .vtt / .ass)
         let ext_subs = find_sidecar_subtitles(path, subtitle_tracks.len());
         subtitle_tracks.extend(ext_subs);
 
-        // Check sidecar poster or extract crisp frame via FFmpeg
         let same_name_poster = path.with_extension("jpg");
         if same_name_poster.exists() {
             artwork_path = Some(same_name_poster.to_string_lossy().to_string());
@@ -393,6 +441,7 @@ pub fn index_single_file(
         &ext,
         video_codec.as_deref(),
         audio_codec.as_deref(),
+        video_pix_fmt.as_deref(),
     );
 
     Some(MediaItem {
@@ -419,6 +468,7 @@ pub fn index_single_file(
         video_width,
         video_height,
         video_codec,
+        video_pix_fmt,
         audio_codec,
         container,
         audio_tracks,
@@ -454,7 +504,7 @@ where
     let mut scanned = 0usize;
     let mut updated = 0usize;
 
-    for entry in WalkDir::new(folder).follow_links(true).into_iter().flatten() {
+    for entry in WalkDir::new(folder).follow_links(false).into_iter().flatten() {
         if !entry.file_type().is_file() {
             continue;
         }
@@ -485,13 +535,14 @@ where
             continue;
         }
 
-        if let Some(item) = index_single_file(path, ffmpeg, cache_dir) {
+        let existing_id = db.get_media_id_by_path(&path_str).ok().flatten();
+        if let Some(item) = index_single_file_with_id(path, ffmpeg, cache_dir, existing_id.as_deref()) {
             if db.upsert_media_item(&item).is_ok() {
                 updated += 1;
             }
         }
 
-        if scanned % 5 == 0 || updated <= 3 {
+        if scanned.is_multiple_of(5) || updated <= 3 {
             on_progress(ScanProgressEvent {
                 folder: folder_str.clone(),
                 scanned_files: scanned,
@@ -502,6 +553,13 @@ where
                     .map(|s| s.to_string()),
                 done: false,
             });
+        }
+    }
+
+    // Prune ghost DB entries whose files were deleted or moved out of this folder
+    if let Ok(pruned) = db.prune_missing_files_in_folder(&folder_str) {
+        for (mid, art) in pruned {
+            cleanup_cached_media_files(cache_dir, &mid, art.as_deref());
         }
     }
 

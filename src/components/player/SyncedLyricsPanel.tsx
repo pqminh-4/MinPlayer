@@ -40,7 +40,7 @@ export function SyncedLyricsPanel() {
     try {
       const content = await tauriApi.readTextFile(file);
       loadCustomLrcText(content);
-      showToast('Đã nạp tệp lời bài hát .lrc', 'success');
+      showToast(t.player.lrcLoadedToast, 'success');
     } catch (e) {
       showToast(String(e), 'error');
     }

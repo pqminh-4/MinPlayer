@@ -42,4 +42,27 @@ Dialogue: 0,0:00:10.25,0:00:14.75,Default,,0,0,0,,{\\an8}Cảnh mở đầu\\NR�
     expect(getActiveSubtitleCues(cues, 11.0, 2000)).toHaveLength(0);
     expect(getActiveSubtitleCues(cues, 13.0, 2000)).toHaveLength(1);
   });
+
+  it('decodes HTML entities and preserves mathematical/emoticon angle brackets', () => {
+    const srt = `1
+00:00:01,000 --> 00:00:03,000
+<b>Tom &amp; Jerry</b> &lt;3 &quot;Aurora&quot; &#39;ok&#39;
+
+2
+00:00:04,000 --> 00:00:06,000
+I <3 music and x < 10 && y > 2
+`;
+    const cues = parseSubtitleAuto(srt, 'srt');
+    expect(cues).toHaveLength(2);
+    expect(cues[0].text).toBe('Tom & Jerry <3 "Aurora" \'ok\'');
+    expect(cues[1].text).toBe('I <3 music and x < 10 && y > 2');
+  });
+
+  it('parses WEBVTT cues even when there is no blank line after the WEBVTT header', () => {
+    const vtt = `WEBVTT\n00:00:02.000 --> 00:00:04.500\n<c.cyan>First cue</c>`;
+    const cues = parseSubtitleAuto(vtt, 'vtt');
+    expect(cues).toHaveLength(1);
+    expect(cues[0].startSec).toBeCloseTo(2.0);
+    expect(cues[0].text).toBe('First cue');
+  });
 });

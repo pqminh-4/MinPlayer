@@ -168,6 +168,7 @@ fn test_real_ffmpeg_media_pipeline_end_to_end() {
         0.5,
         Some(1),
         multi_item.video_codec.as_deref(),
+        multi_item.video_pix_fmt.as_deref(),
     );
     let remux_out = Command::new(&ffmpeg.ffmpeg_bin)
         .args(&args)

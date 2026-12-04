@@ -9,6 +9,40 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
+pub type RemovedMediaRecord = (String, Option<String>);
+pub type RemovedFolderResult = (Option<String>, Vec<RemovedMediaRecord>);
+
+struct ExistingMediaPreserved {
+    id: String,
+    resume_position_ms: i64,
+    completed: bool,
+    play_count: i64,
+    is_favorite: bool,
+    last_played_at: Option<i64>,
+    added_at: i64,
+    artwork_path: Option<String>,
+    dominant_color: Option<String>,
+    accent_color: Option<String>,
+    lyrics_path: Option<String>,
+}
+
+fn escape_sql_like(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+fn folder_like_patterns(folder_path: &str) -> (String, String, String) {
+    let trimmed = folder_path.trim_end_matches(['\\', '/']);
+    let escaped = escape_sql_like(trimmed);
+    (
+        trimmed.to_string(),
+        format!("{escaped}\\\\%"),
+        format!("{escaped}/%"),
+    )
+}
+
 #[derive(Clone)]
 pub struct Database {
     conn: Arc<Mutex<Connection>>,
@@ -42,6 +76,8 @@ impl Database {
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS library_folders (
@@ -76,6 +112,7 @@ impl Database {
                 video_width INTEGER,
                 video_height INTEGER,
                 video_codec TEXT,
+                video_pix_fmt TEXT,
                 audio_codec TEXT,
                 container TEXT,
                 audio_tracks_json TEXT NOT NULL DEFAULT '[]',
@@ -143,6 +180,8 @@ impl Database {
             "#,
         )
         .map_err(|e| format!("Schema init error: {e}"))?;
+        // Safe additive migration for existing databases created before video_pix_fmt was tracked
+        let _ = conn.execute("ALTER TABLE media_items ADD COLUMN video_pix_fmt TEXT", []);
         Ok(())
     }
 
@@ -178,6 +217,7 @@ impl Database {
             video_width: row.get("video_width")?,
             video_height: row.get("video_height")?,
             video_codec: row.get("video_codec")?,
+            video_pix_fmt: row.get("video_pix_fmt").unwrap_or(None),
             audio_codec: row.get("audio_codec")?,
             container: row.get("container")?,
             audio_tracks,
@@ -202,39 +242,54 @@ impl Database {
         let audio_json = serde_json::to_string(&item.audio_tracks).unwrap_or_else(|_| "[]".into());
         let sub_json = serde_json::to_string(&item.subtitle_tracks).unwrap_or_else(|_| "[]".into());
 
-        // Preserve existing id & user stats if matching file_path already exists
-        let existing: Option<(String, i64, i32, i64, i32, Option<i64>, i64)> =
-            if let Some(ref fp) = item.file_path {
-                conn.query_row(
-                    "SELECT id, resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at FROM media_items WHERE file_path = ?1",
-                    params![fp],
-                    |r| {
-                        Ok((
-                            r.get(0)?,
-                            r.get(1)?,
-                            r.get(2)?,
-                            r.get(3)?,
-                            r.get(4)?,
-                            r.get(5)?,
-                            r.get(6)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(|e| e.to_string())?
-            } else {
-                None
-            };
+        // Preserve existing id, user stats & custom metadata if matching file_path already exists
+        let existing: Option<ExistingMediaPreserved> = if let Some(ref fp) = item.file_path {
+            conn.query_row(
+                "SELECT id, resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at, artwork_path, dominant_color, accent_color, lyrics_path FROM media_items WHERE file_path = ?1",
+                params![fp],
+                |r| {
+                    Ok(ExistingMediaPreserved {
+                        id: r.get(0)?,
+                        resume_position_ms: r.get(1)?,
+                        completed: r.get::<_, i32>(2)? != 0,
+                        play_count: r.get(3)?,
+                        is_favorite: r.get::<_, i32>(4)? != 0,
+                        last_played_at: r.get(5)?,
+                        added_at: r.get(6)?,
+                        artwork_path: r.get(7)?,
+                        dominant_color: r.get(8)?,
+                        accent_color: r.get(9)?,
+                        lyrics_path: r.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+        } else {
+            None
+        };
 
         let mut merged = item.clone();
-        if let Some((eid, resume, comp, plays, fav, last_played, added)) = existing {
-            merged.id = eid;
-            merged.resume_position_ms = resume;
-            merged.completed = comp != 0;
-            merged.play_count = plays;
-            merged.is_favorite = fav != 0;
-            merged.last_played_at = last_played;
-            merged.added_at = added;
+        if let Some(ex) = existing {
+            merged.id = ex.id;
+            merged.resume_position_ms = ex.resume_position_ms;
+            merged.completed = ex.completed;
+            merged.play_count = ex.play_count;
+            merged.is_favorite = ex.is_favorite;
+            merged.last_played_at = ex.last_played_at;
+            merged.added_at = ex.added_at;
+            if merged.artwork_path.is_none() {
+                merged.artwork_path = ex.artwork_path;
+            }
+            if merged.dominant_color.is_none() {
+                merged.dominant_color = ex.dominant_color;
+            }
+            if merged.accent_color.is_none() {
+                merged.accent_color = ex.accent_color;
+            }
+            if merged.lyrics_path.is_none() {
+                merged.lyrics_path = ex.lyrics_path;
+            }
         }
 
         conn.execute(
@@ -243,7 +298,7 @@ impl Database {
                 id, file_path, stream_url, media_type, title, artist, album, album_artist,
                 genre, year, track_number, disc_number, series_name, season_number, episode_number,
                 duration_ms, file_size, bitrate, sample_rate, channels, video_width, video_height,
-                video_codec, audio_codec, container, audio_tracks_json, subtitle_tracks_json,
+                video_codec, video_pix_fmt, audio_codec, container, audio_tracks_json, subtitle_tracks_json,
                 artwork_path, dominant_color, accent_color, lyrics_path,
                 resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at,
                 file_mtime, needs_transcode
@@ -251,10 +306,10 @@ impl Database {
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                 ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                 ?16, ?17, ?18, ?19, ?20, ?21, ?22,
-                ?23, ?24, ?25, ?26, ?27,
-                ?28, ?29, ?30, ?31,
-                ?32, ?33, ?34, ?35, ?36, ?37,
-                ?38, ?39
+                ?23, ?24, ?25, ?26, ?27, ?28,
+                ?29, ?30, ?31, ?32,
+                ?33, ?34, ?35, ?36, ?37, ?38,
+                ?39, ?40
             )
             ON CONFLICT(id) DO UPDATE SET
                 file_path = excluded.file_path,
@@ -279,6 +334,7 @@ impl Database {
                 video_width = excluded.video_width,
                 video_height = excluded.video_height,
                 video_codec = excluded.video_codec,
+                video_pix_fmt = excluded.video_pix_fmt,
                 audio_codec = excluded.audio_codec,
                 container = excluded.container,
                 audio_tracks_json = excluded.audio_tracks_json,
@@ -314,6 +370,7 @@ impl Database {
                 merged.video_width,
                 merged.video_height,
                 merged.video_codec,
+                merged.video_pix_fmt,
                 merged.audio_codec,
                 merged.container,
                 audio_json,
@@ -351,6 +408,17 @@ impl Database {
         .map_err(|e| format!("FTS insert error: {e}"))?;
 
         Ok(merged)
+    }
+
+    pub fn get_media_id_by_path(&self, file_path: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT id FROM media_items WHERE file_path = ?1",
+            params![file_path],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
     }
 
     pub fn get_file_mtime_map(&self) -> Result<HashMap<String, i64>, String> {
@@ -406,13 +474,76 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
-    pub fn delete_media_item(&self, id: &str) -> Result<(), String> {
+    pub fn delete_media_item(&self, id: &str) -> Result<Option<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let artwork: Option<String> = conn
+            .query_row(
+                "SELECT artwork_path FROM media_items WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .flatten();
         conn.execute("DELETE FROM media_fts WHERE media_id = ?1", params![id])
             .ok();
         conn.execute("DELETE FROM media_items WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
-        Ok(())
+        Ok(artwork)
+    }
+
+    pub fn delete_media_by_path(
+        &self,
+        file_path: &str,
+    ) -> Result<Option<(String, Option<String>)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let found: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT id, artwork_path FROM media_items WHERE file_path = ?1",
+                params![file_path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some((ref id, _)) = found {
+            conn.execute("DELETE FROM media_fts WHERE media_id = ?1", params![id])
+                .ok();
+            conn.execute("DELETE FROM media_items WHERE id = ?1", params![id])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(found)
+    }
+
+    pub fn prune_missing_files_in_folder(
+        &self,
+        folder_path: &str,
+    ) -> Result<Vec<(String, Option<String>)>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let (exact, win_prefix, unix_prefix) = folder_like_patterns(folder_path);
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, file_path, artwork_path FROM media_items WHERE file_path IS NOT NULL AND (file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\' OR file_path LIKE ?3 ESCAPE '\\')",
+            )
+            .map_err(|e| e.to_string())?;
+        let candidates: Vec<(String, String, Option<String>)> = stmt
+            .query_map(params![exact, win_prefix, unix_prefix], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect();
+
+        let mut removed = Vec::new();
+        for (id, fp, art) in candidates {
+            if !Path::new(&fp).exists() {
+                conn.execute("DELETE FROM media_fts WHERE media_id = ?1", params![id])
+                    .ok();
+                conn.execute("DELETE FROM media_items WHERE id = ?1", params![id])
+                    .ok();
+                removed.push((id, art));
+            }
+        }
+        Ok(removed)
     }
 
     pub fn update_media_artwork(
@@ -471,10 +602,10 @@ impl Database {
 
         // Substring fallback if FTS returned nothing (handles symbols, partial middle strings)
         if results.is_empty() {
-            let pattern = format!("%{}%", trimmed);
+            let pattern = format!("%{}%", escape_sql_like(trimmed));
             let mut stmt = conn
                 .prepare(
-                    "SELECT * FROM media_items WHERE title LIKE ?1 OR artist LIKE ?1 OR album LIKE ?1 OR series_name LIKE ?1 OR genre LIKE ?1 ORDER BY play_count DESC, title ASC LIMIT ?2",
+                    "SELECT * FROM media_items WHERE title LIKE ?1 ESCAPE '\\' OR artist LIKE ?1 ESCAPE '\\' OR album LIKE ?1 ESCAPE '\\' OR series_name LIKE ?1 ESCAPE '\\' OR genre LIKE ?1 ESCAPE '\\' ORDER BY play_count DESC, title ASC LIMIT ?2",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -545,7 +676,7 @@ impl Database {
         Ok(rows.flatten().collect())
     }
 
-    pub fn remove_folder(&self, id: &str) -> Result<(), String> {
+    pub fn remove_folder(&self, id: &str) -> Result<RemovedFolderResult, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let folder_path: Option<String> = conn
             .query_row(
@@ -559,20 +690,35 @@ impl Database {
         conn.execute("DELETE FROM library_folders WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
 
-        if let Some(fp) = folder_path {
-            let prefix = format!("{}%", fp);
+        let mut removed_items = Vec::new();
+        if let Some(ref fp) = folder_path {
+            let (exact, win_prefix, unix_prefix) = folder_like_patterns(fp);
+            {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, artwork_path FROM media_items WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\' OR file_path LIKE ?3 ESCAPE '\\'",
+                    )
+                    .map_err(|e| e.to_string())?;
+                removed_items = stmt
+                    .query_map(params![exact, win_prefix, unix_prefix], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect();
+            }
             conn.execute(
-                "DELETE FROM media_fts WHERE media_id IN (SELECT id FROM media_items WHERE file_path LIKE ?1)",
-                params![prefix],
+                "DELETE FROM media_fts WHERE media_id IN (SELECT id FROM media_items WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\' OR file_path LIKE ?3 ESCAPE '\\')",
+                params![exact, win_prefix, unix_prefix],
             )
             .ok();
             conn.execute(
-                "DELETE FROM media_items WHERE file_path LIKE ?1",
-                params![prefix],
+                "DELETE FROM media_items WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\' OR file_path LIKE ?3 ESCAPE '\\'",
+                params![exact, win_prefix, unix_prefix],
             )
             .ok();
         }
-        Ok(())
+        Ok((folder_path, removed_items))
     }
 
     pub fn touch_folder_scanned(&self, folder_path: &str) -> Result<(), String> {
@@ -740,11 +886,17 @@ impl Database {
         media_id: &str,
     ) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
         conn.execute(
             "DELETE FROM playlist_items WHERE playlist_id = ?1 AND media_id = ?2",
             params![playlist_id, media_id],
         )
         .map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE playlists SET updated_at = ?2 WHERE id = ?1",
+            params![playlist_id, now],
+        )
+        .ok();
         Ok(())
     }
 
@@ -817,7 +969,7 @@ impl Database {
 
         let mut top_genres = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT COALESCE(NULLIF(TRIM(genre), ''), 'Khác'), COUNT(*) as c FROM media_items GROUP BY COALESCE(NULLIF(TRIM(genre), ''), 'Khác') ORDER BY c DESC LIMIT 8",
+            "SELECT COALESCE(NULLIF(TRIM(genre), ''), '') as g, COUNT(*) as c FROM media_items GROUP BY g ORDER BY c DESC LIMIT 8",
         ) {
             if let Ok(rows) = stmt.query_map([], |r| {
                 Ok(TopGenreStat {
@@ -912,6 +1064,7 @@ mod tests {
             video_width: None,
             video_height: None,
             video_codec: None,
+            video_pix_fmt: None,
             audio_codec: Some("flac".into()),
             container: Some("flac".into()),
             audio_tracks: vec![],
@@ -964,5 +1117,59 @@ mod tests {
         let insights = db.get_insights().unwrap();
         assert_eq!(insights.total_plays, 1);
         assert_eq!(insights.total_audio_count, 2);
+    }
+
+    #[test]
+    fn test_remove_folder_respects_path_boundary_and_like_wildcards() {
+        let db = Database::open_in_memory().unwrap();
+        let f_music = db.add_folder(r"D:\Music", "music").unwrap();
+        let _f_music2 = db.add_folder(r"D:\Music2", "music").unwrap();
+        let f_under = db.add_folder(r"D:\My_Music", "music").unwrap();
+
+        let mut a1 = sample_audio("a1", "Inside Music", "Artist");
+        a1.file_path = Some(r"D:\Music\song1.flac".into());
+        let mut a2 = sample_audio("a2", "Inside Music2", "Artist");
+        a2.file_path = Some(r"D:\Music2\song2.flac".into());
+        let mut a3 = sample_audio("a3", "Inside My_Music", "Artist");
+        a3.file_path = Some(r"D:\My_Music\song3.flac".into());
+        let mut a4 = sample_audio("a4", "Inside MyXMusic", "Artist");
+        a4.file_path = Some(r"D:\MyXMusic\song4.flac".into());
+
+        db.upsert_media_item(&a1).unwrap();
+        db.upsert_media_item(&a2).unwrap();
+        db.upsert_media_item(&a3).unwrap();
+        db.upsert_media_item(&a4).unwrap();
+
+        // Removing D:\Music must NOT remove D:\Music2\song2.flac
+        let (path, removed) = db.remove_folder(&f_music.id).unwrap();
+        assert_eq!(path.as_deref(), Some(r"D:\Music"));
+        assert_eq!(removed.len(), 1);
+        assert!(db.get_media_by_id("a1").unwrap().is_none());
+        assert!(db.get_media_by_id("a2").unwrap().is_some());
+
+        // Removing D:\My_Music must NOT remove D:\MyXMusic\song4.flac (underscore wildcard check)
+        let (_, removed_under) = db.remove_folder(&f_under.id).unwrap();
+        assert_eq!(removed_under.len(), 1);
+        assert!(db.get_media_by_id("a3").unwrap().is_none());
+        assert!(db.get_media_by_id("a4").unwrap().is_some());
+    }
+
+    #[test]
+    fn test_upsert_preserves_custom_artwork_in_return_value() {
+        let db = Database::open_in_memory().unwrap();
+        let mut item = sample_audio("art1", "Artwork Song", "Artist");
+        item.artwork_path = Some(r"C:\cache\tmdb.jpg".into());
+        item.dominant_color = Some("#112233".into());
+        db.upsert_media_item(&item).unwrap();
+
+        let mut reindexed = sample_audio("new_uuid", "Artwork Song", "Artist");
+        reindexed.file_path = item.file_path.clone();
+        reindexed.artwork_path = None;
+        reindexed.dominant_color = None;
+
+        let merged = db.upsert_media_item(&reindexed).unwrap();
+        assert_eq!(merged.id, "art1");
+        assert_eq!(merged.artwork_path.as_deref(), Some(r"C:\cache\tmdb.jpg"));
+        assert_eq!(merged.dominant_color.as_deref(), Some("#112233"));
     }
 }

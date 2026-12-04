@@ -34,7 +34,7 @@ powershell -ExecutionPolicy Bypass -File scripts/test-local-updater.ps1
 
 ## Phát Hành Phiên Bản Mới (GitHub Actions Auto-Update)
 
-1. Cập nhật số `version` (ví dụ `1.0.0` → `1.1.0`) trong `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`.
+1. Cập nhật số `version` (ví dụ `1.0.1` → `1.1.0`) đồng bộ trong cả 6 tệp: `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `setup-bootstrapper/package.json`, `setup-bootstrapper/src-tauri/Cargo.toml`, và `setup-bootstrapper/src-tauri/tauri.conf.json`.
 2. Commit và đẩy tag:
    ```powershell
    git tag v1.1.0

@@ -8,11 +8,12 @@ export function AuroraBackdrop() {
   const ambilightColors = useUIStore((s) => s.ambilightColors);
   const audioReactive = useUIStore((s) => s.audioReactiveAurora);
   const intensity = useUIStore((s) => s.auroraIntensity);
+  const cinemaOpen = useUIStore((s) => s.cinemaOpen);
   const isPlaying = usePlayerStore((s) => s.isPlaying);
 
-  // Zero-rerender 60fps Audio-Reactive Aurora Breathing
+  // Zero-rerender 60fps Audio-Reactive Aurora Breathing (suspended when Cinema Stage covers the backdrop)
   useEffect(() => {
-    if (!audioReactive || !isPlaying) {
+    if (!audioReactive || !isPlaying || cinemaOpen) {
       if (glowRef.current) {
         glowRef.current.style.transform = 'scale(1)';
         glowRef.current.style.opacity = String(0.85 * intensity);
@@ -35,7 +36,7 @@ export function AuroraBackdrop() {
     };
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [audioReactive, isPlaying, intensity]);
+  }, [audioReactive, isPlaying, intensity, cinemaOpen]);
 
   const c1 = ambilightColors ? ambilightColors[0] : 'var(--aurora-1)';
   const c2 = ambilightColors ? ambilightColors[1] : 'var(--aurora-2)';

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowDownToLine,
   CheckCircle2,
@@ -66,12 +66,36 @@ export function SettingsPage() {
 
   const [localTmdb, setLocalTmdb] = useState(tmdbApiKey);
   const [localFfmpeg, setLocalFfmpeg] = useState(ffmpegPath);
+  const locale = language === 'vi' ? 'vi-VN' : 'en-US';
+
+  // Keep local form inputs in sync when settings finish hydrating asynchronously
+  useEffect(() => {
+    setLocalTmdb(tmdbApiKey);
+  }, [tmdbApiKey]);
+
+  useEffect(() => {
+    setLocalFfmpeg(ffmpegPath);
+  }, [ffmpegPath]);
 
   const handleAddFolder = async (kind: 'music' | 'video' | 'mixed') => {
     const picked = await tauriApi.pickFolder();
     if (!picked) return;
-    await addFolder(picked, kind);
-    showToast(`Đã thêm và đang quét: ${picked}`, 'success');
+    try {
+      await addFolder(picked, kind);
+      showToast(`${t.titlebar.scanningFolder}: ${picked}`, 'success');
+    } catch (e) {
+      showToast(String(e), 'error');
+    }
+  };
+
+  const handleRemoveFolder = async (id: string) => {
+    if (!window.confirm(t.common.confirmRemoveFolder)) return;
+    try {
+      await removeFolder(id);
+      showToast(t.common.folderRemoved, 'info');
+    } catch (e) {
+      showToast(String(e), 'error');
+    }
   };
 
   const handleSaveFfmpeg = async () => {
@@ -80,7 +104,7 @@ export function SettingsPage() {
       setServerInfo(updated);
       setFfmpegPath(localFfmpeg);
       showToast(
-        updated.ffmpegAvailable ? 'Đã kết nối FFmpeg thành công!' : 'Không tìm thấy FFmpeg ở đường dẫn này',
+        updated.ffmpegAvailable ? t.settings.ffmpegConnected : t.settings.ffmpegNotFoundAtPath,
         updated.ffmpegAvailable ? 'success' : 'error',
       );
     } catch (e) {
@@ -240,13 +264,15 @@ export function SettingsPage() {
               className="aurora-btn-primary flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs"
             >
               <FolderPlus size={14} />
-              Thêm Thư Mục
+              {t.settings.addFolderBtn}
             </button>
             <button
               onClick={() =>
-                void rescanAll().then((n) =>
-                  showToast(`Quét lại hoàn tất (+${n} tệp cập nhật)`, 'success'),
-                )
+                void rescanAll()
+                  .then((n) =>
+                    showToast(`${t.home.rescanDone} (+${n} ${t.home.filesUpdated})`, 'success'),
+                  )
+                  .catch((e) => showToast(String(e), 'error'))
               }
               className="aurora-pill flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs text-slate-200"
             >
@@ -257,7 +283,7 @@ export function SettingsPage() {
         </div>
 
         {folders.length === 0 ? (
-          <p className="text-xs text-slate-400">Chưa có thư mục nào được liên kết.</p>
+          <p className="text-xs text-slate-400">{t.settings.noFoldersLinked}</p>
         ) : (
           <div className="space-y-2">
             {folders.map((f) => (
@@ -270,7 +296,7 @@ export function SettingsPage() {
                   <div className="text-[11px] text-slate-400 uppercase">{f.kind}</div>
                 </div>
                 <button
-                  onClick={() => void removeFolder(f.id)}
+                  onClick={() => void handleRemoveFolder(f.id)}
                   className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
                   title={t.settings.removeFolder}
                 >
@@ -301,10 +327,10 @@ export function SettingsPage() {
             <div className="font-medium text-white">
               {serverInfo?.ffmpegAvailable
                 ? serverInfo.ffmpegVersion || 'FFmpeg Ready'
-                : 'Chưa phát hiện FFmpeg'}
+                : t.settings.ffmpegNotFound}
             </div>
             <div className="text-[11px] text-slate-400">
-              {t.settings.hwAccel}: {serverInfo?.hwEncoder || 'Software (libx264 veryfast)'} • Local Media Engine:{' '}
+              {t.settings.hwAccel}: {serverInfo?.hwEncoder || t.settings.swFallback} • Local Media Engine:{' '}
               <span className="font-mono-num text-cyan-200">{serverInfo?.baseUrl || 'Preview'}</span>
             </div>
           </div>
@@ -313,7 +339,7 @@ export function SettingsPage() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
             <label className="mb-1.5 block text-xs text-slate-300">
-              Đường dẫn FFmpeg tùy chỉnh (để trống để tự dò PATH)
+              {t.settings.ffmpegCustomPathLabel}
             </label>
             <div className="flex gap-2">
               <input
@@ -326,7 +352,7 @@ export function SettingsPage() {
                 onClick={() => void handleSaveFfmpeg()}
                 className="aurora-pill rounded-xl px-3.5 py-2 text-xs text-cyan-200"
               >
-                Áp dụng
+                {t.common.apply}
               </button>
             </div>
           </div>
@@ -338,17 +364,17 @@ export function SettingsPage() {
                 type="password"
                 value={localTmdb}
                 onChange={(e) => setLocalTmdb(e.target.value)}
-                placeholder="Nhập TMDB v3 API Key..."
+                placeholder={t.settings.tmdbPlaceholder}
                 className="min-w-0 flex-1 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-xs text-white outline-none focus:border-cyan-400/50"
               />
               <button
                 onClick={() => {
                   setTmdbApiKey(localTmdb.trim());
-                  showToast('Đã lưu TMDB API Key', 'success');
+                  showToast(t.settings.tmdbSaved, 'success');
                 }}
                 className="aurora-pill rounded-xl px-3.5 py-2 text-xs text-cyan-200"
               >
-                Lưu
+                {t.common.save}
               </button>
             </div>
           </div>
@@ -397,7 +423,7 @@ export function SettingsPage() {
                   onClick={() => setUpdateModalOpen(true)}
                   className="aurora-active-nav font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-cyan-200"
                 >
-                  Có bản mới v{normalizeVersion(availableUpdate.version)} →
+                  {t.updater.newVersionPill} v{normalizeVersion(availableUpdate.version)} →
                 </button>
               ) : updaterStatus === 'up_to_date' ? (
                 <span className="text-emerald-300">• {t.updater.upToDate}</span>
@@ -409,7 +435,7 @@ export function SettingsPage() {
                 github.com/{GITHUB_REPO_SLUG}
               </span>{' '}
               • {t.updater.lastChecked}:{' '}
-              {lastCheckedAt ? new Date(lastCheckedAt).toLocaleString('vi-VN') : t.updater.neverChecked}
+              {lastCheckedAt ? new Date(lastCheckedAt).toLocaleString(locale) : t.updater.neverChecked}
             </div>
           </div>
 
@@ -471,17 +497,17 @@ export function SettingsPage() {
         </div>
         <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
           {[
-            ['Space', 'Phát / Tạm dừng'],
-            ['Ctrl + K', 'Tìm kiếm & Lệnh nhanh'],
-            ['← / →', 'Tua -10s / +10s (Shift: 30s)'],
-            ['M', 'Tắt / Bật âm thanh'],
-            ['F', 'Toàn màn hình rạp phim'],
-            ['A', 'Chuyển luồng âm thanh / thuyết minh'],
-            ['J / K', 'Chỉnh độ trễ âm thanh -100ms / +100ms'],
-            ['G / H', 'Lệch phụ đề -100ms / +100ms'],
-            ['S', 'Chụp khung hình phim ra PNG'],
-            [', / .', 'Tua từng khung hình phim'],
-            ['Alt + Shift + M', 'Bật / Tắt Mini-Player toàn cục'],
+            ['Space', t.settings.shortcuts.playPause],
+            ['Ctrl + K', t.settings.shortcuts.commandPalette],
+            ['← / →', t.settings.shortcuts.seek],
+            ['M', t.settings.shortcuts.mute],
+            ['F', t.settings.shortcuts.fullscreen],
+            ['A', t.settings.shortcuts.audioTrack],
+            ['J / K', t.settings.shortcuts.audioDelay],
+            ['G / H', t.settings.shortcuts.subDelay],
+            ['S', t.settings.shortcuts.screenshot],
+            [', / .', t.settings.shortcuts.frameStep],
+            ['Alt + Shift + M', t.settings.shortcuts.miniPlayer],
           ].map(([key, desc]) => (
             <div
               key={key}

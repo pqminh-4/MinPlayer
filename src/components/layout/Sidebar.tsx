@@ -16,7 +16,8 @@ import { useLibraryStore } from '@/store/useLibraryStore';
 import { getTranslations } from '@/i18n/translations';
 
 export function Sidebar() {
-  const { activeNav, setActiveNav, sidebarCollapsed, toggleSidebar, language } = useUIStore();
+  const { activeNav, setActiveNav, openPlaylistInPage, sidebarCollapsed, toggleSidebar, language } =
+    useUIStore();
   const { items, playlists, scanProgress } = useLibraryStore();
   const t = getTranslations(language);
 
@@ -48,7 +49,7 @@ export function Sidebar() {
       <div className="flex items-center justify-between px-3 pt-3 pb-2">
         {!sidebarCollapsed && (
           <span className="px-2 text-[11px] font-semibold tracking-widest text-slate-400 uppercase">
-            Khám Phá
+            {t.common.explore}
           </span>
         )}
         <button
@@ -106,7 +107,7 @@ export function Sidebar() {
             {playlists.slice(0, 8).map((pl) => (
               <button
                 key={pl.id}
-                onClick={() => setActiveNav('playlists')}
+                onClick={() => openPlaylistInPage(pl.id)}
                 className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-300 transition hover:bg-white/[0.06] hover:text-white"
               >
                 <span className="truncate">{pl.name}</span>
@@ -126,7 +127,7 @@ export function Sidebar() {
             <Loader2 size={14} className="shrink-0 animate-spin text-cyan-300" />
             {!sidebarCollapsed && (
               <span className="truncate">
-                Quét {scanProgress.scannedFiles} tệp (+{scanProgress.addedOrUpdated})
+                {t.common.scanningFiles} {scanProgress.scannedFiles} {t.common.filesLabel} (+{scanProgress.addedOrUpdated})
               </span>
             )}
           </div>

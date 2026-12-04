@@ -11,6 +11,7 @@ interface ToastMessage {
 
 interface UIState {
   activeNav: NavSection;
+  selectedPlaylistId: string;
   sidebarCollapsed: boolean;
   theme: AuroraThemeId;
   language: LanguageCode;
@@ -24,6 +25,7 @@ interface UIState {
   adaptiveColors: [string, string, string] | null;
   ambilightColors: [string, string, string] | null;
   alwaysOnTop: boolean;
+  miniPlayerOpen: boolean;
 
   nowPlayingOpen: boolean;
   cinemaOpen: boolean;
@@ -36,6 +38,8 @@ interface UIState {
   toast: ToastMessage | null;
 
   setActiveNav: (nav: NavSection) => void;
+  setSelectedPlaylistId: (id: string) => void;
+  openPlaylistInPage: (playlistId: string) => void;
   toggleSidebar: () => void;
   setTheme: (theme: AuroraThemeId, persist?: boolean) => void;
   setLanguage: (lang: LanguageCode, persist?: boolean) => void;
@@ -49,6 +53,7 @@ interface UIState {
   setAdaptiveFromHex: (primary?: string | null, accent?: string | null) => void;
   setAmbilightColors: (colors: [string, string, string] | null) => void;
   toggleAlwaysOnTop: () => void;
+  setMiniPlayerOpen: (open: boolean) => void;
 
   setNowPlayingOpen: (open: boolean) => void;
   setCinemaOpen: (open: boolean) => void;
@@ -62,8 +67,11 @@ interface UIState {
   hydrateSettings: (rawSettings: Record<string, string>) => void;
 }
 
+let toastSeq = 0;
+
 export const useUIStore = create<UIState>((set, get) => ({
   activeNav: 'home',
+  selectedPlaylistId: 'smart:favorites',
   sidebarCollapsed: false,
   theme: 'borealis',
   language: 'vi',
@@ -77,6 +85,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   adaptiveColors: null,
   ambilightColors: null,
   alwaysOnTop: false,
+  miniPlayerOpen: false,
 
   nowPlayingOpen: false,
   cinemaOpen: false,
@@ -89,6 +98,9 @@ export const useUIStore = create<UIState>((set, get) => ({
   toast: null,
 
   setActiveNav: (activeNav) => set({ activeNav, nowPlayingOpen: false }),
+  setSelectedPlaylistId: (selectedPlaylistId) => set({ selectedPlaylistId }),
+  openPlaylistInPage: (playlistId) =>
+    set({ selectedPlaylistId: playlistId, activeNav: 'playlists', nowPlayingOpen: false }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
 
   setTheme: (theme, persist = true) => {
@@ -101,6 +113,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   setLanguage: (language, persist = true) => {
     set({ language });
     document.documentElement.lang = language;
+    void tauriApi.updateTrayLanguage(language);
     if (persist) void tauriApi.saveSetting('language', language);
   },
 
@@ -162,6 +175,8 @@ export const useUIStore = create<UIState>((set, get) => ({
     tauriApi.windowControls.setAlwaysOnTop(next);
   },
 
+  setMiniPlayerOpen: (miniPlayerOpen) => set({ miniPlayerOpen }),
+
   setNowPlayingOpen: (nowPlayingOpen) => set({ nowPlayingOpen }),
   setCinemaOpen: (cinemaOpen) => set({ cinemaOpen }),
   setEqOpen: (eqOpen) => set((s) => ({ eqOpen, queueOpen: eqOpen ? false : s.queueOpen })),
@@ -172,7 +187,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   setDragActive: (dragActive) => set({ dragActive }),
 
   showToast: (message, tone = 'info') => {
-    const id = Date.now();
+    const id = ++toastSeq;
     set({ toast: { id, message, tone } });
     setTimeout(() => {
       if (get().toast?.id === id) {
@@ -215,5 +230,6 @@ export const useUIStore = create<UIState>((set, get) => ({
     applyAuroraThemeToDocument(theme, get().adaptiveColors, glassBlur, auroraIntensity);
     void tauriApi.setWindowVibrancy(windowVibrancy);
     void tauriApi.setMinimizeToTray(minimizeToTray);
+    void tauriApi.updateTrayLanguage(language);
   },
 }));

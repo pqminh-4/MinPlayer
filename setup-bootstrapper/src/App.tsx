@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -48,7 +48,7 @@ export default function App() {
   const [ctx, setCtx] = useState<SetupContext | null>(null);
   const [freeBytes, setFreeBytes] = useState(0);
 
-  const [installDir, setInstallDir] = useState('C:\\Users\\User\\AppData\\Local\\MinPlayer');
+  const [installDir, setInstallDir] = useState('');
   const [desktopShortcut, setDesktopShortcut] = useState(true);
   const [startWithWindows, setStartWithWindows] = useState(false);
   const [registerOpenWith, setRegisterOpenWith] = useState(true);
@@ -62,20 +62,49 @@ export default function App() {
     message: '',
   });
   const [installError, setInstallError] = useState<string | null>(null);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  const autoLaunchTimerRef = useRef<number | null>(null);
 
   const t = SETUP_I18N[lang];
+  const insufficientSpace = Boolean(ctx && freeBytes > 0 && freeBytes < ctx.requiredBytes);
+  const canStartInstall = Boolean(ctx && installDir.trim().length > 0 && !insufficientSpace);
 
   useEffect(() => {
+    let cancelled = false;
     void setupApi.getContext().then((info) => {
+      if (cancelled) return;
       setCtx(info);
       setInstallDir(info.defaultInstallDir);
       setFreeBytes(info.freeDiskBytes);
     });
     const unlisten = setupApi.onProgress((ev) => setProgress(ev));
     return () => {
+      cancelled = true;
+      if (autoLaunchTimerRef.current !== null) {
+        window.clearTimeout(autoLaunchTimerRef.current);
+      }
       void unlisten.then((fn) => fn());
     };
   }, []);
+
+  useEffect(() => {
+    if (!ctx) return;
+    const trimmed = installDir.trim();
+    if (!trimmed) {
+      setFreeBytes(0);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void setupApi.checkDiskSpace(trimmed).then((free) => {
+        if (!cancelled) setFreeBytes(free);
+      });
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [ctx, installDir]);
 
   useEffect(() => {
     const choice = SETUP_THEMES.find((x) => x.id === selectedTheme) ?? SETUP_THEMES[0];
@@ -85,7 +114,10 @@ export default function App() {
   const handleBrowseInstallDir = async () => {
     const picked = await setupApi.pickFolder();
     if (!picked) return;
-    const finalDir = picked.toLowerCase().endsWith('minplayer') ? picked : `${picked}\\MinPlayer`;
+    const trimmed = picked.replace(/[\\/]+$/, '');
+    const finalDir = trimmed.toLowerCase().endsWith('minplayer')
+      ? trimmed
+      : `${trimmed}\\MinPlayer`;
     setInstallDir(finalDir);
     const free = await setupApi.checkDiskSpace(finalDir);
     setFreeBytes(free);
@@ -96,13 +128,37 @@ export default function App() {
     if (picked) setInitialFolder(picked);
   };
 
+  const handleLaunchNow = async () => {
+    if (autoLaunchTimerRef.current !== null) {
+      window.clearTimeout(autoLaunchTimerRef.current);
+      autoLaunchTimerRef.current = null;
+    }
+    setLaunchError(null);
+    try {
+      await setupApi.launchMinPlayer(installDir);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setLaunchError(`${t.launchFailed}: ${msg}`);
+    }
+  };
+
   const runInstall = async () => {
+    const trimmedDir = installDir.trim();
+    if (!trimmedDir) {
+      setInstallError(t.emptyInstallDir);
+      return;
+    }
+    if (insufficientSpace) {
+      setInstallError(t.insufficientDisk);
+      return;
+    }
     setInstallError(null);
+    setLaunchError(null);
     setStep('installing');
     setProgress({ stage: 'prepare', percent: 8, message: t.stagePrepare });
 
     const opts: InstallOptions = {
-      installDir,
+      installDir: trimmedDir,
       createDesktopShortcut: desktopShortcut,
       startWithWindows,
       registerOpenWith,
@@ -116,6 +172,15 @@ export default function App() {
       await setupApi.startInstall(opts, (ev) => setProgress(ev));
       setProgress({ stage: 'done', percent: 100, message: t.stageDone });
       setStep('finish');
+      if (launchAfter) {
+        autoLaunchTimerRef.current = window.setTimeout(() => {
+          autoLaunchTimerRef.current = null;
+          void setupApi.launchMinPlayer(trimmedDir).catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            setLaunchError(`${t.launchFailed}: ${msg}`);
+          });
+        }, 700);
+      }
     } catch (err) {
       setInstallError(err instanceof Error ? err.message : String(err));
     }
@@ -167,7 +232,7 @@ export default function App() {
             Min<span className="setup-accent-text">Player</span> Setup
           </span>
           <span className="font-mono-num rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-slate-300">
-            v{ctx?.version || '1.0.0'}
+            v{ctx?.version || '1.1.0'}
           </span>
         </div>
 
@@ -290,13 +355,15 @@ export default function App() {
                 <div className="flex items-center gap-2.5">
                   <button
                     onClick={() => void runInstall()}
-                    className="setup-pill rounded-xl px-4 py-2.5 text-xs font-semibold text-slate-100"
+                    disabled={!canStartInstall}
+                    className="setup-pill rounded-xl px-4 py-2.5 text-xs font-semibold text-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {t.quickInstall}
                   </button>
                   <button
                     onClick={() => setStep('customize')}
-                    className="setup-btn-primary flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs"
+                    disabled={!ctx}
+                    className="setup-btn-primary flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {t.customizeBtn}
                     <ArrowRight size={14} />
@@ -346,6 +413,12 @@ export default function App() {
                           {t.browse}
                         </button>
                       </div>
+                      {insufficientSpace && (
+                        <p className="mt-1.5 flex items-center gap-1 text-[11px] text-rose-300">
+                          <AlertTriangle size={12} className="shrink-0" />
+                          {t.insufficientDisk}
+                        </p>
+                      )}
                     </div>
 
                     <div className="setup-glass space-y-2 rounded-2xl p-3.5">
@@ -433,7 +506,8 @@ export default function App() {
                 </button>
                 <button
                   onClick={() => void runInstall()}
-                  className="setup-btn-primary flex items-center gap-2 rounded-xl px-6 py-2.5 text-xs"
+                  disabled={!canStartInstall}
+                  className="setup-btn-primary flex items-center gap-2 rounded-xl px-6 py-2.5 text-xs disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <Sparkles size={14} />
                   {t.installNow}
@@ -564,7 +638,14 @@ export default function App() {
                 </div>
 
                 <h2 className="font-display text-3xl font-extrabold text-white">{t.finishTitle}</h2>
-                <p className="mt-1.5 max-w-md text-xs text-slate-300">{t.finishSub}</p>
+                <p className="mt-1.5 max-w-md text-xs text-slate-300">
+                  {launchAfter && !launchError ? t.autoLaunching : t.finishSub}
+                </p>
+                {launchError && (
+                  <p className="mt-2 max-w-md rounded-xl border border-rose-400/35 bg-rose-500/12 px-3 py-1.5 text-xs text-rose-200">
+                    {launchError}
+                  </p>
+                )}
 
                 <div className="setup-glass mt-5 grid w-full max-w-lg grid-cols-2 gap-2.5 rounded-2xl p-4 text-left text-xs">
                   <div>
@@ -609,13 +690,19 @@ export default function App() {
                 </button>
                 <div className="flex items-center gap-2.5">
                   <button
-                    onClick={() => setupApi.close()}
+                    onClick={() => {
+                      if (autoLaunchTimerRef.current !== null) {
+                        window.clearTimeout(autoLaunchTimerRef.current);
+                        autoLaunchTimerRef.current = null;
+                      }
+                      setupApi.close();
+                    }}
                     className="setup-pill rounded-xl px-4 py-2.5 text-xs text-slate-200"
                   >
                     {t.close}
                   </button>
                   <button
-                    onClick={() => void setupApi.launchMinPlayer(installDir)}
+                    onClick={() => void handleLaunchNow()}
                     className="setup-btn-primary flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs"
                   >
                     <Play size={14} fill="currentColor" />

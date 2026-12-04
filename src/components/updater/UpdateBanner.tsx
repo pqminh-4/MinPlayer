@@ -27,7 +27,7 @@ export function UpdateBanner() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 20, scale: 0.95 }}
           transition={{ type: 'spring', stiffness: 320, damping: 26 }}
-          className="aurora-floating fixed right-4 bottom-24 z-40 w-[360px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl p-4"
+          className="aurora-floating fixed right-4 bottom-24 z-45 w-[360px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl p-4"
         >
           <div
             className="pointer-events-none absolute -top-10 -right-10 h-28 w-28 rounded-full blur-[45px]"
@@ -66,7 +66,7 @@ export function UpdateBanner() {
                 <span className="font-mono-num font-semibold text-[rgb(var(--aurora-1))]">
                   v{normalizeVersion(availableUpdate.version)}
                 </span>{' '}
-                đã sẵn sàng tải xuống và cài đặt tự động.
+                {t.updater.readyToInstallText}
               </p>
 
               <div className="mt-3 flex items-center gap-2">

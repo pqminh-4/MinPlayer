@@ -78,16 +78,24 @@ export function Titlebar() {
   const handleAddFolder = async () => {
     const picked = await tauriApi.pickFolder();
     if (!picked) return;
-    await addFolder(picked, 'mixed');
-    showToast(`Đang quét thư mục: ${picked}`, 'success');
+    try {
+      await addFolder(picked, 'mixed');
+      showToast(`${t.titlebar.scanningFolder}: ${picked}`, 'success');
+    } catch (e) {
+      showToast(String(e), 'error');
+    }
   };
 
   const handleOpenFiles = async () => {
     const paths = await tauriApi.pickMediaFiles();
     if (paths.length === 0) return;
-    const imported = await importFiles(paths);
-    if (imported.length > 0) {
-      await playMedia(imported[0], imported);
+    try {
+      const imported = await importFiles(paths);
+      if (imported.length > 0) {
+        await playMedia(imported[0], imported);
+      }
+    } catch (e) {
+      showToast(String(e), 'error');
     }
   };
 
@@ -168,7 +176,7 @@ export function Titlebar() {
             <button
               onClick={() => setUpdateModalOpen(true)}
               className="aurora-active-nav mr-1 flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white transition hover:brightness-110"
-              title="Mở chi tiết bản cập nhật mới"
+              title={t.titlebar.openUpdateDetails}
             >
               <ArrowDownToLine size={12} className="text-[rgb(var(--aurora-1))]" />
               <span className="font-mono-num">
@@ -191,7 +199,7 @@ export function Titlebar() {
 
         <button
           onClick={cycleTheme}
-          title="Đổi bảng màu Aurora Glass"
+          title={t.titlebar.switchTheme}
           className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white"
         >
           <Palette size={15} />

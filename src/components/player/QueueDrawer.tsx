@@ -20,7 +20,7 @@ export function QueueDrawer() {
           animate={{ x: 0, opacity: 1 }}
           exit={{ x: 400, opacity: 0 }}
           transition={{ type: 'spring', damping: 28, stiffness: 280 }}
-          className="aurora-floating fixed top-14 right-3 bottom-24 z-40 flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl"
+          className="aurora-floating fixed top-14 right-3 bottom-24 z-45 flex w-[360px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl"
         >
           <div className="flex items-center justify-between border-b border-white/10 px-4 py-3.5">
             <div className="flex items-center gap-2">
@@ -51,7 +51,7 @@ export function QueueDrawer() {
             {queue.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center text-center text-xs text-slate-400">
                 <ListMusic size={28} className="mb-2 opacity-40" />
-                Hàng chờ đang trống
+                {t.player.queueEmpty}
               </div>
             ) : (
               <div className="space-y-1">
@@ -102,7 +102,7 @@ export function QueueDrawer() {
                         <button
                           onClick={() => removeFromQueue(idx)}
                           className="rounded-md p-1 text-slate-500 opacity-0 transition group-hover:opacity-100 hover:bg-white/10 hover:text-rose-300"
-                          title="Xoá khỏi hàng chờ"
+                          title={t.player.removeFromQueue}
                         >
                           <Trash2 size={13} />
                         </button>

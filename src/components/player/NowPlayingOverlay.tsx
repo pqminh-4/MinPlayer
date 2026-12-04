@@ -19,12 +19,14 @@ import { ArtworkThumb } from '@/components/common/ArtworkThumb';
 import { AudioVisualizer } from './AudioVisualizer';
 import { SyncedLyricsPanel } from './SyncedLyricsPanel';
 import { formatTime, isLosslessTrack } from '@/lib/format';
+import { getTranslations } from '@/i18n/translations';
 import type { VisualizerMode } from '@/types/media';
 
 const VIS_MODES: VisualizerMode[] = ['orb', 'ribbon', 'bars', 'off'];
 
 export function NowPlayingOverlay() {
-  const { nowPlayingOpen, setNowPlayingOpen, setEqOpen } = useUIStore();
+  const { nowPlayingOpen, setNowPlayingOpen, setEqOpen, language } = useUIStore();
+  const t = getTranslations(language);
   const {
     currentItem,
     isPlaying,
@@ -64,7 +66,7 @@ export function NowPlayingOverlay() {
               className="aurora-pill flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium text-slate-200 hover:text-white"
             >
               <ChevronDown size={16} />
-              Thu gọn
+              {t.common.collapse}
             </button>
 
             <div className="flex items-center gap-2">
@@ -130,7 +132,7 @@ export function NowPlayingOverlay() {
                   </button>
                 </div>
                 <p className="mt-1 text-sm text-slate-300/85">
-                  {liveItem.artist || 'Nghệ sĩ chưa rõ'}
+                  {liveItem.artist || t.music.unknownArtist}
                   {liveItem.album ? ` • ${liveItem.album}` : ''}
                 </p>
 
@@ -236,7 +238,7 @@ export function NowPlayingOverlay() {
 
           {visualizerMode === 'off' && (
             <div className="pointer-events-none absolute right-8 bottom-4 flex items-center gap-1.5 text-[11px] text-slate-500">
-              <AudioWaveform size={12} /> Visualizer đang tắt
+              <AudioWaveform size={12} /> {t.player.visualizerOff}
             </div>
           )}
         </motion.div>

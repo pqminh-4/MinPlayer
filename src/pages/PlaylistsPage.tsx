@@ -22,11 +22,12 @@ import type { MediaItem } from '@/types/media';
 export function PlaylistsPage() {
   const { items, playlists, createPlaylist, deletePlaylist, removeFromPlaylist } = useLibraryStore();
   const { playMedia } = usePlayerStore();
-  const { language, showToast } = useUIStore();
+  const { language, showToast, selectedPlaylistId, setSelectedPlaylistId } = useUIStore();
   const t = getTranslations(language);
 
   const [newName, setNewName] = useState('');
-  const [selectedId, setSelectedId] = useState<string>('smart:favorites');
+  const selectedId = selectedPlaylistId;
+  const setSelectedId = setSelectedPlaylistId;
 
   const itemMap = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
 
@@ -97,10 +98,14 @@ export function PlaylistsPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
-    const pl = await createPlaylist(newName.trim());
-    setNewName('');
-    setSelectedId(pl.id);
-    showToast(`Đã tạo playlist "${pl.name}"`, 'success');
+    try {
+      const pl = await createPlaylist(newName.trim());
+      setNewName('');
+      setSelectedId(pl.id);
+      showToast(`${t.playlists.createdToast} "${pl.name}"`, 'success');
+    } catch (err) {
+      showToast(String(err), 'error');
+    }
   };
 
   return (
@@ -174,8 +179,13 @@ export function PlaylistsPage() {
                 </span>
                 <button
                   onClick={() => {
-                    void deletePlaylist(pl.id);
-                    if (selectedId === pl.id) setSelectedId('smart:favorites');
+                    if (!window.confirm(t.common.confirmDeletePlaylist)) return;
+                    void deletePlaylist(pl.id)
+                      .then(() => {
+                        if (selectedId === pl.id) setSelectedId('smart:favorites');
+                        showToast(t.common.playlistDeleted, 'info');
+                      })
+                      .catch((e) => showToast(String(e), 'error'));
                   }}
                   className="rounded p-1 text-slate-500 opacity-0 group-hover:opacity-100 hover:text-rose-300"
                 >
@@ -184,7 +194,7 @@ export function PlaylistsPage() {
               </div>
             ))}
             {playlists.length === 0 && (
-              <p className="px-2 text-[11px] text-slate-500">Chưa có playlist cá nhân.</p>
+              <p className="px-2 text-[11px] text-slate-500">{t.playlists.noUserPlaylists}</p>
             )}
           </div>
         </div>
@@ -195,7 +205,9 @@ export function PlaylistsPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
           <div>
             <h2 className="font-display text-2xl font-bold text-white">{activeSelection.title}</h2>
-            <p className="text-xs text-slate-400">{activeSelection.tracks.length} mục</p>
+            <p className="text-xs text-slate-400">
+              {activeSelection.tracks.length} {t.common.items}
+            </p>
           </div>
           <button
             disabled={activeSelection.tracks.length === 0}
@@ -205,7 +217,7 @@ export function PlaylistsPage() {
             className="aurora-btn-primary flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs disabled:opacity-40"
           >
             <Play size={14} fill="currentColor" />
-            Phát Danh Sách
+            {t.playlists.playList}
           </button>
         </div>
 

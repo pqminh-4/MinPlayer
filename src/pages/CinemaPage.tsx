@@ -48,9 +48,17 @@ export function CinemaPage() {
   }, [videoItems, tab, query, selectedSeries]);
 
   const seriesGroups = useMemo(() => {
+    const q = query.trim().toLowerCase();
     const map = new Map<string, MediaItem[]>();
     for (const v of videoItems) {
       if (!v.seriesName) continue;
+      if (
+        q &&
+        !v.seriesName.toLowerCase().includes(q) &&
+        !v.title.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
       const arr = map.get(v.seriesName) || [];
       arr.push(v);
       map.set(v.seriesName, arr);
@@ -62,25 +70,29 @@ export function CinemaPage() {
       });
       return { name, episodes: eps, cover: eps[0] };
     });
-  }, [videoItems]);
+  }, [videoItems, query]);
 
   const handleAddMovieFolder = async () => {
     const folder = await tauriApi.pickFolder();
     if (!folder) return;
-    await addFolder(folder, 'video');
-    showToast(`Đang quét thư mục phim: ${folder}`, 'success');
+    try {
+      await addFolder(folder, 'video');
+      showToast(`${t.cinema.scanningMovieFolder}: ${folder}`, 'success');
+    } catch (e) {
+      showToast(String(e), 'error');
+    }
   };
 
   const handleEnrichPoster = async (movie: MediaItem) => {
     if (!tmdbApiKey.trim()) {
-      showToast('Vui lòng nhập TMDB API Key trong mục Cài Đặt để tải poster online', 'info');
+      showToast(t.cinema.tmdbKeyNeeded, 'info');
       return;
     }
     setEnrichingId(movie.id);
     try {
-      const updated = await tauriApi.enrichTmdbPoster(movie.id, tmdbApiKey);
+      const updated = await tauriApi.enrichTmdbPoster(movie.id, tmdbApiKey, language);
       replaceItemLocally(updated);
-      showToast(`Đã cập nhật poster TMDB cho "${movie.title}"`, 'success');
+      showToast(`${t.cinema.tmdbPosterUpdated} "${movie.title}"`, 'success');
     } catch (e) {
       showToast(String(e), 'error');
     } finally {
@@ -109,7 +121,7 @@ export function CinemaPage() {
             )}
           </h1>
           <p className="mt-0.5 text-xs text-slate-400">
-            {videoItems.length} phim & video • Ambient Glow + FFmpeg Smart MKV + Pro Subtitles
+            {videoItems.length} {t.cinema.moviesCountLabel} • Ambient Glow + FFmpeg Smart MKV + Pro Subtitles
           </p>
         </div>
 
@@ -119,7 +131,7 @@ export function CinemaPage() {
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Tìm tên phim, series..."
+              placeholder={t.cinema.searchPlaceholder}
               className="w-44 bg-transparent text-xs text-white placeholder-slate-400 outline-none sm:w-56"
             />
           </div>
@@ -167,7 +179,7 @@ export function CinemaPage() {
           </div>
           <h3 className="text-lg font-semibold text-white">{t.cinema.noMovies}</h3>
           <p className="mt-1 max-w-md text-xs text-slate-400">
-            Hỗ trợ MP4, MKV, WebM, AVI, MOV, đa track âm thanh, phụ đề nhúng/ngoài .SRT/.ASS/.VTT kèm hiệu ứng Ambient Glow.
+            {t.cinema.noMoviesDesc}
           </p>
           <button
             onClick={handleAddMovieFolder}

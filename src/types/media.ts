@@ -42,6 +42,7 @@ export interface MediaItem {
   videoWidth?: number | null;
   videoHeight?: number | null;
   videoCodec?: string | null;
+  videoPixFmt?: string | null;
   audioCodec?: string | null;
   container?: string | null;
   audioTracks: AudioTrackInfo[];
@@ -206,7 +207,11 @@ export interface MiniPlayerSyncPayload {
   currentTime: number;
   duration: number;
   volume: number;
+  muted?: boolean;
   theme: AuroraThemeId;
+  language?: LanguageCode;
+  glassBlur?: number;
+  auroraIntensity?: number;
   adaptiveColors: [string, string, string] | null;
   artworkUrl: string | null;
   bassEnergy: number;
