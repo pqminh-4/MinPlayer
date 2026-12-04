@@ -63,7 +63,11 @@ dotnet test .\MinPlayer.slnx -c Release
 .\packaging\Build-TrialInstaller.ps1 -Build 3
 ```
 
-Bộ cài thử nằm trong `artifacts\installer`. Script `tests\Installer\Check-TrialInstaller.ps1` kiểm tra cài mới, phát tệp cục bộ, nâng cấp và gỡ cài. Trong Windows Sandbox tắt mạng, gắn thư mục có bộ cài beta.1, beta.2, `Offline.mp3` và `Offline.mp4` tại `C:\MinPlayerInput`, cùng thư mục ghi kết quả tại `C:\MinPlayerResult`.
+Bộ cài thử nằm trong `artifacts\installer`. Script `tests\Installer\Check-TrialInstaller.ps1` kiểm tra cài mới, phát tệp cục bộ, nâng cấp và gỡ cài. Trong Windows Sandbox tắt mạng, gắn thư mục có hai bộ cài đã chọn, `Offline.mp3` và `Offline.mp4` tại `C:\MinPlayerInput`, cùng thư mục ghi kết quả tại `C:\MinPlayerResult`. Hai tham số `-PreviousVersion` và `-CandidateVersion` chọn phiên bản dùng để thử nâng cấp.
+
+## Xác minh bộ cài phát hành
+
+Sau khi `v1.0.0` xuất hiện trên GitHub Releases, chạy `packaging\Verify-ReleaseInstaller.ps1` bằng PowerShell 7. Truyền dấu vân tay chứng chỉ do chủ thể phát hành xác nhận vào `-SigningThumbprint`. Script dùng GitHub CLI để tải bộ cài và `SHA256SUMS.txt`, rồi dùng SignTool để kiểm tra chữ ký và dấu thời gian.
 
 ## Thiết kế và tài nguyên
 

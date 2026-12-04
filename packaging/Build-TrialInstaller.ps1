@@ -13,6 +13,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'ReleaseAuthenticode.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 $version = if ($Mode -eq 'Trial') { "1.0.0-beta.$Build" } else { '1.0.0' }
 $fileVersion = if ($Mode -eq 'Trial') { "1.0.0.$Build" } else { '1.0.0.0' }
@@ -28,11 +29,7 @@ if ($Mode -eq 'Release') {
     $certificate = Get-ChildItem -Path $store -CodeSigningCert |
         Where-Object { $_.Thumbprint -eq $SigningThumbprint -and $_.HasPrivateKey -and $_.NotBefore -le (Get-Date) -and $_.NotAfter -gt (Get-Date) }
     if (!$certificate) { throw "Không tìm thấy chứng chỉ ký mã phù hợp trong $store." }
-    if (!$SignTool) {
-        $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
-        $SignTool = (Get-ChildItem -Path "$kits\*\x64\signtool.exe" -File | Sort-Object FullName -Descending | Select-Object -First 1).FullName
-        if (!$SignTool) { $SignTool = (Get-Command signtool.exe -ErrorAction Stop).Source }
-    }
+    $SignTool = Resolve-ReleaseSignTool $SignTool
 }
 
 $output = (New-Item -ItemType Directory -Force (Join-Path $repo $outputDirectory)).FullName
@@ -51,12 +48,9 @@ function Get-CachedInput([string]$Name, [string]$Source) {
 }
 
 function Sign-ReleaseFile([string]$Path) {
-    $storeArgument = if ($MachineCertificateStore) { @('/sm') } else { @() }
-    & $SignTool sign /sha1 $SigningThumbprint @storeArgument /fd SHA256 /tr $TimestampUrl.AbsoluteUri /td SHA256 $Path
+    & $SignTool sign @signArguments $Path
     if ($LASTEXITCODE -ne 0) { throw "Ký Authenticode thất bại: $Path" }
-
-    & $SignTool verify /pa /tw /v $Path
-    if ($LASTEXITCODE -ne 0) { throw "Không xác minh được chữ ký Authenticode và dấu thời gian: $Path" }
+    Assert-ReleaseSignature $Path $SignTool $SigningThumbprint
 }
 
 if (!(Test-Path -LiteralPath $Compiler -PathType Leaf)) {
@@ -98,18 +92,25 @@ foreach ($runtime in $included) {
     }
 }
 
-# Chỉ chuyển bộ cài ra thư mục phát hành sau khi đã xác minh chữ ký.
+$compilerArguments = @("/DBuildVersion=$version", "/DFileVersion=$fileVersion", "/DPublishPath=$publish",
+    "/DOutputPath=$work", "/DAppIcon=$icon", "/DLanguageFile=$language")
 if ($Mode -eq 'Release') {
+    $signArguments = @('/sha1', $SigningThumbprint, '/fd', 'SHA256', '/tr', $TimestampUrl.AbsoluteUri, '/td', 'SHA256')
+    if ($MachineCertificateStore) { $signArguments += '/sm' }
     Sign-ReleaseFile (Join-Path $publish 'MinPlayer.exe')
     Sign-ReleaseFile (Join-Path $publish 'MinPlayer.dll')
+
+    # Inno Setup ký cả các bản sao tạm và trình gỡ cài trong lúc đóng gói.
+    $innoArguments = $signArguments | ForEach-Object { '$q' + $_.Replace('$', '$$') + '$q' }
+    $innoSigner = '$q' + $SignTool.Replace('$', '$$') + '$q sign ' + ($innoArguments -join ' ') + ' $f'
+    $compilerArguments += @('/DMinPlayerReleaseSigning', '--no-ide-signtools', "--signtool=MinPlayerRelease=$innoSigner")
 }
-& $Compiler "/DBuildVersion=$version" "/DFileVersion=$fileVersion" "/DPublishPath=$publish" "/DOutputPath=$work" "/DAppIcon=$icon" `
-    "/DLanguageFile=$language" (Join-Path $PSScriptRoot 'MinPlayer.iss')
+& $Compiler @compilerArguments (Join-Path $PSScriptRoot 'MinPlayer.iss')
 if ($LASTEXITCODE -ne 0) { throw "Tạo bộ cài Inno Setup thất bại ($LASTEXITCODE)." }
 
 $fileName = "MinPlayer-$version-win-x64.exe"
 $installer = Join-Path $work $fileName
-if ($Mode -eq 'Release') { Sign-ReleaseFile $installer }
+if ($Mode -eq 'Release') { Assert-ReleaseSignature $installer $SignTool $SigningThumbprint }
 Move-Item -LiteralPath $installer -Destination $output -Force
 $result = Get-Item -LiteralPath (Join-Path $output $fileName)
 if ($Mode -eq 'Release') {

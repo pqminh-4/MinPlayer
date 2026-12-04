@@ -23,6 +23,10 @@ DisableProgramGroupPage=yes
 AllowNoIcons=yes
 ShowLanguageDialog=no
 RestartApplications=no
+#ifdef MinPlayerReleaseSigning
+SignTool=MinPlayerRelease
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "vi"; MessagesFile: "{#LanguageFile}"
