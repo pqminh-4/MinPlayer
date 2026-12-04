@@ -78,6 +78,8 @@ interface PlayerState {
   aspectRatio: AspectRatioMode;
   abLoop: { a: number | null; b: number | null };
   activeAudioTrack: number;
+  videoAudioDelayMs: number;
+  cinemaDspEnabled: boolean;
   activeSubtitleTrack: number | null;
   customSubtitles: SubtitleCue[];
   customSubtitleLabel: string | null;
@@ -128,6 +130,9 @@ interface PlayerState {
   setAspectRatio: (mode: AspectRatioMode) => void;
   setAbLoopPoint: (point: 'a' | 'b' | 'clear') => void;
   setActiveAudioTrack: (idx: number) => void;
+  setVideoAudioDelayMs: (ms: number) => void;
+  setCinemaDspEnabled: (enabled: boolean) => void;
+  updateCurrentItem: (updated: MediaItem) => void;
   setActiveSubtitleTrack: (idx: number | null) => void;
   setCustomSubtitles: (cues: SubtitleCue[], label: string) => void;
   updateSubtitleStyle: (patch: Partial<SubtitleStyle>, persist?: boolean) => void;
@@ -171,6 +176,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   aspectRatio: 'contain',
   abLoop: { a: null, b: null },
   activeAudioTrack: 0,
+  videoAudioDelayMs: 0,
+  cinemaDspEnabled: false,
   activeSubtitleTrack: null,
   customSubtitles: [],
   customSubtitleLabel: null,
@@ -215,6 +222,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       duration: item.durationMs / 1000,
       abLoop: { a: null, b: null },
       activeAudioTrack: 0,
+      videoAudioDelayMs: 0,
       activeSubtitleTrack: defaultSubIdx,
       customSubtitles: [],
       customSubtitleLabel: null,
@@ -558,6 +566,18 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   setActiveAudioTrack: (activeAudioTrack) => set({ activeAudioTrack }),
+  setVideoAudioDelayMs: (ms) => {
+    const clamped = Math.max(0, Math.min(3000, Math.round(ms)));
+    audioEngine.setVideoAudioDelay(clamped);
+    set({ videoAudioDelayMs: clamped });
+  },
+  setCinemaDspEnabled: (cinemaDspEnabled) => set({ cinemaDspEnabled }),
+  updateCurrentItem: (updated) => {
+    set((s) => ({
+      currentItem: s.currentItem?.id === updated.id ? updated : s.currentItem,
+      queue: s.queue.map((q) => (q.id === updated.id ? updated : q)),
+    }));
+  },
   setActiveSubtitleTrack: (activeSubtitleTrack) =>
     set({ activeSubtitleTrack, customSubtitles: [], customSubtitleLabel: null }),
   setCustomSubtitles: (customSubtitles, customSubtitleLabel) =>

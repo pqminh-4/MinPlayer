@@ -74,6 +74,38 @@ pub fn get_media_item(state: State<'_, AppState>, id: String) -> Result<Option<M
 }
 
 #[tauri::command]
+pub async fn refresh_media_tracks(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    media_id: String,
+) -> Result<MediaItem, String> {
+    let existing = state
+        .db
+        .get_media_by_id(&media_id)?
+        .ok_or_else(|| "Media not found".to_string())?;
+    let Some(fp) = existing.file_path.clone() else {
+        return Ok(existing);
+    };
+    let db = state.db.clone();
+    let ffmpeg = state.ffmpeg.read().unwrap().clone();
+    let cache_dir = state.cache_dir.clone();
+
+    let updated = tauri::async_runtime::spawn_blocking(move || {
+        let path = PathBuf::from(&fp);
+        if let Some(fresh) = index_single_file(&path, &ffmpeg, &cache_dir) {
+            db.upsert_media_item(&fresh)
+        } else {
+            Ok(existing)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let _ = app.emit("library-updated", ());
+    Ok(updated)
+}
+
+#[tauri::command]
 pub fn search_library(
     state: State<'_, AppState>,
     query: String,

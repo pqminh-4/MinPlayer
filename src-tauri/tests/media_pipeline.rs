@@ -127,6 +127,62 @@ fn test_real_ffmpeg_media_pipeline_end_to_end() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id, flac_item.id);
 
+    // 7. Synthesize a Multi-Audio Dubbing MKV (3 audio tracks: Original EN + Vietnamese Thuyết Minh + Japanese Dub)
+    let multi_mkv = tmp_dir.join("MultiAudio.Dub.Movie.mkv");
+    let st3 = Command::new(&ffmpeg.ffmpeg_bin)
+        .args([
+            "-y",
+            "-f", "lavfi", "-i", "testsrc=duration=2:size=640x360:rate=24",
+            "-f", "lavfi", "-i", "sine=frequency=220:duration=2",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+            "-f", "lavfi", "-i", "sine=frequency=660:duration=2",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:a",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-metadata:s:a:0", "language=eng",
+            "-metadata:s:a:0", "title=Original",
+            "-metadata:s:a:1", "language=vie",
+            "-metadata:s:a:1", "title=Thuyết minh Tiếng Việt",
+            "-metadata:s:a:2", "language=jpn",
+            "-metadata:s:a:2", "title=Lồng tiếng Nhật",
+        ])
+        .arg(&multi_mkv)
+        .output()
+        .expect("Failed to synthesize multi-audio MKV");
+    assert!(st3.status.success(), "Multi-audio MKV synthesis failed");
+
+    let multi_item = index_single_file(&multi_mkv, &ffmpeg, &cache_dir).expect("Index multi-audio MKV");
+    assert_eq!(multi_item.audio_tracks.len(), 3, "Expected all 3 audio/dubbing tracks");
+    assert_eq!(multi_item.audio_tracks[0].language.as_deref(), Some("eng"));
+    assert_eq!(multi_item.audio_tracks[1].language.as_deref(), Some("vie"));
+    assert_eq!(
+        multi_item.audio_tracks[1].title.as_deref(),
+        Some("Thuyết minh Tiếng Việt")
+    );
+    assert_eq!(multi_item.audio_tracks[2].language.as_deref(), Some("jpn"));
+
+    // Verify real FFmpeg remux of Track 1 (Vietnamese Dub) with A/V sync lock flags produces valid MP4 stream bytes
+    let args = ffmpeg.build_transcode_args(
+        &multi_mkv,
+        false,
+        0.5,
+        Some(1),
+        multi_item.video_codec.as_deref(),
+    );
+    let remux_out = Command::new(&ffmpeg.ffmpeg_bin)
+        .args(&args)
+        .output()
+        .expect("Failed to execute FFmpeg A/V sync remux");
+    assert!(
+        remux_out.status.success(),
+        "FFmpeg remux failed: {}",
+        String::from_utf8_lossy(&remux_out.stderr)
+    );
+    assert!(
+        remux_out.stdout.len() > 4096 && remux_out.stdout.windows(4).any(|w| w == b"ftyp"),
+        "Expected valid fragmented MP4 stream output with ftyp box"
+    );
+
     // Cleanup temp artifacts
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

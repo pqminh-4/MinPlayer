@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildPlaybackUrl,
+  formatAudioTrackLabel,
+  formatChannelLayout,
   formatFileSize,
   formatResolution,
   formatTime,
@@ -57,5 +59,19 @@ describe('format & playback URL helpers', () => {
     expect(mkv.url).toContain('/api/media/transcode/m1');
     expect(mkv.url).toContain('t=42.00');
     expect(mkv.url).toContain('audio=1');
+  });
+
+  it('formats Vietnamese dubbing/commentary audio track labels and channel layouts', () => {
+    expect(
+      formatAudioTrackLabel({ index: 0, language: 'vie', title: 'Thuyết minh' }, 'vi'),
+    ).toBe('Tiếng Việt — Thuyết minh');
+    expect(
+      formatAudioTrackLabel({ index: 1, language: 'eng', title: null }, 'vi'),
+    ).toBe('Tiếng Anh');
+    expect(
+      formatAudioTrackLabel({ index: 2, language: null, title: 'Lồng tiếng Nam' }, 'vi'),
+    ).toBe('Lồng tiếng Nam');
+    expect(formatChannelLayout(6)).toBe('5.1');
+    expect(formatChannelLayout(2)).toBe('2.0');
   });
 });

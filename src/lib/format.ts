@@ -66,6 +66,85 @@ export function buildArtworkUrl(
   return null;
 }
 
+export function formatAudioTrackLabel(
+  track: { index: number; language?: string | null; title?: string | null; channels?: number | null; codec?: string },
+  lang: 'vi' | 'en' = 'vi',
+): string {
+  const langMapVi: Record<string, string> = {
+    vi: 'Tiếng Việt',
+    vie: 'Tiếng Việt',
+    en: 'Tiếng Anh',
+    eng: 'Tiếng Anh',
+    ja: 'Tiếng Nhật',
+    jpn: 'Tiếng Nhật',
+    ko: 'Tiếng Hàn',
+    kor: 'Tiếng Hàn',
+    zh: 'Tiếng Trung',
+    zho: 'Tiếng Trung',
+    chi: 'Tiếng Trung',
+    cmn: 'Tiếng Trung (Phổ thông)',
+    yue: 'Tiếng Quảng Đông',
+    fr: 'Tiếng Pháp',
+    fra: 'Tiếng Pháp',
+    fre: 'Tiếng Pháp',
+    es: 'Tiếng Tây Ban Nha',
+    spa: 'Tiếng Tây Ban Nha',
+    de: 'Tiếng Đức',
+    deu: 'Tiếng Đức',
+    ger: 'Tiếng Đức',
+    ru: 'Tiếng Nga',
+    rus: 'Tiếng Nga',
+    th: 'Tiếng Thái',
+    tha: 'Tiếng Thái',
+    hi: 'Tiếng Hindi',
+    hin: 'Tiếng Hindi',
+  };
+  const langMapEn: Record<string, string> = {
+    vi: 'Vietnamese',
+    vie: 'Vietnamese',
+    en: 'English',
+    eng: 'English',
+    ja: 'Japanese',
+    jpn: 'Japanese',
+    ko: 'Korean',
+    kor: 'Korean',
+    zh: 'Chinese',
+    zho: 'Chinese',
+    chi: 'Chinese',
+    fr: 'French',
+    fra: 'French',
+    es: 'Spanish',
+    spa: 'Spanish',
+    de: 'German',
+    deu: 'German',
+    ru: 'Russian',
+    rus: 'Russian',
+    th: 'Thai',
+    tha: 'Thai',
+  };
+
+  const map = lang === 'vi' ? langMapVi : langMapEn;
+  const code = (track.language || '').trim().toLowerCase();
+  const langName = code && map[code] ? map[code] : code ? code.toUpperCase() : '';
+  const title = (track.title || '').trim();
+
+  if (title && langName && !title.toLowerCase().includes(langName.toLowerCase())) {
+    return `${langName} — ${title}`;
+  }
+  if (title) return title;
+  if (langName) return langName;
+  return lang === 'vi' ? `Luồng âm thanh #${track.index + 1}` : `Audio Track #${track.index + 1}`;
+}
+
+export function formatChannelLayout(channels?: number | null): string {
+  if (!channels) return '';
+  if (channels >= 8) return '7.1';
+  if (channels === 6) return '5.1';
+  if (channels === 2) return '2.0';
+  if (channels === 1) return 'Mono';
+  return `${channels}ch`;
+}
+
 export function buildPlaybackUrl(
   item: MediaItem,
   server: MediaServerInfo | null,
@@ -88,9 +167,19 @@ export function buildPlaybackUrl(
     return { url: '', isTranscoded: false, isHls: false };
   }
 
+  const selectedAudio =
+    options?.audioTrackIndex !== undefined
+      ? item.audioTracks.find((t) => t.index === options.audioTrackIndex)
+      : item.audioTracks[0];
+  const selectedCodec = (selectedAudio?.codec || '').toLowerCase();
+  const selectedAudioNeedsTranscode =
+    selectedCodec !== '' &&
+    !['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(selectedCodec);
+
   const useTranscode = Boolean(
     options?.forceTranscode ||
       item.needsTranscode ||
+      selectedAudioNeedsTranscode ||
       (options?.audioTrackIndex !== undefined && options.audioTrackIndex > 0),
   );
 

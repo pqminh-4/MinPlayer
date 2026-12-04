@@ -56,6 +56,8 @@ pub fn run() {
                 cache_dir: cache_dir.clone(),
                 token: token.clone(),
                 base_url: base_url.clone(),
+                storyboard_inflight: Arc::new(Mutex::new(std::collections::HashSet::new())),
+                storyboard_sem: Arc::new(tokio::sync::Semaphore::new(1)),
             };
 
             let started_url = tauri::async_runtime::block_on(start_media_server(server_state))?;
@@ -191,6 +193,7 @@ pub fn run() {
             commands::update_ffmpeg_path,
             commands::get_library,
             commands::get_media_item,
+            commands::refresh_media_tracks,
             commands::search_library,
             commands::list_folders,
             commands::add_folder,

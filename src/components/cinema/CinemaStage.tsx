@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Camera,
   Captions,
+  Check,
   FastForward,
   Gauge,
   Languages,
@@ -14,6 +15,7 @@ import {
   PictureInPicture2,
   Play,
   Ratio,
+  RefreshCw,
   Repeat,
   Rewind,
   Sliders,
@@ -31,6 +33,8 @@ import {
   buildPlaybackUrl,
   buildStoryboardMetaUrl,
   buildSubtitleUrl,
+  formatAudioTrackLabel,
+  formatChannelLayout,
   formatResolution,
   formatTime,
 } from '@/lib/format';
@@ -61,6 +65,9 @@ export function CinemaStage() {
     aspectRatio,
     abLoop,
     activeAudioTrack,
+    videoAudioDelayMs,
+    cinemaDspEnabled,
+    nightMode,
     activeSubtitleTrack,
     customSubtitles,
     customSubtitleLabel,
@@ -76,13 +83,16 @@ export function CinemaStage() {
     setAspectRatio,
     setAbLoopPoint,
     setActiveAudioTrack,
+    setVideoAudioDelayMs,
+    setCinemaDspEnabled,
+    updateCurrentItem,
     setActiveSubtitleTrack,
     setCustomSubtitles,
     updateSubtitleStyle,
     playMedia,
   } = usePlayerStore();
 
-  const { serverInfo, items, updateItemResumeLocally } = useLibraryStore();
+  const { serverInfo, items, updateItemResumeLocally, replaceItemLocally } = useLibraryStore();
   const {
     cinemaOpen,
     setCinemaOpen,
@@ -108,6 +118,11 @@ export function CinemaStage() {
   const [openMenu, setOpenMenu] = useState<'none' | 'sub' | 'audio' | 'speed' | 'aspect'>('none');
   const [nextEpDismissed, setNextEpDismissed] = useState(false);
   const [localAmbilightRgb, setLocalAmbilightRgb] = useState<[string, string, string] | null>(null);
+  const [refreshingTracks, setRefreshingTracks] = useState(false);
+  const [videoElKey, setVideoElKey] = useState(0);
+
+  const needsWebAudioDsp =
+    cinemaDspEnabled || volume > 1.01 || nightMode || videoAudioDelayMs > 0;
 
   const isVideo = currentItem ? isVideoLikeItem(currentItem) : false;
   const active = cinemaOpen && currentItem && isVideo;
@@ -162,11 +177,28 @@ export function CinemaStage() {
       setIsTranscoded(transcoded);
       setTranscodeOffset(transcoded ? startSec : 0);
 
-      // Attach video element into shared Web Audio DSP graph (10-band EQ + 200% boost!)
-      audioEngine.attachVideoElement(video);
-      audioEngine.setVolume(usePlayerStore.getState().volume);
-      audioEngine.setMuted(usePlayerStore.getState().muted);
-      video.playbackRate = usePlayerStore.getState().playbackRate;
+      // Only route <video> into Web Audio DSP when user actually needs >100% boost, Night Mode, EQ, or Delay.
+      // Otherwise let WebView2 use its native OS hardware-clocked A/V sync (0ms drift even on 4-hour movies!).
+      const pState = usePlayerStore.getState();
+      const useDsp =
+        pState.cinemaDspEnabled ||
+        pState.volume > 1.01 ||
+        pState.nightMode ||
+        pState.videoAudioDelayMs > 0 ||
+        audioEngine.isVideoAttached(video);
+
+      if (useDsp) {
+        audioEngine.attachVideoElement(video);
+        video.volume = 1;
+        video.muted = false;
+        audioEngine.setVolume(pState.volume);
+        audioEngine.setMuted(pState.muted);
+        audioEngine.setVideoAudioDelay(pState.videoAudioDelayMs);
+      } else {
+        video.volume = Math.max(0, Math.min(1, pState.volume));
+        video.muted = pState.muted;
+      }
+      video.playbackRate = pState.playbackRate;
 
       if (isHls && Hls.isSupported()) {
         const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
@@ -191,7 +223,89 @@ export function CinemaStage() {
     [currentItem, serverInfo],
   );
 
-  // Trigger initial load when movie or audio track changes
+  // Sync native <video> volume/mute & lazily engage Web Audio DSP only when needed
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!active || !video) return;
+
+    if (needsWebAudioDsp) {
+      if (!audioEngine.isVideoAttached(video)) {
+        audioEngine.attachVideoElement(video);
+      }
+      video.volume = 1;
+      video.muted = false;
+      audioEngine.setVolume(volume);
+      audioEngine.setMuted(muted);
+      audioEngine.setVideoAudioDelay(videoAudioDelayMs);
+    } else if (audioEngine.isVideoAttached(video)) {
+      audioEngine.setVolume(volume);
+      audioEngine.setMuted(muted);
+      audioEngine.setVideoAudioDelay(0);
+    } else {
+      video.volume = Math.max(0, Math.min(1, volume));
+      video.muted = muted;
+    }
+  }, [active, needsWebAudioDsp, volume, muted, videoAudioDelayMs]);
+
+  const handleRefreshTracks = useCallback(
+    async (silent = false) => {
+      if (!currentItem || currentItem.mediaType !== 'video') return;
+      setRefreshingTracks(true);
+      try {
+        const refreshed = await tauriApi.refreshMediaTracks(currentItem.id);
+        if (refreshed) {
+          replaceItemLocally(refreshed);
+          updateCurrentItem(refreshed);
+          if (!silent) {
+            showToast(
+              `Đã phát hiện ${refreshed.audioTracks.length} luồng âm thanh & ${refreshed.subtitleTracks.length} phụ đề`,
+              'success',
+            );
+          }
+        }
+      } catch (e) {
+        if (!silent) showToast(String(e), 'error');
+      } finally {
+        setRefreshingTracks(false);
+      }
+    },
+    [currentItem, replaceItemLocally, updateCurrentItem, showToast],
+  );
+
+  // Switch dubbing/commentary audio track seamlessly at the exact current timestamp (no reset!)
+  const handleSwitchAudioTrack = useCallback(
+    (trackIdx: number) => {
+      if (!currentItem) return;
+      setActiveAudioTrack(trackIdx);
+      setOpenMenu('none');
+      const resumeAt = usePlayerStore.getState().currentTime;
+      loadVideoSource(resumeAt, trackIdx);
+      const track = currentItem.audioTracks.find((tr) => tr.index === trackIdx);
+      if (track) {
+        showToast(
+          `Đã chuyển âm thanh: ${formatAudioTrackLabel(track, language)}`,
+          'success',
+        );
+      }
+    },
+    [currentItem, language, loadVideoSource, setActiveAudioTrack, showToast],
+  );
+
+  // Reset back to pure Native Hardware A/V Sync cleanly at current timestamp
+  const handleResetToNativeSync = useCallback(() => {
+    const resumeAt = usePlayerStore.getState().currentTime;
+    setCinemaDspEnabled(false);
+    setVideoAudioDelayMs(0);
+    if (volume > 1) setVolume(1);
+    audioEngine.detachVideoTracking();
+    setVideoElKey((k) => k + 1);
+    setTimeout(() => {
+      loadVideoSource(resumeAt, usePlayerStore.getState().activeAudioTrack);
+    }, 30);
+    showToast('Đã chuyển sang Đồng bộ phần cứng gốc (0ms drift)', 'success');
+  }, [loadVideoSource, setCinemaDspEnabled, setVideoAudioDelayMs, setVolume, showToast, volume]);
+
+  // Trigger initial load ONLY when opening Cinema or switching to a different movie
   useEffect(() => {
     if (!active || !currentItem) return;
     setNextEpDismissed(false);
@@ -200,9 +314,14 @@ export function CinemaStage() {
       !currentItem.completed && currentItem.resumePositionMs > 3000
         ? currentItem.resumePositionMs / 1000
         : 0;
-    loadVideoSource(resumeSec, activeAudioTrack);
+    loadVideoSource(resumeSec, usePlayerStore.getState().activeAudioTrack);
 
-    // Fetch hover storyboard thumbnails lazily for local videos
+    // Auto re-probe if audio tracks were missing from earlier scans
+    if (currentItem.mediaType === 'video' && currentItem.filePath && currentItem.audioTracks.length === 0) {
+      void handleRefreshTracks(true);
+    }
+
+    // Fetch hover storyboard thumbnails lazily (now keyframe-only, non-CPU-starving!)
     if (currentItem.mediaType === 'video' && currentItem.filePath) {
       const sbUrl = buildStoryboardMetaUrl(currentItem.id, serverInfo);
       if (sbUrl) {
@@ -221,7 +340,7 @@ export function CinemaStage() {
         hlsRef.current = null;
       }
     };
-  }, [active, currentItem?.id, activeAudioTrack]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [active, currentItem?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync play/pause state to HTMLVideoElement
   useEffect(() => {
@@ -408,6 +527,17 @@ export function CinemaStage() {
       } else if (e.key === 'h' || e.key === 'H') {
         updateSubtitleStyle({ delayMs: subtitleStyle.delayMs + 100 });
         showToast(`Phụ đề: +${subtitleStyle.delayMs + 100} ms`, 'info');
+      } else if (e.key === 'j' || e.key === 'J') {
+        const nextDelay = Math.max(0, videoAudioDelayMs - 100);
+        setVideoAudioDelayMs(nextDelay);
+        showToast(`Độ trễ âm thanh: +${nextDelay} ms`, 'info');
+      } else if (e.key === 'k' || e.key === 'K') {
+        const nextDelay = Math.min(3000, videoAudioDelayMs + 100);
+        setVideoAudioDelayMs(nextDelay);
+        showToast(`Độ trễ âm thanh: +${nextDelay} ms`, 'info');
+      } else if ((e.key === 'a' || e.key === 'A') && currentItem && currentItem.audioTracks.length > 1) {
+        const nextIdx = (activeAudioTrack + 1) % currentItem.audioTracks.length;
+        handleSwitchAudioTrack(nextIdx);
       } else if (e.key === 's' || e.key === 'S') {
         void handleCaptureScreenshot();
       } else if (e.key === '.' && videoRef.current) {
@@ -573,6 +703,7 @@ export function CinemaStage() {
             className="relative z-10 flex h-full w-full items-center justify-center p-2 sm:p-5"
           >
             <video
+              key={videoElKey}
               ref={videoRef}
               crossOrigin="anonymous"
               playsInline
@@ -929,16 +1060,32 @@ export function CinemaStage() {
                     {aspectRatio}
                   </button>
 
-                  {/* Audio Track Switcher */}
-                  {currentItem.audioTracks.length > 1 && (
-                    <button
-                      onClick={() => setOpenMenu(openMenu === 'audio' ? 'none' : 'audio')}
-                      className="aurora-pill flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-slate-200"
-                    >
-                      <Languages size={13} />
-                      Audio #{activeAudioTrack + 1}
-                    </button>
-                  )}
+                  {/* Audio & Dubbing Track Switcher + A/V Sync (Always Visible!) */}
+                  <button
+                    onClick={() => setOpenMenu(openMenu === 'audio' ? 'none' : 'audio')}
+                    className={`aurora-pill flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 ${
+                      currentItem.audioTracks.length > 1 || videoAudioDelayMs > 0
+                        ? 'border-cyan-400/45 text-cyan-200'
+                        : 'text-slate-200'
+                    }`}
+                    title="Chọn luồng âm thanh / thuyết minh (phím A) & chỉnh đồng bộ tiếng (J/K)"
+                  >
+                    <Languages size={13} />
+                    <span className="max-w-[130px] truncate">
+                      {currentItem.audioTracks.length > 0
+                        ? formatAudioTrackLabel(
+                            currentItem.audioTracks.find((tr) => tr.index === activeAudioTrack) ??
+                              currentItem.audioTracks[0],
+                            language,
+                          )
+                        : t.cinema.audioTrack}
+                    </span>
+                    {currentItem.audioTracks.length > 1 && (
+                      <span className="font-mono-num rounded bg-cyan-400/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-200">
+                        {activeAudioTrack + 1}/{currentItem.audioTracks.length}
+                      </span>
+                    )}
+                  </button>
 
                   {/* Subtitle Menu */}
                   <button
@@ -995,34 +1142,135 @@ export function CinemaStage() {
                     </div>
                   )}
 
-                  {/* POPOVER: Audio Tracks */}
+                  {/* POPOVER: Audio / Dubbing Tracks & A/V Sync Controls */}
                   {openMenu === 'audio' && (
-                    <div className="aurora-floating absolute right-10 bottom-12 z-40 w-64 space-y-1 rounded-2xl p-2.5">
-                      <div className="px-2 pb-1 text-[11px] font-semibold text-slate-400 uppercase">
-                        {t.cinema.audioTrack}
+                    <div className="aurora-floating absolute right-10 bottom-12 z-40 w-80 space-y-3 rounded-2xl p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                          <Languages size={14} className="text-[rgb(var(--aurora-1))]" />
+                          Luồng âm thanh & Thuyết minh
+                        </span>
+                        {currentItem.mediaType === 'video' && (
+                          <button
+                            onClick={() => void handleRefreshTracks(false)}
+                            disabled={refreshingTracks}
+                            className="aurora-pill flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] text-cyan-200 disabled:opacity-50"
+                            title="Quét lại danh sách luồng âm thanh bằng FFprobe"
+                          >
+                            <RefreshCw size={11} className={refreshingTracks ? 'animate-spin' : ''} />
+                            Quét lại
+                          </button>
+                        )}
                       </div>
-                      {currentItem.audioTracks.map((tr) => (
-                        <button
-                          key={tr.index}
-                          onClick={() => {
-                            setActiveAudioTrack(tr.index);
-                            setOpenMenu('none');
-                            loadVideoSource(currentTime, tr.index);
-                          }}
-                          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs ${
-                            activeAudioTrack === tr.index
-                              ? 'aurora-active-nav text-white'
-                              : 'text-slate-200 hover:bg-white/10'
-                          }`}
-                        >
-                          <span className="truncate">
-                            {tr.title || tr.language?.toUpperCase() || `Track ${tr.index + 1}`}
+
+                      {/* Embedded Audio / Dubbing Track List */}
+                      <div className="max-h-44 space-y-1 overflow-y-auto">
+                        {currentItem.audioTracks.length > 0 ? (
+                          currentItem.audioTracks.map((tr) => {
+                            const selected = activeAudioTrack === tr.index;
+                            const chLabel = formatChannelLayout(tr.channels);
+                            return (
+                              <button
+                                key={tr.index}
+                                onClick={() => handleSwitchAudioTrack(tr.index)}
+                                className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs transition ${
+                                  selected
+                                    ? 'aurora-active-nav text-white'
+                                    : 'bg-white/[0.03] text-slate-200 hover:bg-white/10'
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  {selected ? (
+                                    <Check size={13} className="shrink-0 text-[rgb(var(--aurora-1))]" />
+                                  ) : (
+                                    <span className="font-mono-num w-3.5 shrink-0 text-[10px] text-slate-500">
+                                      {tr.index + 1}
+                                    </span>
+                                  )}
+                                  <span className="truncate font-medium">
+                                    {formatAudioTrackLabel(tr, language)}
+                                  </span>
+                                </span>
+                                <span className="font-mono-num shrink-0 rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-slate-300 uppercase">
+                                  {tr.codec}
+                                  {chLabel ? ` ${chLabel}` : ''}
+                                </span>
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <div className="rounded-xl border border-white/8 bg-white/[0.03] px-3 py-2.5 text-[11px] text-slate-400">
+                            Chưa đọc được danh sách luồng âm thanh. Bấm &quot;Quét lại&quot; để dò bằng FFprobe.
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Real-Time Audio Delay (Fixes audio-ahead-of-video immediately!) */}
+                      <div className="space-y-2 border-t border-white/10 pt-3">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-slate-200">
+                            Làm trễ âm thanh (J / K)
                           </span>
-                          <span className="font-mono-num ml-2 text-[10px] text-slate-400 uppercase">
-                            {tr.codec} {tr.channels ? `${tr.channels}ch` : ''}
+                          <span className="font-mono-num font-semibold text-cyan-200">
+                            +{videoAudioDelayMs} ms
                           </span>
-                        </button>
-                      ))}
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={3000}
+                          step={50}
+                          value={videoAudioDelayMs}
+                          onChange={(e) => setVideoAudioDelayMs(parseInt(e.target.value, 10))}
+                          className="aurora-slider w-full"
+                        />
+                        <div className="flex items-center justify-between gap-1.5 text-[10px]">
+                          <button
+                            onClick={() => setVideoAudioDelayMs(Math.max(0, videoAudioDelayMs - 100))}
+                            className="aurora-pill flex-1 rounded-lg py-1 text-slate-200"
+                          >
+                            -100ms
+                          </button>
+                          <button
+                            onClick={() => setVideoAudioDelayMs(0)}
+                            className="aurora-pill flex-1 rounded-lg py-1 text-slate-300"
+                          >
+                            0ms
+                          </button>
+                          <button
+                            onClick={() => setVideoAudioDelayMs(Math.min(3000, videoAudioDelayMs + 100))}
+                            className="aurora-pill flex-1 rounded-lg py-1 text-slate-200"
+                          >
+                            +100ms
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Hardware A/V Sync vs Cinema DSP Status */}
+                      <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-[11px]">
+                        <span className="text-slate-300">
+                          {needsWebAudioDsp ? (
+                            <span className="text-amber-200">Cinema DSP (EQ / Boost / Delay)</span>
+                          ) : (
+                            <span className="text-emerald-300">● Đồng bộ gốc (0ms drift)</span>
+                          )}
+                        </span>
+                        {needsWebAudioDsp ? (
+                          <button
+                            onClick={handleResetToNativeSync}
+                            className="aurora-pill rounded-lg px-2 py-1 text-[10px] text-emerald-200"
+                          >
+                            Về gốc
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => setCinemaDspEnabled(true)}
+                            className="aurora-pill rounded-lg px-2 py-1 text-[10px] text-slate-300"
+                          >
+                            Bật EQ phim
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 

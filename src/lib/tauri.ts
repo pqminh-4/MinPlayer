@@ -54,6 +54,11 @@ export const tauriApi = {
     return invoke<MediaItem[]>('get_library', { mediaType: mediaType ?? null });
   },
 
+  async refreshMediaTracks(mediaId: string): Promise<MediaItem | null> {
+    if (!isTauriEnv()) return null;
+    return invoke<MediaItem>('refresh_media_tracks', { mediaId });
+  },
+
   async searchLibrary(query: string, limit = 30): Promise<MediaItem[]> {
     if (!isTauriEnv()) return [];
     return invoke<MediaItem[]>('search_library', { query, limit });

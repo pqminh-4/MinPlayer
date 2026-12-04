@@ -476,6 +476,8 @@ export function SettingsPage() {
             ['← / →', 'Tua -10s / +10s (Shift: 30s)'],
             ['M', 'Tắt / Bật âm thanh'],
             ['F', 'Toàn màn hình rạp phim'],
+            ['A', 'Chuyển luồng âm thanh / thuyết minh'],
+            ['J / K', 'Chỉnh độ trễ âm thanh -100ms / +100ms'],
             ['G / H', 'Lệch phụ đề -100ms / +100ms'],
             ['S', 'Chụp khung hình phim ra PNG'],
             [', / .', 'Tua từng khung hình phim'],

@@ -7,10 +7,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
 use tower_http::cors::{Any, CorsLayer};
 
@@ -21,6 +23,8 @@ pub struct MediaServerState {
     pub cache_dir: PathBuf,
     pub token: String,
     pub base_url: Arc<RwLock<String>>,
+    pub storyboard_inflight: Arc<Mutex<HashSet<String>>>,
+    pub storyboard_sem: Arc<Semaphore>,
 }
 
 #[derive(Deserialize)]
@@ -324,16 +328,42 @@ async fn handle_storyboard_meta(
     let Some(fp) = item.file_path else {
         return (StatusCode::BAD_REQUEST, "Local video required").into_response();
     };
+
+    // Deduplicate concurrent storyboard requests for the same media_id
+    {
+        let mut inflight = state.storyboard_inflight.lock().unwrap();
+        if !inflight.insert(id.clone()) {
+            return (StatusCode::ACCEPTED, "Storyboard already generating").into_response();
+        }
+    }
+    let _permit = match state.storyboard_sem.clone().acquire_owned().await {
+        Ok(p) => p,
+        Err(_) => {
+            state.storyboard_inflight.lock().unwrap().remove(&id);
+            return (StatusCode::SERVICE_UNAVAILABLE, "Storyboard busy").into_response();
+        }
+    };
+
     let ffmpeg = state.ffmpeg.read().unwrap().clone();
     let cache_dir = state.cache_dir.clone();
     let base_url = state.base_url.read().unwrap().clone();
     let token = state.token.clone();
     let duration_ms = item.duration_ms;
+    let id_for_task = id.clone();
 
     let res = tokio::task::spawn_blocking(move || {
-        ffmpeg.generate_storyboard(Path::new(&fp), &id, &cache_dir, duration_ms, &base_url, &token)
+        ffmpeg.generate_storyboard(
+            Path::new(&fp),
+            &id_for_task,
+            &cache_dir,
+            duration_ms,
+            &base_url,
+            &token,
+        )
     })
     .await;
+
+    state.storyboard_inflight.lock().unwrap().remove(&id);
 
     match res {
         Ok(Ok(info)) => Json(info).into_response(),

@@ -34,7 +34,9 @@ class AuroraAudioEngine {
 
   private attachedVideo: HTMLVideoElement | null = null;
   private videoSource: MediaElementAudioSourceNode | null = null;
+  private videoDelayNode: DelayNode | null = null;
   private videoGain: GainNode | null = null;
+  private videoAudioDelayMs = 0;
 
   private preampGain: GainNode | null = null;
   private eqFilters: BiquadFilterNode[] = [];
@@ -175,6 +177,17 @@ class AuroraAudioEngine {
     }
   }
 
+  public isVideoAttached(videoEl: HTMLVideoElement | null): boolean {
+    return Boolean(videoEl && this.attachedVideo === videoEl);
+  }
+
+  public detachVideoTracking() {
+    this.attachedVideo = null;
+    this.videoSource = null;
+    this.videoDelayNode = null;
+    this.videoGain = null;
+  }
+
   public attachVideoElement(videoEl: HTMLVideoElement) {
     this.ensureGraph();
     if (!this.ctx || !this.preampGain) return;
@@ -183,12 +196,26 @@ class AuroraAudioEngine {
     this.attachedVideo = videoEl;
     try {
       this.videoSource = this.ctx.createMediaElementSource(videoEl);
+      this.videoDelayNode = this.ctx.createDelay(3.0);
+      this.videoDelayNode.delayTime.value = Math.max(0, Math.min(3.0, this.videoAudioDelayMs / 1000));
       this.videoGain = this.ctx.createGain();
       this.videoGain.gain.value = 1.0;
-      this.videoSource.connect(this.videoGain);
+      this.videoSource.connect(this.videoDelayNode);
+      this.videoDelayNode.connect(this.videoGain);
       this.videoGain.connect(this.preampGain);
     } catch {
       // Video element was already connected to a source node
+    }
+  }
+
+  public setVideoAudioDelay(delayMs: number) {
+    this.videoAudioDelayMs = Math.max(0, Math.min(3000, delayMs));
+    if (this.videoDelayNode && this.ctx) {
+      this.videoDelayNode.delayTime.setTargetAtTime(
+        this.videoAudioDelayMs / 1000,
+        this.ctx.currentTime,
+        0.02,
+      );
     }
   }
 
