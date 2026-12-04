@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MinPlayer.App/MinPlayer.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MinPlayer.LibraryChecks/MinPlayer.LibraryChecks.csproj" />
+  </Folder>
+</Solution>

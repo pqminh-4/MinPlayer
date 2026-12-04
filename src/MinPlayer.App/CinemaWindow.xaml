@@ -1,0 +1,282 @@
+<Window x:Class="MinPlayer.App.CinemaWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:vlc="clr-namespace:LibVLCSharp.WPF;assembly=LibVLCSharp.WPF"
+        xmlns:local="clr-namespace:MinPlayer.App"
+        Title="MinPlayer – Trình chiếu" Language="vi-VN" Width="1120" Height="680" MinWidth="620" MinHeight="340"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="True" WindowStyle="None" ResizeMode="CanResize"
+        Background="Black" Foreground="{StaticResource TextBrush}" FontFamily="{StaticResource BodyFont}"
+        FontSize="14" UseLayoutRounding="True" PreviewKeyDown="OnKeyDown">
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="58" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" />
+    </shell:WindowChrome.WindowChrome>
+    <Window.Resources>
+        <Style x:Key="CinemaAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="Background" Value="#1AFFFFFF" />
+            <Style.Triggers>
+                <Trigger Property="Tag" Value="Active">
+                    <Setter Property="Background" Value="#332DD4BF" />
+                    <Setter Property="BorderBrush" Value="#662DD4BF" />
+                    <Setter Property="Foreground" Value="#57F1DB" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="CinemaSpeed" TargetType="RadioButton">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="Padding" Value="7,0" />
+            <Setter Property="Foreground" Value="#C4C8D0" />
+            <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Chip" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" Background="Transparent">
+                            <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Chip" Property="Background" Value="#19FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Chip" Property="Background" Value="#332DD4BF" />
+                                <Setter TargetName="Chip" Property="BorderBrush" Value="#662DD4BF" />
+                                <Setter Property="Foreground" Value="#57F1DB" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CinemaLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Margin" Value="0,0,6,0" />
+        </Style>
+        <Style x:Key="CinemaPicker" TargetType="Button" BasedOn="{StaticResource CinemaAction}">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="ContentTemplate">
+                <Setter.Value>
+                    <DataTemplate>
+                        <DockPanel>
+                            <Path DockPanel.Dock="Right" Data="M0,0 L4,4 8,0" Stroke="{StaticResource MutedBrush}"
+                                  StrokeThickness="1.3" VerticalAlignment="Center" Margin="5,0,0,0" />
+                            <TextBlock Text="{Binding}" TextTrimming="CharacterEllipsis" />
+                        </DockPanel>
+                    </DataTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <DockPanel>
+        <Grid x:Name="TitleStrip" DockPanel.Dock="Top" Height="58" Margin="20,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <Button x:Name="BackButton" shell:WindowChrome.IsHitTestVisibleInChrome="True" Content="‹  Thư viện" MinHeight="36"
+                    VerticalAlignment="Center" Click="Close_Click" AutomationProperties.Name="Về thư viện" />
+            <Border Grid.Column="1" BorderBrush="#22FFFFFF" BorderThickness="1" Padding="12,6" CornerRadius="6"
+                    Margin="14,0,12,0" VerticalAlignment="Center" HorizontalAlignment="Left">
+                <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+            </Border>
+            <Border Grid.Column="2" BorderBrush="#26FFFFFF" BorderThickness="1" CornerRadius="6" VerticalAlignment="Center">
+            <StackPanel Orientation="Horizontal">
+                <Button Style="{StaticResource IconButton}" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        Content="&#xE921;" Click="Minimize_Click" AutomationProperties.Name="Thu nhỏ trình chiếu" />
+                <Button Style="{StaticResource IconButton}" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        Content="&#xE922;" Click="Maximize_Click" AutomationProperties.Name="Đổi kích thước trình chiếu" />
+                <Button Style="{StaticResource IconButton}" shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        Content="&#xE8BB;" Click="Close_Click" AutomationProperties.Name="Đóng trình chiếu" />
+            </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Nội dung của VideoView xuất hiện trong cửa sổ phủ trên khung hình native. -->
+        <vlc:VideoView x:Name="VideoSurface">
+            <Grid PreviewKeyDown="OnKeyDown" Focusable="True" Language="vi-VN" TextElement.Foreground="{StaticResource TextBrush}"
+                  TextElement.FontFamily="{StaticResource BodyFont}" TextElement.FontSize="14">
+                <Border x:Name="PlaybackNotice" CornerRadius="12" Padding="24" MaxWidth="448" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        Background="#F51D1F26" BorderBrush="{StaticResource OutlineBrush}" BorderThickness="1"
+                        Visibility="{Binding HasStreamNotice, Converter={x:Static local:MainWindow.BooleanVisibility}}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding Status}" AutomationProperties.LiveSetting="Polite" FontSize="18"
+                                   FontFamily="{StaticResource HeadingFont}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding MediaType}" Foreground="{StaticResource MutedBrush}" Margin="0,6,0,14" TextTrimming="CharacterEllipsis" />
+                        <Button Content="Hủy" Click="CancelStream_Click" HorizontalAlignment="Right"
+                                Visibility="{Binding CanCancelStream, Converter={x:Static local:MainWindow.BooleanVisibility}}" />
+                        <Button Content="Thử lại" Click="RetryStream_Click" HorizontalAlignment="Right" Style="{StaticResource AccentButton}"
+                                Visibility="{Binding CanRetryStream, Converter={x:Static local:MainWindow.BooleanVisibility}}" />
+                    </StackPanel>
+                </Border>
+                <!-- Danh sách nằm cùng lớp phủ VideoView để tiếp tục nhận chuột và bàn phím. -->
+                <Border x:Name="SelectionMenu" Visibility="Collapsed" HorizontalAlignment="Left" VerticalAlignment="Bottom" Width="256"
+                        Panel.ZIndex="1" Margin="24,0,0,112" Padding="8" CornerRadius="8" Background="#F5191B22"
+                        BorderBrush="{StaticResource OutlineBrush}" BorderThickness="1">
+                        <StackPanel>
+                            <DockPanel Margin="2,0,0,4">
+                                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE8BB;" Click="CloseOptions_Click"
+                                        AutomationProperties.Name="Đóng danh sách tùy chọn" />
+                                <TextBlock x:Name="SelectionHeading" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </DockPanel>
+                            <ScrollViewer MaxHeight="112" VerticalScrollBarVisibility="Auto">
+                                <ItemsControl x:Name="SelectionItems" KeyboardNavigation.DirectionalNavigation="Cycle">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button x:Name="ChoiceButton" Content="{Binding Label}" Click="SelectOption_Click"
+                                                    Style="{StaticResource CinemaAction}" HorizontalContentAlignment="Left" Margin="0,2,0,0" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </StackPanel>
+                </Border>
+                <StackPanel x:Name="TransportSurface" Margin="24,0,24,20" VerticalAlignment="Bottom">
+                    <Border x:Name="AdvancedPanel" Visibility="Collapsed" Margin="0,0,0,10" Padding="16,8,4,4" CornerRadius="12"
+                            Background="#DB0F172A" BorderBrush="#26FFFFFF" BorderThickness="1"
+                            IsEnabled="{Binding CanControlVideo}">
+                        <WrapPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,12,4">
+                                <TextBlock Text="Tốc độ" Style="{StaticResource CinemaLabel}" />
+                                <Border CornerRadius="8" BorderBrush="#1AFFFFFF" BorderThickness="1" Background="#0DFFFFFF" Padding="2">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton Style="{StaticResource CinemaSpeed}" GroupName="VideoRate" Content="0,5×" Tag="0.5" Click="Rate_Click" />
+                                        <RadioButton x:Name="DefaultRate" Style="{StaticResource CinemaSpeed}" GroupName="VideoRate"
+                                                     Content="1×" Tag="1" IsChecked="True" Click="Rate_Click" />
+                                        <RadioButton Style="{StaticResource CinemaSpeed}" GroupName="VideoRate" Content="1,25×" Tag="1.25" Click="Rate_Click" />
+                                        <RadioButton Style="{StaticResource CinemaSpeed}" GroupName="VideoRate" Content="1,5×" Tag="1.5" Click="Rate_Click" />
+                                        <RadioButton Style="{StaticResource CinemaSpeed}" GroupName="VideoRate" Content="2×" Tag="2" Click="Rate_Click" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,12,4">
+                                <TextBlock Text="Tỷ lệ" Style="{StaticResource CinemaLabel}" />
+                                <Button x:Name="AspectPicker" Tag="Aspect" Style="{StaticResource CinemaPicker}" Width="96" Click="OpenOptions_Click"
+                                        AutomationProperties.Name="Tỷ lệ khung hình" AutomationProperties.HelpText="{Binding Content, RelativeSource={RelativeSource Self}}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,12,4">
+                                <TextBlock Text="Chapter" Style="{StaticResource CinemaLabel}" />
+                                <Button x:Name="ChapterPicker" Tag="Chapter" Style="{StaticResource CinemaPicker}" Width="132" Click="OpenOptions_Click"
+                                        AutomationProperties.Name="Chọn chapter" AutomationProperties.HelpText="{Binding Content, RelativeSource={RelativeSource Self}}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,0,12,4">
+                                <TextBlock Text="Âm thanh" Style="{StaticResource CinemaLabel}" />
+                                <Button x:Name="AudioPicker" Tag="Audio" Style="{StaticResource CinemaPicker}" Width="122" Click="OpenOptions_Click"
+                                        AutomationProperties.Name="Track âm thanh" AutomationProperties.HelpText="{Binding Content, RelativeSource={RelativeSource Self}}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,12,4">
+                                    <TextBlock Text="Phụ đề" Style="{StaticResource CinemaLabel}" />
+                                    <Button x:Name="SubtitlePicker" Tag="Subtitle" Style="{StaticResource CinemaPicker}" Width="108" Click="OpenOptions_Click"
+                                            AutomationProperties.Name="Track phụ đề" AutomationProperties.HelpText="{Binding Content, RelativeSource={RelativeSource Self}}" />
+                                    <Button Content="Mở SRT/ASS" Style="{StaticResource CinemaAction}" Tag="Active" Margin="6,0,0,0" Click="OpenSubtitle_Click" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,12,4">
+                                    <TextBlock Text="Độ trễ" Style="{StaticResource CinemaLabel}" />
+                                    <Border CornerRadius="8" BorderBrush="#1AFFFFFF" BorderThickness="1" Background="#0DFFFFFF">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Button Content="−" Style="{StaticResource CinemaAction}" Click="Delay_Click"
+                                                    AutomationProperties.Name="Giảm độ trễ phụ đề" Tag="-100" />
+                                            <TextBlock x:Name="SubtitleDelay" Text="0 ms" Width="64" TextAlignment="Center" FontSize="12"
+                                                       VerticalAlignment="Center" Typography.NumeralAlignment="Tabular" AutomationProperties.LiveSetting="Polite" />
+                                            <Button Content="+" Style="{StaticResource CinemaAction}" Click="Delay_Click"
+                                                    AutomationProperties.Name="Tăng độ trễ phụ đề" Tag="100" />
+                                        </StackPanel>
+                                    </Border>
+                                </StackPanel>
+                            </StackPanel>
+                        </WrapPanel>
+                    </Border>
+                    <Border CornerRadius="12" Padding="16,7,16,12" Background="#E6000000" BorderBrush="#35FFFFFF" BorderThickness="1">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,4">
+                            <TextBlock DockPanel.Dock="Left" Width="52" Text="{Binding ElapsedText}" VerticalAlignment="Center"
+                                       FontSize="12" Typography.NumeralAlignment="Tabular" />
+                            <TextBlock DockPanel.Dock="Right" Width="52" Text="{Binding DurationText}" VerticalAlignment="Center"
+                                       FontSize="12" TextAlignment="Right" Typography.NumeralAlignment="Tabular" />
+                            <local:SeekBar Progress="{Binding Progress}" IsEnabled="{Binding CanSeek}"
+                                           AutomationProperties.Name="Vị trí phát phim" SeekRequested="SeekBar_SeekRequested" />
+                        </DockPanel>
+                        <DockPanel>
+                            <StackPanel x:Name="PlaybackActions" DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button x:Name="SubtitlesButton" Style="{StaticResource CinemaAction}" Margin="0,0,8,0"
+                                        AutomationProperties.Name="Phụ đề" Click="Subtitles_Click" IsEnabled="{Binding CanControlVideo}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Canvas Width="16" Height="16" Margin="0,0,7,0">
+                                            <Rectangle Canvas.Left="1.5" Canvas.Top="3" Width="13" Height="10" RadiusX="1.5" RadiusY="1.5"
+                                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4" />
+                                            <Path Data="M4.5,9.5 H7.5 M9.5,9.5 H11.5 M4.5,7 H9.5"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.4"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        </Canvas>
+                                        <TextBlock Text="Phụ đề" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="AdvancedButton" Style="{StaticResource CinemaAction}" Margin="0,0,8,0"
+                                        AutomationProperties.Name="Nâng cao" Click="Advanced_Click" IsEnabled="{Binding CanControlVideo}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="M2.5,4.5 H13.5 M2.5,8 H13.5 M2.5,11.5 H13.5 M5.5,3.3 V5.7 M10.5,6.8 V9.2 M6.5,10.3 V12.7"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"
+                                              Width="14" Height="14" Stretch="Uniform" Margin="0,0,6,0"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        <TextBlock Text="Nâng cao" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="FloatingAction" Style="{StaticResource CinemaAction}" Margin="0,0,8,0"
+                                        AutomationProperties.Name="Cửa sổ nổi" Click="Floating_Click">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Canvas Width="16" Height="16" Margin="0,0,6,0">
+                                            <Rectangle Canvas.Left="1.5" Canvas.Top="3" Width="13" Height="10" RadiusX="1.5" RadiusY="1.5"
+                                                       Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" />
+                                            <Rectangle Canvas.Left="7.5" Canvas.Top="7.5" Width="5.5" Height="4" RadiusX=".75" RadiusY=".75"
+                                                       Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                                        </Canvas>
+                                        <TextBlock x:Name="FloatingLabel" Text="Cửa sổ nổi" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="FullscreenButton" Style="{StaticResource CinemaAction}" Click="Fullscreen_Click"
+                                        AutomationProperties.Name="Toàn màn hình" ToolTip="Toàn màn hình (F11)">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="M2.5,6 V2.5 H6 M10,2.5 H13.5 V6 M13.5,10 V13.5 H10 M6,13.5 H2.5 V10"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"
+                                              Width="14" Height="14" Stretch="Uniform" Margin="0,0,7,0" StrokeLineJoin="Round"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        <TextBlock x:Name="FullscreenLabel" Text="Toàn màn hình" />
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                            <WrapPanel VerticalAlignment="Center">
+                                <Button x:Name="CinemaPlayButton" Style="{StaticResource IconButton}" Background="#26FFFFFF"
+                                        Content="{Binding PlayGlyph}" Click="TogglePlay_Click" IsEnabled="{Binding HasMedia}"
+                                        AutomationProperties.Name="{Binding PlayLabel}" ToolTip="{Binding PlayLabel}" />
+                                <Button x:Name="RestartButton" AutomationProperties.Name="Phát từ đầu" Style="{StaticResource CinemaAction}" Margin="12,0,0,0"
+                                        Click="Restart_Click" IsEnabled="{Binding CanRestartVideo}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <Path Data="M3.5,8 A4.5,4.5 0 1 0 4.8,4.8 L3.5,6 M3.5,3.2 V6 H6.3"
+                                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.6"
+                                              Width="14" Height="14" Stretch="Uniform" Margin="0,0,6,0" StrokeLineJoin="Round"
+                                              StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                        <TextBlock Text="Phát từ đầu" />
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock Text="&#xE767;" FontFamily="{StaticResource IconFont}" FontSize="16" Margin="16,0,10,0"
+                                           VerticalAlignment="Center" />
+                                <Slider x:Name="CinemaVolume" Width="96" Value="{Binding Volume}" Foreground="{StaticResource TextBrush}" Maximum="100"
+                                        SmallChange="5" LargeChange="10" AutomationProperties.Name="Âm lượng" />
+                            </WrapPanel>
+                        </DockPanel>
+                        <TextBlock x:Name="OptionMessage" Visibility="Collapsed" VerticalAlignment="Center" Margin="0,6,0,0" FontSize="12"
+                                   Foreground="{StaticResource MutedBrush}" AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
+                    </Border>
+                </StackPanel>
+            </Grid>
+        </vlc:VideoView>
+    </DockPanel>
+</Window>

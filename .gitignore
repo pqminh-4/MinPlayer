@@ -1,0 +1,6 @@
+.local/
+.vs/
+bin/
+obj/
+*.user
+artifacts/
