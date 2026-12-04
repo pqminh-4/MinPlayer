@@ -35,11 +35,27 @@ Write-Host "=== [3/4] Building Aurora Setup Frontend ===" -ForegroundColor Cyan
 & pnpm --dir (Join-Path $root "setup-bootstrapper") build
 if ($LASTEXITCODE -ne 0) { throw "Setup frontend build failed." }
 
-Write-Host "=== [4/4] Compiling All-in-One Offline Aurora Setup Executable ===" -ForegroundColor Cyan
-& cargo build --release --features embedded-payload --manifest-path (Join-Path $root "setup-bootstrapper\src-tauri\Cargo.toml")
+$distIndex = Join-Path $root "setup-bootstrapper\dist\index.html"
+if (-not (Test-Path $distIndex)) {
+  throw "Expected built frontend at $distIndex before compiling Rust binary."
+}
+
+Write-Host "=== [4/4] Compiling All-in-One Offline Aurora Setup Executable (custom-protocol + embedded-payload) ===" -ForegroundColor Cyan
+& cargo build --release --features "custom-protocol,embedded-payload" --manifest-path (Join-Path $root "setup-bootstrapper\src-tauri\Cargo.toml")
 if ($LASTEXITCODE -ne 0) { throw "Aurora Setup Rust release build failed." }
 
 $builtExe = Join-Path $root "setup-bootstrapper\src-tauri\target\release\minplayer-aurora-setup.exe"
+
+# Guard: verify the compiled Vite JS bundle name is embedded inside the release binary (proves custom-protocol embedded ../dist)
+$jsAsset = Get-ChildItem -Path (Join-Path $root "setup-bootstrapper\dist\assets") -Filter "index-*.js" | Select-Object -First 1
+if (-not $jsAsset) { throw "Could not find built Vite JS asset in setup-bootstrapper/dist/assets" }
+$exeBytes = [System.IO.File]::ReadAllBytes($builtExe)
+$exeAscii = [System.Text.Encoding]::ASCII.GetString($exeBytes)
+if (-not $exeAscii.Contains($jsAsset.Name)) {
+  throw "CRITICAL GUARD FAILED: Release binary does not contain embedded frontend asset $($jsAsset.Name)!"
+}
+Write-Host "Verified embedded Aurora Setup frontend asset ($($jsAsset.Name)) inside executable." -ForegroundColor Green
+
 $outDir = Join-Path $root "dist-release"
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $finalExe = Join-Path $outDir "MinPlayer-Aurora-Setup-v$version.exe"

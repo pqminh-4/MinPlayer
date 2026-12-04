@@ -1,5 +1,10 @@
 pub mod installer;
 
+#[cfg(all(feature = "embedded-payload", dev))]
+compile_error!(
+    "embedded-payload must be built with the `custom-protocol` feature enabled so ../dist is embedded instead of loading localhost:1430"
+);
+
 use installer::{
     default_install_dir, detect_existing_install, execute_full_install, get_free_disk_bytes,
     has_embedded_payload, launch_installed_app, InstallOptions, InstallProgressEvent, SetupContext,

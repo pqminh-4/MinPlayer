@@ -1,4 +1,6 @@
+#[cfg(not(feature = "embedded-payload"))]
 use base64::Engine;
+#[cfg(not(feature = "embedded-payload"))]
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -67,11 +69,13 @@ pub struct SetupSeedFile {
     pub initial_folder: Option<String>,
 }
 
+#[cfg(not(feature = "embedded-payload"))]
 #[derive(Deserialize)]
 struct LatestManifest {
     platforms: std::collections::HashMap<String, PlatformAsset>,
 }
 
+#[cfg(not(feature = "embedded-payload"))]
 #[derive(Deserialize)]
 struct PlatformAsset {
     url: String,
@@ -177,6 +181,7 @@ pub fn write_setup_seed_to_dir(app_data_dir: &Path, opts: &InstallOptions) -> Re
     Ok(path)
 }
 
+#[cfg(not(feature = "embedded-payload"))]
 fn verify_ed25519_signature(payload: &[u8], signature_b64: &str) -> Result<(), String> {
     let pub_decoded = base64::engine::general_purpose::STANDARD
         .decode(MINISIGN_PUBKEY_B64.trim())
