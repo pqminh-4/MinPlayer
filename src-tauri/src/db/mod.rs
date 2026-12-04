@@ -182,6 +182,24 @@ impl Database {
         .map_err(|e| format!("Schema init error: {e}"))?;
         // Safe additive migration for existing databases created before video_pix_fmt was tracked
         let _ = conn.execute("ALTER TABLE media_items ADD COLUMN video_pix_fmt TEXT", []);
+        // Safe idempotent migration: upgrade already-indexed browser-native MKV videos (H.264 8-bit/VP8/VP9/AV1
+        // + AAC/MP3/Opus/Vorbis/FLAC) to Direct Play over HTTP 206 byte ranges without requiring a manual rescan.
+        let _ = conn.execute(
+            r#"
+            UPDATE media_items
+            SET needs_transcode = 0
+            WHERE media_type = 'video'
+              AND needs_transcode = 1
+              AND LOWER(COALESCE(file_path, '')) LIKE '%.mkv'
+              AND (
+                  (LOWER(COALESCE(video_codec, '')) = 'h264'
+                   AND (video_pix_fmt IS NULL OR LOWER(video_pix_fmt) IN ('', 'yuv420p', 'yuvj420p', 'nv12')))
+                  OR LOWER(COALESCE(video_codec, '')) IN ('vp8', 'vp9', 'av1')
+              )
+              AND (audio_codec IS NULL OR LOWER(audio_codec) IN ('', 'aac', 'mp3', 'opus', 'vorbis', 'flac'))
+            "#,
+            [],
+        );
         Ok(())
     }
 

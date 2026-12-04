@@ -84,7 +84,10 @@ jobs:
           releaseName: 'MinPlayer v__VERSION__'
           releaseBody: |
             ### Có gì mới trong MinPlayer v__VERSION__
-            - Cải thiện hiệu năng và độ ổn định ứng dụng.
+            - **Xử lý triệt để lỗi âm thanh đi trước video trên phim dài nhiều tiếng (3–7+ tiếng):**
+              - Kích hoạt **MKV Direct Play gốc trên Edge WebView2** (HTTP `206 Partial Content`, 0% CPU FFmpeg, khóa đồng hồ phần cứng WASAPI ngay từ `0:00:00`, tua tức thì không trôi trên các tệp `.mkv` H.264/VP9/AV1 + AAC/MP3/Opus/FLAC) kèm cơ chế tự động chuyển dự phòng sang FFmpeg nếu gặp tệp ngoại lệ.
+              - Sửa lỗi dò keyframe (`probe_keyframe_before`) & đồng bộ 2 lớp khi tua/resume/đổi thuyết minh (truyền chính xác `actualStartSec`, stream-copy âm thanh `-c:a copy` cho AAC/MP3, dùng `-noaccurate_seek -copyts -start_at_zero` cho B-frame/AC3/DTS, bỏ `aresample=first_pts=0`, chuẩn hoá timescale `90000` và loại bỏ track chương giả).
+              - Giảm ưu tiên tiến trình trích phụ đề/storyboard nền và tối ưu chu kỳ lấy mẫu GPU Ambilight.
             - Tải **MinPlayer-Aurora-Setup-v__VERSION__.exe** để trải nghiệm trình cài đặt Kính Mờ Aurora All-in-One Offline (hỗ trợ tiếng Việt, cá nhân hoá chủ đề, đăng ký Windows Open With không cần UAC).
             - Bản cập nhật này đã được ký số mật mã **Ed25519** — ứng dụng MinPlayer đã cài sẽ tự động nhận thông báo và cập nhật 1 chạm.
           releaseDraft: false

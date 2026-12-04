@@ -232,7 +232,7 @@ export default function App() {
             Min<span className="setup-accent-text">Player</span> Setup
           </span>
           <span className="font-mono-num rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-slate-300">
-            v{ctx?.version || '1.1.0'}
+            v{ctx?.version || '1.1.1'}
           </span>
         </div>
 

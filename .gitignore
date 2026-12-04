@@ -13,6 +13,7 @@ setup-bootstrapper/src-tauri/payload/*.exe
 .DS_Store
 Thumbs.db
 test-fixtures
+video_test.*
 *.key
 *.sig
 

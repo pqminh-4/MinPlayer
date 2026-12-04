@@ -155,11 +155,65 @@ export function formatChannelLayout(channels?: number | null): string {
   return `${channels}ch`;
 }
 
+export function canNativeDirectPlayVideo(
+  item: MediaItem,
+  audioTrackIndex?: number,
+): boolean {
+  if (item.mediaType !== 'video' || !item.filePath) return false;
+  // Secondary dubbing tracks require FFmpeg stream selection because Chromium <video> lacks JS track switching
+  if (audioTrackIndex !== undefined && audioTrackIndex > 0) return false;
+
+  const ext = item.filePath.split('.').pop()?.toLowerCase() ?? '';
+  if (!['mp4', 'm4v', 'webm', 'mkv'].includes(ext)) return false;
+
+  const vc = (item.videoCodec || '').trim().toLowerCase();
+  const pixFmt = (item.videoPixFmt || '').trim().toLowerCase();
+  const nativeVideo =
+    vc === 'h264'
+      ? pixFmt === '' || ['yuv420p', 'yuvj420p', 'nv12'].includes(pixFmt)
+      : ['vp8', 'vp9', 'av1'].includes(vc);
+  if (!nativeVideo) return false;
+
+  const selectedAudio =
+    audioTrackIndex !== undefined
+      ? item.audioTracks.find((t) => t.index === audioTrackIndex)
+      : item.audioTracks[0];
+  const ac = (selectedAudio?.codec || item.audioCodec || '').trim().toLowerCase();
+  return ac === '' || ['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(ac);
+}
+
+export function canFastRemuxVideo(
+  item: MediaItem,
+  audioTrackIndex?: number,
+): boolean {
+  if (item.mediaType !== 'video') return false;
+  const vc = (item.videoCodec || '').trim().toLowerCase();
+  const pixFmt = (item.videoPixFmt || '').trim().toLowerCase();
+  const canCopyV =
+    vc === 'h264' && (pixFmt === '' || ['yuv420p', 'yuvj420p', 'nv12'].includes(pixFmt));
+  if (!canCopyV) return false;
+
+  const selectedAudio =
+    audioTrackIndex !== undefined
+      ? item.audioTracks.find((t) => t.index === audioTrackIndex)
+      : item.audioTracks[0];
+  const ac = (selectedAudio?.codec || item.audioCodec || '').trim().toLowerCase();
+  const ch = selectedAudio?.channels ?? item.channels ?? null;
+  const container = (item.container || '').toLowerCase();
+  const rawTs = container.includes('mpegts') || container === 'ts' || container === 'flv';
+  return (ac === 'aac' || ac === 'mp3') && (ch === null || (ch > 0 && ch <= 2)) && !rawTs;
+}
+
 export function buildPlaybackUrl(
   item: MediaItem,
   server: MediaServerInfo | null,
-  options?: { forceTranscode?: boolean; startSec?: number; audioTrackIndex?: number },
-): { url: string; isTranscoded: boolean; isHls: boolean } {
+  options?: {
+    forceTranscode?: boolean;
+    startSec?: number;
+    audioTrackIndex?: number;
+    keyframeAligned?: boolean;
+  },
+): { url: string; isTranscoded: boolean; isHls: boolean; isFastRemux: boolean } {
   if (item.mediaType === 'stream' && item.streamUrl) {
     const isHls = item.streamUrl.toLowerCase().includes('.m3u8');
     // For non-HLS online audio/radio streams, use local CORS proxy so Web Audio Visualizer works!
@@ -168,13 +222,14 @@ export function buildPlaybackUrl(
         url: `${server.baseUrl}/api/proxy?token=${encodeURIComponent(server.token)}&url=${encodeURIComponent(item.streamUrl)}`,
         isTranscoded: false,
         isHls: false,
+        isFastRemux: false,
       };
     }
-    return { url: item.streamUrl, isTranscoded: false, isHls };
+    return { url: item.streamUrl, isTranscoded: false, isHls, isFastRemux: false };
   }
 
   if (!server?.baseUrl) {
-    return { url: '', isTranscoded: false, isHls: false };
+    return { url: '', isTranscoded: false, isHls: false, isFastRemux: false };
   }
 
   const selectedAudio =
@@ -186,9 +241,14 @@ export function buildPlaybackUrl(
     selectedCodec !== '' &&
     !['aac', 'mp3', 'opus', 'vorbis', 'flac'].includes(selectedCodec);
 
+  // Dynamically allow WebView2 native Direct Play for browser-safe MP4/WebM/MKV Track 0
+  // (also upgrades legacy SQLite rows that still have needsTranscode=true without requiring rescan).
+  const canDirectPlay =
+    !options?.forceTranscode && canNativeDirectPlayVideo(item, options?.audioTrackIndex);
+
   const useTranscode = Boolean(
     options?.forceTranscode ||
-      item.needsTranscode ||
+      (!canDirectPlay && item.needsTranscode) ||
       selectedAudioNeedsTranscode ||
       (options?.audioTrackIndex !== undefined && options.audioTrackIndex > 0),
   );
@@ -196,7 +256,10 @@ export function buildPlaybackUrl(
   if (useTranscode) {
     const params = new URLSearchParams({ token: server.token });
     if (options?.startSec && options.startSec > 0.1) {
-      params.set('t', options.startSec.toFixed(2));
+      params.set('t', options.startSec.toFixed(3));
+      if (options.keyframeAligned) {
+        params.set('kf', '1');
+      }
     }
     if (options?.audioTrackIndex !== undefined) {
       params.set('audio', String(options.audioTrackIndex));
@@ -205,6 +268,7 @@ export function buildPlaybackUrl(
       url: `${server.baseUrl}/api/media/transcode/${item.id}?${params.toString()}`,
       isTranscoded: true,
       isHls: false,
+      isFastRemux: canFastRemuxVideo(item, options?.audioTrackIndex),
     };
   }
 
@@ -212,6 +276,7 @@ export function buildPlaybackUrl(
     url: `${server.baseUrl}/api/media/stream/${item.id}?token=${encodeURIComponent(server.token)}`,
     isTranscoded: false,
     isHls: false,
+    isFastRemux: false,
   };
 }
 

@@ -140,6 +140,7 @@ export const TRANSLATIONS = {
       playNextNow: 'Phát ngay',
       cancel: 'Huỷ',
       transcodingBadge: 'FFmpeg Smart Stream',
+      fastRemuxBadge: 'Fast Remux (A/V Copy)',
       directPlayBadge: 'Direct Play',
       noMovies: 'Chưa có phim hoặc video nào',
       noMoviesDesc:
@@ -497,6 +498,7 @@ export const TRANSLATIONS = {
       playNextNow: 'Play Now',
       cancel: 'Cancel',
       transcodingBadge: 'FFmpeg Smart Stream',
+      fastRemuxBadge: 'Fast Remux (A/V Copy)',
       directPlayBadge: 'Direct Play',
       noMovies: 'No movies or videos yet',
       noMoviesDesc:

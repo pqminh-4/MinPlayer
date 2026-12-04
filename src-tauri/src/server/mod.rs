@@ -64,6 +64,7 @@ struct TranscodeQuery {
     token: Option<String>,
     t: Option<f64>,
     audio: Option<usize>,
+    kf: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -385,20 +386,57 @@ async fn handle_transcode_stream(
         return (StatusCode::BAD_REQUEST, "No local file path").into_response();
     };
     let is_audio = item.media_type == "audio";
-    let start_sec = q.t.unwrap_or(0.0).max(0.0);
+    let requested_start = q.t.unwrap_or(0.0).max(0.0);
 
     let ffmpeg = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
     if !ffmpeg.available {
         return (StatusCode::SERVICE_UNAVAILABLE, "FFmpeg unavailable").into_response();
     }
 
+    let can_copy_v = !is_audio
+        && FfmpegToolkit::can_stream_copy_video(
+            item.video_codec.as_deref(),
+            item.video_pix_fmt.as_deref(),
+        );
+
+    // Server-side safety net: always align mid-GOP seeks on stream-copied video to the exact preceding
+    // keyframe unless the caller already passed a keyframe-probed timestamp (`kf=1`).
+    let actual_start_sec = if can_copy_v && requested_start > 0.1 && q.kf != Some(1) {
+        let ff_clone = ffmpeg.clone();
+        let fp_clone = fp.clone();
+        tokio::task::spawn_blocking(move || {
+            ff_clone
+                .probe_keyframe_before(Path::new(&fp_clone), requested_start)
+                .unwrap_or(requested_start)
+        })
+        .await
+        .unwrap_or(requested_start)
+    } else {
+        requested_start
+    };
+
+    // Resolve the exact selected audio track's codec & channel count for safe audio stream-copying
+    let selected_audio = q
+        .audio
+        .and_then(|idx| item.audio_tracks.iter().find(|tr| tr.index == idx))
+        .or_else(|| item.audio_tracks.first());
+    let selected_audio_codec = selected_audio
+        .map(|tr| tr.codec.as_str())
+        .or(item.audio_codec.as_deref());
+    let selected_audio_channels = selected_audio
+        .and_then(|tr| tr.channels)
+        .or(item.channels);
+
     let mut child = match ffmpeg.spawn_transcode_child(
         Path::new(&fp),
         is_audio,
-        start_sec,
+        actual_start_sec,
         q.audio,
         item.video_codec.as_deref(),
         item.video_pix_fmt.as_deref(),
+        selected_audio_codec,
+        selected_audio_channels,
+        item.container.as_deref(),
     ) {
         Ok(c) => c,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
@@ -421,6 +459,10 @@ async fn handle_transcode_stream(
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(val) = HeaderValue::from_str(&format!("{:.3}", actual_start_sec)) {
+        resp.headers_mut()
+            .insert(HeaderName::from_static("x-minplayer-actual-start"), val);
+    }
     resp
 }
 
@@ -698,7 +740,8 @@ pub async fn start_media_server(state: MediaServerState) -> Result<String, Strin
             header::RANGE,
             header::CONTENT_TYPE,
             HeaderName::from_static("x-minplayer-token"),
-        ]);
+        ])
+        .expose_headers([HeaderName::from_static("x-minplayer-actual-start")]);
 
     let app = Router::new()
         .route("/api/media/stream/{id}", get(handle_direct_stream))

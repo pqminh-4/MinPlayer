@@ -94,7 +94,8 @@ fn test_real_ffmpeg_media_pipeline_end_to_end() {
     assert_eq!(mkv_item.series_name.as_deref(), Some("Aurora Cinema"));
     assert_eq!(mkv_item.season_number, Some(1));
     assert_eq!(mkv_item.episode_number, Some(2));
-    assert!(mkv_item.needs_transcode);
+    // Browser-native 8-bit H.264 + AAC MKV is directly playable in Edge WebView2 over HTTP 206 byte ranges
+    assert!(!mkv_item.needs_transcode);
     assert!(!mkv_item.subtitle_tracks.is_empty(), "Expected embedded SRT track");
     assert!(mkv_item.artwork_path.is_some(), "Expected extracted video poster");
     assert!(mkv_item.dominant_color.is_some(), "Expected dominant color from poster");
@@ -162,6 +163,7 @@ fn test_real_ffmpeg_media_pipeline_end_to_end() {
     assert_eq!(multi_item.audio_tracks[2].language.as_deref(), Some("jpn"));
 
     // Verify real FFmpeg remux of Track 1 (Vietnamese Dub) with A/V sync lock flags produces valid MP4 stream bytes
+    let track1 = multi_item.audio_tracks.get(1);
     let args = ffmpeg.build_transcode_args(
         &multi_mkv,
         false,
@@ -169,6 +171,9 @@ fn test_real_ffmpeg_media_pipeline_end_to_end() {
         Some(1),
         multi_item.video_codec.as_deref(),
         multi_item.video_pix_fmt.as_deref(),
+        track1.map(|t| t.codec.as_str()),
+        track1.and_then(|t| t.channels),
+        multi_item.container.as_deref(),
     );
     let remux_out = Command::new(&ffmpeg.ffmpeg_bin)
         .args(&args)

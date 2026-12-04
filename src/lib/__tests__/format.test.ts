@@ -53,14 +53,59 @@ describe('format & playback URL helpers', () => {
     expect(direct.isTranscoded).toBe(false);
     expect(direct.url).toContain('/api/media/stream/m1');
 
-    const mkv = buildPlaybackUrl(makeMedia({ needsTranscode: true }), SERVER, {
-      startSec: 42,
-      audioTrackIndex: 1,
-    });
-    expect(mkv.isTranscoded).toBe(true);
-    expect(mkv.url).toContain('/api/media/transcode/m1');
-    expect(mkv.url).toContain('t=42.00');
-    expect(mkv.url).toContain('audio=1');
+    // Browser-native MKV (8-bit H.264 + AAC) dynamically Direct Plays on Track 0 even on legacy DB rows
+    const nativeMkv = buildPlaybackUrl(
+      makeMedia({
+        filePath: 'D:/Movies/long_3h.mkv',
+        videoCodec: 'h264',
+        videoPixFmt: 'yuv420p',
+        audioCodec: 'aac',
+        channels: 1,
+        needsTranscode: true,
+      }),
+      SERVER,
+    );
+    expect(nativeMkv.isTranscoded).toBe(false);
+    expect(nativeMkv.url).toContain('/api/media/stream/m1');
+
+    // Switching to Track 1+ (dubbing track) uses Keyframe-Aligned Fast Remux with millisecond precision
+    const dubMkv = buildPlaybackUrl(
+      makeMedia({
+        filePath: 'D:/Movies/long_3h.mkv',
+        videoCodec: 'h264',
+        videoPixFmt: 'yuv420p',
+        audioCodec: 'aac',
+        channels: 1,
+        needsTranscode: false,
+      }),
+      SERVER,
+      {
+        startSec: 3597.533,
+        audioTrackIndex: 1,
+        keyframeAligned: true,
+      },
+    );
+    expect(dubMkv.isTranscoded).toBe(true);
+    expect(dubMkv.isFastRemux).toBe(true);
+    expect(dubMkv.url).toContain('/api/media/transcode/m1');
+    expect(dubMkv.url).toContain('t=3597.533');
+    expect(dubMkv.url).toContain('kf=1');
+    expect(dubMkv.url).toContain('audio=1');
+
+    // AC3 / Hi10P MKV still routes through FFmpeg transcode
+    const ac3Mkv = buildPlaybackUrl(
+      makeMedia({
+        filePath: 'D:/Movies/surround.mkv',
+        videoCodec: 'h264',
+        videoPixFmt: 'yuv420p',
+        audioCodec: 'ac3',
+        channels: 6,
+        needsTranscode: true,
+      }),
+      SERVER,
+    );
+    expect(ac3Mkv.isTranscoded).toBe(true);
+    expect(ac3Mkv.isFastRemux).toBe(false);
   });
 
   it('formats Vietnamese dubbing/commentary audio track labels and channel layouts', () => {

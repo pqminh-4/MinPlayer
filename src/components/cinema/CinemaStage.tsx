@@ -115,11 +115,15 @@ export function CinemaStage() {
   const pendingLoadedCleanupRef = useRef<(() => void) | null>(null);
   const pendingNativeReloadRef = useRef<{ sec: number; audioTrack: number } | null>(null);
   const openMenuRef = useRef<'none' | 'sub' | 'audio' | 'speed' | 'aspect'>('none');
+  const transcodeOffsetRef = useRef(0);
+  const switchingSourceRef = useRef(false);
+  const directFallbackTriedRef = useRef(false);
+  const forceTranscodeRef = useRef(false);
 
   const [hudVisible, setHudVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isTranscoded, setIsTranscoded] = useState(false);
-  const [transcodeOffset, setTranscodeOffset] = useState(0);
+  const [isFastRemux, setIsFastRemux] = useState(false);
   const [scrubSec, setScrubSec] = useState<number | null>(null);
   const [loadedCues, setLoadedCues] = useState<SubtitleCue[]>([]);
   const [storyboard, setStoryboard] = useState<StoryboardInfo | null>(null);
@@ -183,13 +187,14 @@ export function CinemaStage() {
     };
   }, [clearHudTimer]);
 
-  // Load media source (Direct / HLS.js / FFmpeg Smart Transcode with keyframe-aligned offset)
+  // Load media source (Direct Play / HLS.js / Keyframe-Aligned Smart Remux & Transcode)
   const loadVideoSource = useCallback(
-    (startSec: number, audioTrackIdx: number) => {
+    (startSec: number, audioTrackIdx: number, opts?: { forceTranscode?: boolean }) => {
       const video = videoRef.current;
       if (!video || !currentItem) return;
 
       const mySeq = ++loadSeqRef.current;
+      const useForceTranscode = Boolean(opts?.forceTranscode || forceTranscodeRef.current);
 
       if (pendingLoadedCleanupRef.current) {
         pendingLoadedCleanupRef.current();
@@ -200,21 +205,34 @@ export function CinemaStage() {
         hlsRef.current = null;
       }
 
-      const { url, isTranscoded: transcoded, isHls } = buildPlaybackUrl(currentItem, serverInfo, {
+      const initialPlan = buildPlaybackUrl(currentItem, serverInfo, {
         startSec,
         audioTrackIndex: audioTrackIdx,
+        forceTranscode: useForceTranscode,
       });
-      if (!url) return;
+      if (!initialPlan.url) return;
 
+      const { isTranscoded: transcoded, isHls, isFastRemux: fastRemux } = initialPlan;
       setIsTranscoded(transcoded);
-      setTranscodeOffset(transcoded ? startSec : 0);
+      setIsFastRemux(fastRemux);
+      switchingSourceRef.current = true;
 
-      const applySourceToVideo = (resolvedOffset: number) => {
+      const applySourceToVideo = (resolvedOffset: number, keyframeAligned: boolean) => {
         if (loadSeqRef.current !== mySeq) return;
         const vid = videoRef.current;
         if (!vid) return;
 
-        setTranscodeOffset(transcoded ? resolvedOffset : 0);
+        // Rebuild URL with the exact probed keyframe timestamp (`kf=1`) so FFmpeg starts video & audio
+        // on the exact same keyframe boundary (eliminates +1.4s..+2.8s seek audio-ahead jumps!).
+        const { url: resolvedUrl } = buildPlaybackUrl(currentItem, serverInfo, {
+          startSec: resolvedOffset,
+          audioTrackIndex: audioTrackIdx,
+          forceTranscode: useForceTranscode,
+          keyframeAligned,
+        });
+        if (!resolvedUrl) return;
+
+        transcodeOffsetRef.current = transcoded ? resolvedOffset : 0;
 
         const pState = usePlayerStore.getState();
         const useDsp =
@@ -239,10 +257,11 @@ export function CinemaStage() {
 
         if (isHls && Hls.isSupported()) {
           const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
-          hls.loadSource(url);
+          hls.loadSource(resolvedUrl);
           hls.attachMedia(vid);
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
             if (loadSeqRef.current !== mySeq) return;
+            switchingSourceRef.current = false;
             if (usePlayerStore.getState().isPlaying) {
               void vid.play().catch(() => {});
             }
@@ -262,13 +281,14 @@ export function CinemaStage() {
           });
           hlsRef.current = hls;
         } else {
-          vid.src = url;
+          vid.src = resolvedUrl;
           vid.load();
           const onLoaded = () => {
             if (loadSeqRef.current !== mySeq) return;
             if (!transcoded && startSec > 0.5 && Number.isFinite(vid.duration)) {
               vid.currentTime = Math.min(vid.duration - 1, startSec);
             }
+            switchingSourceRef.current = false;
             if (usePlayerStore.getState().isPlaying) {
               void vid.play().catch(() => {});
             }
@@ -280,25 +300,27 @@ export function CinemaStage() {
         }
       };
 
-      // Probe exact prior keyframe timestamp for stream-copied MKV seeks so subtitles stay 0ms synced!
+      // Probe exact prior keyframe timestamp BEFORE opening transcode stream so video, audio & subtitles
+      // all lock onto the identical keyframe timestamp (0ms seek jump & 0ms subtitle drift).
       if (transcoded && startSec > 0.1 && currentItem.mediaType === 'video') {
         const anchorUrl = buildSeekAnchorUrl(currentItem.id, startSec, serverInfo);
         if (anchorUrl) {
           fetch(anchorUrl)
             .then((r) => (r.ok ? r.json() : null))
             .then((data: { actualStartSec?: number } | null) => {
-              const actual =
-                data && typeof data.actualStartSec === 'number' && Number.isFinite(data.actualStartSec)
-                  ? data.actualStartSec
-                  : startSec;
-              applySourceToVideo(actual);
+              const hasValid =
+                Boolean(data) &&
+                typeof data?.actualStartSec === 'number' &&
+                Number.isFinite(data.actualStartSec);
+              const actual = hasValid ? data!.actualStartSec! : startSec;
+              applySourceToVideo(actual, hasValid);
             })
-            .catch(() => applySourceToVideo(startSec));
+            .catch(() => applySourceToVideo(startSec, false));
           return;
         }
       }
 
-      applySourceToVideo(startSec);
+      applySourceToVideo(startSec, false);
     },
     [currentItem, serverInfo, setIsPlayingExternal, showToast],
   );
@@ -402,6 +424,9 @@ export function CinemaStage() {
     setNextEpDismissed(false);
     setStoryboard(null);
     setScrubSec(null);
+    directFallbackTriedRef.current = false;
+    forceTranscodeRef.current = false;
+    transcodeOffsetRef.current = 0;
 
     const resumeSec =
       !currentItem.completed && currentItem.resumePositionMs > 3000
@@ -544,6 +569,7 @@ export function CinemaStage() {
     let ema3 = [129, 140, 248];
 
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       const video = videoRef.current;
       if (!video || video.readyState < 2 || video.paused) return;
       try {
@@ -583,7 +609,7 @@ export function CinemaStage() {
       } catch {
         // Remote non-CORS stream may taint canvas
       }
-    }, 160);
+    }, 320);
 
     return () => {
       window.clearInterval(timer);
@@ -894,9 +920,9 @@ export function CinemaStage() {
               crossOrigin="anonymous"
               playsInline
               onTimeUpdate={(e) => {
-                if (scrubSec !== null) return;
+                if (scrubSec !== null || switchingSourceRef.current) return;
                 const v = e.currentTarget;
-                const realTime = transcodeOffset + (v.currentTime || 0);
+                const realTime = transcodeOffsetRef.current + (v.currentTime || 0);
                 const realDur =
                   currentItem.durationMs > 0
                     ? currentItem.durationMs / 1000
@@ -908,6 +934,21 @@ export function CinemaStage() {
               onError={() => {
                 // Ignore empty-src reset errors during cleanup
                 if (!videoRef.current?.getAttribute('src')) return;
+                // Seamless one-shot fallback: if native Direct Play fails on an exotic container/profile,
+                // transparently retry once using Keyframe-Exact FFmpeg Smart Remux/Transcode.
+                if (
+                  !isTranscoded &&
+                  !directFallbackTriedRef.current &&
+                  currentItem.mediaType === 'video' &&
+                  currentItem.filePath
+                ) {
+                  directFallbackTriedRef.current = true;
+                  forceTranscodeRef.current = true;
+                  const resumeAt = usePlayerStore.getState().currentTime;
+                  loadVideoSource(resumeAt, activeAudioTrack, { forceTranscode: true });
+                  return;
+                }
+                switchingSourceRef.current = false;
                 showToast(t.cinema.videoLoadError, 'error');
                 setIsPlayingExternal(false);
               }}
@@ -1005,12 +1046,18 @@ export function CinemaStage() {
                   )}
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
-                      isTranscoded
-                        ? 'bg-amber-400/20 text-amber-200'
-                        : 'bg-emerald-400/20 text-emerald-200'
+                      !isTranscoded
+                        ? 'bg-emerald-400/20 text-emerald-200'
+                        : isFastRemux
+                          ? 'bg-cyan-400/20 text-cyan-200'
+                          : 'bg-amber-400/20 text-amber-200'
                     }`}
                   >
-                    {isTranscoded ? t.cinema.transcodingBadge : t.cinema.directPlayBadge}
+                    {!isTranscoded
+                      ? t.cinema.directPlayBadge
+                      : isFastRemux
+                        ? t.cinema.fastRemuxBadge
+                        : t.cinema.transcodingBadge}
                   </span>
                 </div>
               </div>
