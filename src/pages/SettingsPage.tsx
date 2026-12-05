@@ -22,6 +22,7 @@ import { AURORA_THEMES } from '@/styles/themes';
 import { tauriApi } from '@/lib/tauri';
 import { getTranslations } from '@/i18n/translations';
 import { GITHUB_REPO_SLUG, normalizeVersion } from '@/lib/updaterUtils';
+import { BrandLogo } from '@/components/common/BrandLogo';
 
 export function SettingsPage() {
   const {
@@ -114,11 +115,14 @@ export function SettingsPage() {
 
   return (
     <div className="h-full space-y-6 overflow-y-auto px-6 pt-6 pb-32">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-white">{t.settings.title}</h1>
-        <p className="mt-0.5 text-xs text-slate-400">
-          MinPlayer v{normalizeVersion(currentVersion)} • Tauri v2 + Rust Media Server + Aurora Frosted Glass
-        </p>
+      <div className="flex items-center gap-3.5">
+        <BrandLogo size={46} glow />
+        <div>
+          <h1 className="font-display text-2xl font-bold text-white">{t.settings.title}</h1>
+          <p className="mt-0.5 text-xs text-slate-400">
+            MinPlayer v{normalizeVersion(currentVersion)} • Tauri v2 + Rust Media Server + Aurora Frosted Glass
+          </p>
+        </div>
       </div>
 
       {/* 1. Aurora Frosted Glass Appearance */}

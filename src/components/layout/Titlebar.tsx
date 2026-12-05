@@ -9,10 +9,10 @@ import {
   PictureInPicture2,
   Pin,
   Search,
-  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
+import { BrandLogo } from '@/components/common/BrandLogo';
 import { useUIStore } from '@/store/useUIStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
@@ -116,16 +116,7 @@ export function Titlebar() {
       {/* Left: Brand & Quick Media Import */}
       <div className="flex items-center gap-3" data-tauri-drag-region>
         <div className="flex items-center gap-2.5" data-tauri-drag-region>
-          <div
-            className="flex h-7 w-7 items-center justify-center rounded-lg shadow-lg"
-            style={{
-              background:
-                'linear-gradient(135deg, rgb(var(--aurora-1)) 0%, rgb(var(--aurora-2)) 55%, rgb(var(--aurora-3)) 100%)',
-              boxShadow: '0 0 18px rgba(var(--aurora-1) / 0.5)',
-            }}
-          >
-            <Sparkles size={15} className="text-slate-950" strokeWidth={2.4} />
-          </div>
+          <BrandLogo size={28} glow />
           <div className="leading-tight" data-tauri-drag-region>
             <span className="font-display text-sm font-bold tracking-wide text-white">
               Min<span className="aurora-accent-text">Player</span>

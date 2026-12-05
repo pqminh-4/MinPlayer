@@ -1,7 +1,7 @@
 {
   "name": "minplayer-aurora-setup",
   "private": true,
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "MinPlayer — Personalized Aurora Frosted Glass Setup Bootstrapper",
   "type": "module",
   "scripts": {

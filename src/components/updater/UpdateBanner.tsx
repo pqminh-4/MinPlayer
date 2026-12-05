@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowDownToLine, Sparkles, X } from 'lucide-react';
+import { ArrowDownToLine, X } from 'lucide-react';
+import { BrandLogo } from '@/components/common/BrandLogo';
 import { useUpdaterStore } from '@/store/useUpdaterStore';
 import { useUIStore } from '@/store/useUIStore';
 import { getTranslations } from '@/i18n/translations';
@@ -38,15 +39,7 @@ export function UpdateBanner() {
           />
 
           <div className="relative z-10 flex items-start gap-3">
-            <div
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-950 shadow-lg"
-              style={{
-                background:
-                  'linear-gradient(135deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)))',
-              }}
-            >
-              <Sparkles size={18} strokeWidth={2.3} />
-            </div>
+            <BrandLogo size={42} glow />
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">

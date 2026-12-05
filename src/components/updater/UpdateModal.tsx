@@ -9,9 +9,9 @@ import {
   Loader2,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   X,
 } from 'lucide-react';
+import { BrandLogo } from '@/components/common/BrandLogo';
 import { useUpdaterStore } from '@/store/useUpdaterStore';
 import { useUIStore } from '@/store/useUIStore';
 import { tauriApi } from '@/lib/tauri';
@@ -109,15 +109,7 @@ export function UpdateModal() {
             {/* Header */}
             <div className="relative z-10 flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl text-slate-950 shadow-lg"
-                  style={{
-                    background:
-                      'linear-gradient(135deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
-                  }}
-                >
-                  <Sparkles size={20} strokeWidth={2.4} />
-                </div>
+                <BrandLogo size={46} glow />
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-display text-lg font-bold text-white">

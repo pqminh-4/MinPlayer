@@ -14,6 +14,8 @@ setup-bootstrapper/src-tauri/payload/*.exe
 Thumbs.db
 test-fixtures
 video_test.*
+__pycache__/
+*.pyc
 *.key
 *.sig
 

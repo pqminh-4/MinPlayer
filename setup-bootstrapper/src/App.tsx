@@ -219,20 +219,19 @@ export default function App() {
         className="flex h-11 shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/45 px-4 backdrop-blur-xl"
       >
         <div className="flex items-center gap-2" data-tauri-drag-region>
-          <div
-            className="flex h-6 w-6 items-center justify-center rounded-lg text-slate-950 shadow"
-            style={{
-              background:
-                'linear-gradient(135deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
-            }}
-          >
-            <Sparkles size={13} strokeWidth={2.5} />
-          </div>
+          <img
+            src="/app-icon.png"
+            alt="MinPlayer"
+            width={24}
+            height={24}
+            draggable={false}
+            className="h-6 w-6 shrink-0 object-contain drop-shadow-[0_0_10px_rgba(var(--aurora-1)/0.45)]"
+          />
           <span className="font-display text-xs font-bold tracking-wide text-white">
             Min<span className="setup-accent-text">Player</span> Setup
           </span>
           <span className="font-mono-num rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-slate-300">
-            v{ctx?.version || '1.1.1'}
+            v{ctx?.version || '1.1.2'}
           </span>
         </div>
 
@@ -299,14 +298,23 @@ export default function App() {
               className="flex h-full flex-col justify-between"
             >
               <div className="flex flex-1 flex-col items-center justify-center text-center">
-                <div
-                  className="mb-4 flex h-20 w-20 items-center justify-center rounded-[22px] text-slate-950 shadow-[0_0_50px_rgba(var(--aurora-1)/0.55)] ring-1 ring-white/35"
-                  style={{
-                    background:
-                      'linear-gradient(135deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)) 55%, rgb(var(--aurora-3)))',
-                  }}
-                >
-                  <Play size={34} fill="currentColor" className="ml-1" />
+                <div className="relative mb-4 flex h-24 w-24 items-center justify-center">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -inset-3 rounded-full opacity-65 blur-2xl transition-colors duration-700"
+                    style={{
+                      background:
+                        'radial-gradient(circle, rgba(var(--aurora-1) / 0.55), rgba(var(--aurora-3) / 0.4), transparent 72%)',
+                    }}
+                  />
+                  <img
+                    src="/app-icon.png"
+                    alt="MinPlayer"
+                    width={88}
+                    height={88}
+                    draggable={false}
+                    className="relative z-10 h-[88px] w-[88px] object-contain drop-shadow-[0_14px_32px_rgba(0,0,0,0.65)]"
+                  />
                 </div>
 
                 <span className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-3 py-1 text-[11px] font-medium text-cyan-200">
