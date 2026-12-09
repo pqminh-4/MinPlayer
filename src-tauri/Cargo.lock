@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "minplayer"
-version = "1.1.2"
+version = "1.2.0"
 dependencies = [
  "axum",
  "base64 0.22.1",

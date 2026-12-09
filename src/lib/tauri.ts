@@ -88,6 +88,24 @@ export const tauriApi = {
   },
 
   async addStream(title: string, url: string, genre?: string): Promise<MediaItem> {
+    if (!isTauriEnv()) {
+      return {
+        id: `preview-stream-${Date.now()}`,
+        streamUrl: url,
+        mediaType: 'stream',
+        title,
+        genre: genre ?? 'Online Stream',
+        durationMs: 0,
+        fileSize: 0,
+        audioTracks: [],
+        subtitleTracks: [],
+        resumePositionMs: 0,
+        completed: false,
+        playCount: 0,
+        isFavorite: false,
+        addedAt: Date.now(),
+      };
+    }
     return invoke<MediaItem>('add_stream', { title, url, genre: genre ?? null });
   },
 
@@ -234,11 +252,11 @@ export const tauriApi = {
   },
 
   async getAppVersion(): Promise<string> {
-    if (!isTauriEnv()) return '1.1.2';
+    if (!isTauriEnv()) return '1.2.0';
     try {
       return await getVersion();
     } catch {
-      return '1.1.2';
+      return '1.2.0';
     }
   },
 

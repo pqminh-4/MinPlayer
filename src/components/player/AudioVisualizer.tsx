@@ -1,13 +1,31 @@
 import { useEffect, useRef } from 'react';
 import { audioEngine } from '@/lib/audioEngine';
 import { useUIStore } from '@/store/useUIStore';
-import type { VisualizerMode } from '@/types/media';
+import { VisualizerAnalyzer } from '@/lib/visualizer/audioAnalyzer';
+import {
+  resolveVisualizerPalette,
+  type ResolvedVisualizerPalette,
+} from '@/lib/visualizer/presets';
+import {
+  createVisualizerRenderer,
+  type VisualizerVariant,
+} from '@/lib/visualizer/renderers';
+import type { VisualizerColorScheme, VisualizerMode } from '@/types/media';
 
 interface AudioVisualizerProps {
   mode: VisualizerMode;
   isPlaying: boolean;
-  className?: string;
+  colorScheme?: VisualizerColorScheme;
+  sensitivity?: number;
+  smoothing?: number;
+  variant?: VisualizerVariant;
+  /** Legacy shorthand for variant="compact" */
   compact?: boolean;
+  /** Normalized radius ratio (0..0.48) of central circular disc for radial styles */
+  innerDiscRatio?: number;
+  /** Zero-rerender callback invoked each animation frame with smoothed bass & beat impulse */
+  onEnergyFrame?: (bass: number, beat: number) => void;
+  className?: string;
   /** Suspend animation completely when obscured by a fullscreen overlay */
   hidden?: boolean;
 }
@@ -20,35 +38,84 @@ function readCssRgb(varName: string, fallback: string): string {
 export function AudioVisualizer({
   mode,
   isPlaying,
-  className = 'h-24 w-full',
+  colorScheme = 'theme',
+  sensitivity = 1.0,
+  smoothing = 0.68,
+  variant,
   compact = false,
+  innerDiscRatio,
+  onEnergyFrame,
+  className = 'h-24 w-full',
   hidden = false,
 }: AudioVisualizerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const theme = useUIStore((s) => s.theme);
   const adaptiveColors = useUIStore((s) => s.adaptiveColors);
-  const colorsRef = useRef<[string, string, string]>(['45 212 191', '56 189 248', '129 140 248']);
 
-  // Cache CSS theme variables only when theme/adaptive colors change instead of calling getComputedStyle at 60fps
+  const effectiveVariant: VisualizerVariant = variant ?? (compact ? 'compact' : 'split');
+
+  // Keep dynamic parameters in refs so live slider/color/play tweaks never reset the canvas or particle pool
+  const paletteRef = useRef<ResolvedVisualizerPalette>(
+    resolveVisualizerPalette('theme', ['45 212 191', '56 189 248', '129 140 248'], null),
+  );
+  const paramsRef = useRef({
+    isPlaying,
+    sensitivity,
+    smoothing,
+    innerDiscRatio,
+    onEnergyFrame,
+  });
+  paramsRef.current = {
+    isPlaying,
+    sensitivity,
+    smoothing,
+    innerDiscRatio,
+    onEnergyFrame,
+  };
+
+  // Wake-up trigger ref so changing isPlaying/palette/params restarts a settled loop cleanly
+  const wakeRef = useRef<(() => void) | null>(null);
+
+  // Cache CSS theme & palette variables only when theme/adaptive/colorScheme change
   useEffect(() => {
-    colorsRef.current = [
+    const themeTriplets: [string, string, string] = [
       readCssRgb('--aurora-1', '45 212 191'),
       readCssRgb('--aurora-2', '56 189 248'),
       readCssRgb('--aurora-3', '129 140 248'),
     ];
-  }, [theme, adaptiveColors]);
+    paletteRef.current = resolveVisualizerPalette(colorScheme, themeTriplets, adaptiveColors);
+    wakeRef.current?.();
+  }, [theme, adaptiveColors, colorScheme]);
+
+  // Wake up loop immediately when playback state or tuning changes
+  useEffect(() => {
+    wakeRef.current?.();
+  }, [isPlaying, sensitivity, smoothing, innerDiscRatio]);
 
   useEffect(() => {
-    if (mode === 'off' || hidden) return;
+    if (mode === 'off' || hidden) {
+      paramsRef.current.onEnergyFrame?.(0, 0);
+      return;
+    }
+
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const bandCount = effectiveVariant === 'compact' ? 32 : 64;
+    const waveCount = effectiveVariant === 'compact' ? 64 : 128;
+    const analyzer = new VisualizerAnalyzer(bandCount, waveCount);
+    const renderer = createVisualizerRenderer(mode);
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
     let rafId = 0;
-    const barCount = compact ? 28 : 56;
-    const peaks = new Float32Array(barCount);
-    let phase = 0;
+    let running = false;
+    let lastTs = performance.now();
+    let elapsedTime = 0;
     let cssWidth = 0;
     let cssHeight = 0;
 
@@ -62,149 +129,99 @@ export function AudioVisualizer({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
-    const drawFrame = () => {
+    const drawStep = (now: number) => {
+      const dt = Math.max(0.001, Math.min(0.05, (now - lastTs) / 1000));
+      lastTs = now;
+
+      const p = paramsRef.current;
+      elapsedTime += p.isPlaying ? dt : dt * 0.25;
+
       const w = cssWidth;
       const h = cssHeight;
-      if (w <= 0 || h <= 0) return;
+      if (w <= 0 || h <= 0) {
+        return false;
+      }
+
+      const freqData = audioEngine.getFrequencyData();
+      const timeData = audioEngine.getTimeDomainData();
+      const sampleRate = audioEngine.getSampleRate();
+
+      const frame = analyzer.step({
+        freqData,
+        timeData,
+        sampleRate,
+        dt,
+        isPlaying: p.isPlaying,
+        sensitivity: p.sensitivity,
+        smoothing: p.smoothing,
+      });
 
       ctx.clearRect(0, 0, w, h);
-      const [c1, c2, c3] = colorsRef.current;
-      const freq = audioEngine.getFrequencyData();
-      phase += isPlaying ? 0.032 : 0.008;
+      renderer.render({
+        ctx,
+        width: w,
+        height: h,
+        dt,
+        time: elapsedTime,
+        frame,
+        palette: paletteRef.current,
+        variant: effectiveVariant,
+        isPlaying: p.isPlaying,
+        innerDiscRatio: p.innerDiscRatio,
+        reducedMotion,
+      });
 
-      if (mode === 'bars') {
-        const gap = compact ? 2.5 : 4;
-        const barW = Math.max(2, (w - gap * (barCount - 1)) / barCount);
-        const grad = ctx.createLinearGradient(0, h, 0, 0);
-        grad.addColorStop(0, `rgb(${c3} / 0.85)`);
-        grad.addColorStop(0.55, `rgb(${c2} / 0.92)`);
-        grad.addColorStop(1, `rgb(${c1} / 1)`);
+      p.onEnergyFrame?.(frame.bass, frame.beatImpulse);
+      return frame.isSettled;
+    };
 
-        for (let i = 0; i < barCount; i++) {
-          const bin = Math.min(
-            freq.length - 1,
-            Math.floor(Math.pow(i / barCount, 1.45) * (freq.length * 0.65)),
-          );
-          const val = isPlaying ? freq[bin] / 255 : 0.06 + Math.sin(phase + i * 0.25) * 0.03;
-          const barH = Math.max(3, val * (h - 6));
+    const loop = (now: number) => {
+      const settled = drawStep(now);
+      if (settled) {
+        running = false;
+        rafId = 0;
+        return;
+      }
+      rafId = requestAnimationFrame(loop);
+    };
 
-          if (barH > peaks[i]) peaks[i] = barH;
-          else peaks[i] = Math.max(barH, peaks[i] - 0.85);
+    const startLoop = () => {
+      if (running) return;
+      running = true;
+      lastTs = performance.now();
+      rafId = requestAnimationFrame(loop);
+    };
 
-          const x = i * (barW + gap);
-          const y = h - barH;
-
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.roundRect(x, y, barW, barH, [barW / 2, barW / 2, 2, 2]);
-          ctx.fill();
-
-          if (!compact) {
-            ctx.fillStyle = `rgb(${c1} / 0.95)`;
-            ctx.beginPath();
-            ctx.roundRect(x, Math.max(1, h - peaks[i] - 3), barW, 2.2, 2);
-            ctx.fill();
-          }
-        }
-      } else if (mode === 'ribbon') {
-        const layers = compact ? 2 : 3;
-        const colors = [c1, c2, c3];
-        for (let layer = 0; layer < layers; layer++) {
-          ctx.beginPath();
-          const midY = h * 0.56;
-          const points = compact ? 36 : 72;
-          for (let i = 0; i <= points; i++) {
-            const ratio = i / points;
-            const x = ratio * w;
-            const bin = Math.min(freq.length - 1, Math.floor(ratio * 240));
-            const amp = isPlaying ? freq[bin] / 255 : 0.08;
-            const env = Math.sin(ratio * Math.PI);
-            const wave =
-              Math.sin(ratio * (5 + layer * 1.6) + phase * (1 + layer * 0.35)) *
-              (h * 0.38 * amp + (compact ? 3 : 6)) *
-              env;
-            const y = midY + wave * (layer % 2 === 0 ? 1 : -0.82);
-            if (i === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-
-          ctx.strokeStyle = `rgb(${colors[layer]} / ${0.88 - layer * 0.2})`;
-          ctx.lineWidth = compact ? 1.8 : 2.5 - layer * 0.4;
-          ctx.shadowColor = `rgb(${colors[layer]} / 0.65)`;
-          ctx.shadowBlur = compact ? 8 : 16;
-          ctx.stroke();
-
-          if (layer === 0) {
-            ctx.lineTo(w, h);
-            ctx.lineTo(0, h);
-            ctx.closePath();
-            const fillGrad = ctx.createLinearGradient(0, 0, 0, h);
-            fillGrad.addColorStop(0, `rgb(${c1} / 0.24)`);
-            fillGrad.addColorStop(1, `rgb(${c3} / 0.01)`);
-            ctx.shadowBlur = 0;
-            ctx.fillStyle = fillGrad;
-            ctx.fill();
-          }
-        }
-      } else if (mode === 'orb') {
-        const cx = w / 2;
-        const cy = h / 2;
-        const baseR = Math.min(w, h) * 0.32;
-        const rays = 96;
-
-        const radial = ctx.createRadialGradient(cx, cy, baseR * 0.4, cx, cy, baseR * 1.55);
-        radial.addColorStop(0, `rgb(${c1} / 0.22)`);
-        radial.addColorStop(0.55, `rgb(${c2} / 0.14)`);
-        radial.addColorStop(1, 'transparent');
-        ctx.fillStyle = radial;
-        ctx.fillRect(0, 0, w, h);
-
-        for (let i = 0; i < rays; i++) {
-          const angle = (i / rays) * Math.PI * 2 - Math.PI / 2 + phase * 0.15;
-          const bin = Math.min(freq.length - 1, Math.floor((i % (rays / 2)) * 4));
-          const mag = isPlaying ? freq[bin] / 255 : 0.08 + Math.sin(phase * 2 + i * 0.3) * 0.04;
-          const len = baseR * 0.08 + mag * baseR * 0.56;
-
-          const x1 = cx + Math.cos(angle) * baseR;
-          const y1 = cy + Math.sin(angle) * baseR;
-          const x2 = cx + Math.cos(angle) * (baseR + len);
-          const y2 = cy + Math.sin(angle) * (baseR + len);
-
-          const mixColor = i % 3 === 0 ? c1 : i % 3 === 1 ? c2 : c3;
-          ctx.strokeStyle = `rgb(${mixColor} / ${0.55 + mag * 0.45})`;
-          ctx.lineWidth = 2.6;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(x1, y1);
-          ctx.lineTo(x2, y2);
-          ctx.stroke();
-        }
+    wakeRef.current = () => {
+      if (paramsRef.current.isPlaying) {
+        startLoop();
+      } else if (!running) {
+        // Render one fresh frame with updated palette/dimensions, or decay to rest
+        startLoop();
       }
     };
 
     resize();
     const ro = new ResizeObserver(() => {
       resize();
-      if (!isPlaying) drawFrame();
+      if (!running) {
+        drawStep(performance.now());
+      }
     });
     ro.observe(canvas);
 
-    if (!isPlaying) {
-      // Draw a single calm static resting frame instead of burning 60fps CPU/GPU while paused
-      drawFrame();
-      return () => ro.disconnect();
-    }
+    // Kick off initial render (will settle & stop automatically if paused)
+    startLoop();
 
-    const loop = () => {
-      drawFrame();
-      rafId = requestAnimationFrame(loop);
-    };
-    rafId = requestAnimationFrame(loop);
     return () => {
-      cancelAnimationFrame(rafId);
+      wakeRef.current = null;
+      running = false;
+      if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
+      renderer.reset?.();
+      paramsRef.current.onEnergyFrame?.(0, 0);
     };
-  }, [mode, isPlaying, compact, hidden, theme, adaptiveColors]);
+  }, [mode, effectiveVariant, hidden]);
 
   if (mode === 'off') return null;
 

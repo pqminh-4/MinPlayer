@@ -23,6 +23,8 @@ import { tauriApi } from '@/lib/tauri';
 import { getTranslations } from '@/i18n/translations';
 import { GITHUB_REPO_SLUG, normalizeVersion } from '@/lib/updaterUtils';
 import { BrandLogo } from '@/components/common/BrandLogo';
+import { VisualizerModeIcon } from '@/components/player/VisualizerPicker';
+import { VISUALIZER_PALETTES, VISUALIZER_STYLES } from '@/lib/visualizer/presets';
 
 export function SettingsPage() {
   const {
@@ -49,7 +51,14 @@ export function SettingsPage() {
 
   const { folders, serverInfo, setServerInfo, addFolder, removeFolder, rescanAll } =
     useLibraryStore();
-  const { crossfadeSeconds, setCrossfadeSeconds } = usePlayerStore();
+  const {
+    crossfadeSeconds,
+    setCrossfadeSeconds,
+    visualizerMode,
+    visualizerSettings,
+    setVisualizerMode,
+    updateVisualizerSettings,
+  } = usePlayerStore();
   const {
     status: updaterStatus,
     currentVersion,
@@ -251,6 +260,82 @@ export function SettingsPage() {
                   {code}
                 </button>
               ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Aurora Visualizer Defaults */}
+        <div className="space-y-3.5 border-t border-white/10 pt-5">
+          <div>
+            <div className="mb-2.5 flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-300">
+                {t.settings.visualizerDefaultStyle}
+              </span>
+              <button
+                onClick={() => setVisualizerMode(visualizerMode === 'off' ? 'aurora_silk' : 'off')}
+                className="text-[11px] text-cyan-200 hover:underline"
+              >
+                {visualizerMode === 'off' ? t.player.visualizerTurnOn : t.player.visualizerTurnOff}
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {VISUALIZER_STYLES.map((style) => {
+                const active = visualizerMode === style.id;
+                return (
+                  <button
+                    key={style.id}
+                    onClick={() => setVisualizerMode(style.id)}
+                    className={`flex items-center gap-2.5 rounded-2xl border p-2.5 text-left transition ${
+                      active
+                        ? 'aurora-active-nav text-white'
+                        : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07] hover:text-white'
+                    }`}
+                  >
+                    <VisualizerModeIcon
+                      mode={style.id}
+                      className={`h-5 w-7 shrink-0 ${
+                        active ? 'text-[rgb(var(--aurora-1))]' : 'text-slate-400'
+                      }`}
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold">
+                        {language === 'vi' ? style.nameVi : style.nameEn}
+                      </div>
+                      <div className="truncate text-[10px] text-slate-400">
+                        {language === 'vi' ? style.tagVi : style.tagEn}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-2 block text-xs font-medium text-slate-300">
+              {t.settings.visualizerDefaultPalette}
+            </label>
+            <div className="flex flex-wrap gap-2">
+              {VISUALIZER_PALETTES.map((pal) => {
+                const active = visualizerSettings.colorScheme === pal.id;
+                return (
+                  <button
+                    key={pal.id}
+                    onClick={() => updateVisualizerSettings({ colorScheme: pal.id })}
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition ${
+                      active
+                        ? 'aurora-active-nav font-semibold text-white'
+                        : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                    }`}
+                  >
+                    <span
+                      className="h-3.5 w-3.5 rounded-full ring-1 ring-white/30"
+                      style={{ background: pal.previewGradient }}
+                    />
+                    {language === 'vi' ? pal.nameVi : pal.nameEn}
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>
@@ -512,6 +597,8 @@ export function SettingsPage() {
             ['S', t.settings.shortcuts.screenshot],
             [', / .', t.settings.shortcuts.frameStep],
             ['Alt + Shift + M', t.settings.shortcuts.miniPlayer],
+            ['V', t.settings.shortcuts.visualizerStage],
+            ['B', t.settings.shortcuts.visualizerCycle],
           ].map(([key, desc]) => (
             <div
               key={key}

@@ -124,7 +124,33 @@ export interface ScanProgressEvent {
 
 export type AuroraThemeId = 'borealis' | 'nebula' | 'solar' | 'emerald' | 'obsidian' | 'adaptive';
 
-export type VisualizerMode = 'ribbon' | 'bars' | 'orb' | 'off';
+export type VisualizerMode =
+  | 'aurora_silk'
+  | 'prism_bars'
+  | 'mirror_pulse'
+  | 'solar_halo'
+  | 'liquid_wave'
+  | 'orbital_rings'
+  | 'nebula_particles'
+  | 'led_matrix'
+  | 'off';
+
+export type VisualizerColorScheme =
+  | 'theme'
+  | 'adaptive'
+  | 'rainbow'
+  | 'neon'
+  | 'sunset'
+  | 'mono';
+
+export type VisualizerStageLayout = 'split' | 'stage';
+
+export interface VisualizerSettings {
+  colorScheme: VisualizerColorScheme;
+  sensitivity: number; // 0.5 .. 2.0
+  smoothing: number; // 0.2 .. 0.92
+  stageLayout: VisualizerStageLayout;
+}
 
 export type RepeatMode = 'off' | 'all' | 'one';
 

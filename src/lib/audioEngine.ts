@@ -155,14 +155,16 @@ class AuroraAudioEngine {
     this.masterGain = ctx.createGain();
     this.masterGain.gain.value = this.muted ? 0 : this.volume;
 
-    // Analyser for Visualizer & Audio-Reactive Aurora
+    // Analyser for Visualizer & Audio-Reactive Aurora (pre-fader so amplitude stays balanced at any volume)
     this.analyser = ctx.createAnalyser();
     this.analyser.fftSize = 2048;
-    this.analyser.smoothingTimeConstant = 0.82;
+    this.analyser.minDecibels = -86;
+    this.analyser.maxDecibels = -18;
+    this.analyser.smoothingTimeConstant = 0.68;
     this.freqBuffer = new Uint8Array(new ArrayBuffer(this.analyser.frequencyBinCount));
     this.timeBuffer = new Uint8Array(new ArrayBuffer(this.analyser.fftSize));
 
-    // Chain: Preamp -> EQ[0..9] -> Bass -> Pan -> Compressor -> Master -> Analyser -> Out
+    // Chain: Preamp -> EQ[0..9] -> Bass -> Pan -> Compressor -> Analyser (Pre-Fader) -> Master -> Out
     let prev: AudioNode = this.preampGain;
     for (const eq of this.eqFilters) {
       prev.connect(eq);
@@ -171,9 +173,9 @@ class AuroraAudioEngine {
     prev.connect(this.bassFilter);
     this.bassFilter.connect(this.panner);
     this.panner.connect(this.compressor);
-    this.compressor.connect(this.masterGain);
-    this.masterGain.connect(this.analyser);
-    this.analyser.connect(ctx.destination);
+    this.compressor.connect(this.analyser);
+    this.analyser.connect(this.masterGain);
+    this.masterGain.connect(ctx.destination);
 
     // Connect Audio Decks A & B — ALWAYS reset deck.volume to 1.0 so masterGain is the single volume stage!
     for (const idx of [0, 1] as const) {
@@ -499,6 +501,10 @@ class AuroraAudioEngine {
       this.timeBuffer.fill(128);
     }
     return this.timeBuffer;
+  }
+
+  public getSampleRate(): number {
+    return this.ctx?.sampleRate ?? 48000;
   }
 
   public getBassEnergy(): number {

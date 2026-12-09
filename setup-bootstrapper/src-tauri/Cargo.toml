@@ -1,6 +1,6 @@
 [package]
 name = "minplayer-aurora-setup"
-version = "1.1.2"
+version = "1.2.0"
 description = "MinPlayer — Personalized Aurora Frosted Glass Setup Bootstrapper"
 authors = ["Phan Quốc Minh"]
 edition = "2021"

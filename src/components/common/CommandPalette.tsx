@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowDownToLine,
+  AudioWaveform,
   Clock,
   FolderPlus,
+  Maximize2,
   Palette,
   PictureInPicture2,
   Play,
@@ -18,6 +20,7 @@ import { useUpdaterStore } from '@/store/useUpdaterStore';
 import { ArtworkThumb } from './ArtworkThumb';
 import { tauriApi } from '@/lib/tauri';
 import { AURORA_THEMES } from '@/styles/themes';
+import { VISUALIZER_STYLES } from '@/lib/visualizer/presets';
 import { formatMs } from '@/lib/format';
 import { getTranslations } from '@/i18n/translations';
 import type { MediaItem } from '@/types/media';
@@ -42,7 +45,8 @@ export function CommandPalette() {
     showToast,
   } = useUIStore();
   const { items, addFolder } = useLibraryStore();
-  const { playMedia, setSleepTimerMinutes } = usePlayerStore();
+  const { playMedia, setSleepTimerMinutes, setVisualizerMode, updateVisualizerSettings } =
+    usePlayerStore();
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const t = getTranslations(language);
 
@@ -167,6 +171,33 @@ export function CommandPalette() {
         icon: ArrowDownToLine,
         run: () => void checkForUpdates({ silent: false }),
       },
+      {
+        id: 'cmd-vis-stage',
+        label: t.commandPalette.cmdVisualizerStage,
+        hint: 'V • Visualizer',
+        icon: Maximize2,
+        run: () => {
+          const p = usePlayerStore.getState();
+          const next = p.visualizerSettings.stageLayout === 'stage' ? 'split' : 'stage';
+          updateVisualizerSettings({ stageLayout: next });
+          if (p.currentItem) {
+            useUIStore.getState().setNowPlayingOpen(true);
+          }
+        },
+      },
+      ...VISUALIZER_STYLES.map((style) => {
+        const name = language === 'vi' ? style.nameVi : style.nameEn;
+        return {
+          id: `vis-${style.id}`,
+          label: `${t.commandPalette.cmdVisualizerPrefix}: ${name}`,
+          hint: 'Visualizer',
+          icon: AudioWaveform,
+          run: () => {
+            setVisualizerMode(style.id);
+            showToast(`${t.commandPalette.cmdVisualizerPrefix}: ${name}`, 'info');
+          },
+        };
+      }),
       ...AURORA_THEMES.map((th) => {
         const themeName = language === 'vi' ? th.nameVi : th.nameEn;
         return {
@@ -196,6 +227,8 @@ export function CommandPalette() {
     setSleepTimerOpen,
     setActiveNav,
     setTheme,
+    setVisualizerMode,
+    updateVisualizerSettings,
     addFolder,
     showToast,
     checkForUpdates,

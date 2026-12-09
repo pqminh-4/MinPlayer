@@ -134,4 +134,41 @@ describe('usePlayerStore regressions', () => {
     expect(s.nightMode).toBe(true);
     expect(s.stereoBalance).toBeCloseTo(-0.25);
   });
+
+  it('migrates legacy visualizerMode and hydrates clamped visualizerSettings', () => {
+    usePlayerStore.getState().hydratePlayerSettings({
+      visualizerMode: '"orb"',
+      visualizerSettings: JSON.stringify({
+        colorScheme: 'neon',
+        sensitivity: 3.4,
+        smoothing: 0.1,
+        stageLayout: 'stage',
+      }),
+    });
+
+    let s = usePlayerStore.getState();
+    expect(s.visualizerMode).toBe('solar_halo');
+    expect(s.visualizerSettings).toEqual({
+      colorScheme: 'neon',
+      sensitivity: 2.0,
+      smoothing: 0.2,
+      stageLayout: 'stage',
+    });
+
+    s.updateVisualizerSettings({ colorScheme: 'rainbow', sensitivity: 1.35 });
+    s = usePlayerStore.getState();
+    expect(s.visualizerSettings.colorScheme).toBe('rainbow');
+    expect(s.visualizerSettings.sensitivity).toBeCloseTo(1.35);
+
+    s.cycleVisualizerMode();
+    expect(usePlayerStore.getState().visualizerMode).toBe('liquid_wave');
+
+    usePlayerStore.getState().resetVisualizerSettings();
+    expect(usePlayerStore.getState().visualizerSettings).toEqual({
+      colorScheme: 'theme',
+      sensitivity: 1.0,
+      smoothing: 0.68,
+      stageLayout: 'split',
+    });
+  });
 });

@@ -84,10 +84,12 @@ jobs:
           releaseName: 'MinPlayer v__VERSION__'
           releaseBody: |
             ### Có gì mới trong MinPlayer v__VERSION__
-            - **Bộ nhận diện Logo & Icon mới — Obsidian Neo-M Ribbon:**
-              - Thiết kế lại toàn bộ biểu tượng ứng dụng theo phong cách **Obsidian Neo-M Ribbon** (kính mờ đen tuyền viền kim loại + dải ruy-băng 3D chữ M lồng nút Play chuyển sắc Mint-Cyan → Sky → Electric-Violet), siêu sắc nét trên cả thanh Taskbar sáng và tối của Windows 11.
-              - Nâng cấp toàn bộ tệp `.ico` (App, Setup, Uninstall) lên chuẩn **6 lớp độ phân giải Windows 11 Multi-DPI** (`16, 24, 32, 48, 64, 256 px`), thay mới các banner cài đặt NSIS 24-bit không răng cưa và đồng bộ 1:1 logo vào Titlebar, Cài Đặt, Thông báo/Hộp thoại Cập nhật, Favicon và màn hình Chào Mừng của Aurora Setup.
-            - Giữ nguyên toàn bộ cải tiến đồng bộ A/V cho phim nhiều tiếng (MKV Direct Play + Keyframe-Exact Fast Remux) từ `v1.1.1`.
+            - **Aurora Visualizer v2 — Hệ thống Sóng Nhạc hoàn toàn mới:**
+              - **8 phong cách sóng nhạc chuyên biệt:** *Cột Phổ Gương (Prism Spectrum)*, *Sóng Đối Xứng (Mirror Pulse)*, *Dải Lụa Cực Quang (Aurora Silk)*, *Vòng Hào Quang (Solar Halo)*, *Sóng Thực Studio (Liquid Oscilloscope)*, *Vòng Năng Lượng (Orbital Plasma)*, *Hạt Vũ Trụ (Nebula Field)* và *Đèn LED Hi-Fi (Hi-Fi LED Matrix)*.
+              - **Nâng cấp bộ xử lý âm thanh DSP (Pre-Fader):** Đưa `AnalyserNode` lên trước `masterGain` giúp sóng luôn cân bằng, sống động ở mọi mức âm lượng (kể cả khi nghe nhỏ hay Volume Boost 200%); gom băng tần logarit 32Hz–16.5kHz, vật lý peak-hold theo trọng lực độc lập tần số quét, phát hiện nhịp trầm (beat onset) và khoá pha zero-crossing cho sóng thời gian thực.
+              - **Chế độ Sân khấu Visualizer toàn màn hình (phím `V`):** Ẩn tạm bảng lời bài hát để thưởng thức sóng nhạc bung rộng toàn khung; các kiểu sóng vòng tự động chuyển ảnh bìa sang **đĩa tròn xoay êm** bao gọn bên ngoài, khắc phục triệt để lỗi ảnh bìa vuông che sóng.
+              - **Bảng chọn nhanh `VisualizerPicker` & 6 bảng màu:** Chọn trực quan trên cả Floating Dock, Now Playing, Cài Đặt và `Ctrl+K` (phím nhanh `B`), hỗ trợ 6 bảng màu (*Theme Aurora, Bìa nhạc, Cầu vồng, Cyber Neon, Hoàng hôn, Kính đơn sắc*) cùng thanh chỉnh **Độ nhạy** và **Độ mượt**.
+            - Giữ nguyên bộ nhận diện **Obsidian Neo-M Ribbon** (`v1.1.2`) và toàn bộ cải tiến đồng bộ A/V cho phim nhiều tiếng (`v1.1.1`).
             - Tải **MinPlayer-Aurora-Setup-v__VERSION__.exe** để trải nghiệm trình cài đặt Kính Mờ Aurora All-in-One Offline.
             - Bản cập nhật này đã được ký số mật mã **Ed25519** — ứng dụng MinPlayer đã cài sẽ tự động nhận thông báo và cập nhật 1 chạm.
           releaseDraft: false

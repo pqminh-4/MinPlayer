@@ -9,7 +9,14 @@ import type {
   SubtitleCue,
   SubtitleStyle,
   VisualizerMode,
+  VisualizerSettings,
 } from '@/types/media';
+import {
+  clampVisualizerSettings,
+  DEFAULT_VISUALIZER_SETTINGS,
+  normalizeVisualizerMode,
+  VISUALIZER_CYCLE_ORDER,
+} from '@/lib/visualizer/presets';
 import { audioEngine, EQ_PRESETS } from '@/lib/audioEngine';
 import { buildArtworkUrl, buildPlaybackUrl } from '@/lib/format';
 import { parseLrc } from '@/lib/lyricsParser';
@@ -87,6 +94,7 @@ interface PlayerState {
 
   // Music Pro
   visualizerMode: VisualizerMode;
+  visualizerSettings: VisualizerSettings;
   crossfadeSeconds: number;
   eqPresetId: string;
   eqGains: number[];
@@ -140,6 +148,9 @@ interface PlayerState {
   setPlaybackRate: (rate: number) => void;
 
   setVisualizerMode: (mode: VisualizerMode) => void;
+  cycleVisualizerMode: () => void;
+  updateVisualizerSettings: (patch: Partial<VisualizerSettings>) => void;
+  resetVisualizerSettings: () => void;
   setCrossfadeSeconds: (sec: number, persist?: boolean) => void;
   applyEqPreset: (presetId: string) => void;
   setEqBand: (idx: number, db: number) => void;
@@ -185,7 +196,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   repeat: 'off',
   playbackRate: 1.0,
 
-  visualizerMode: 'ribbon',
+  visualizerMode: 'aurora_silk',
+  visualizerSettings: { ...DEFAULT_VISUALIZER_SETTINGS },
   crossfadeSeconds: 0,
   eqPresetId: 'aurora',
   eqGains: [...EQ_PRESETS[1].gains],
@@ -552,8 +564,28 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   },
 
   setVisualizerMode: (visualizerMode) => {
-    set({ visualizerMode });
-    void tauriApi.saveSetting('visualizerMode', visualizerMode);
+    const normalized = normalizeVisualizerMode(visualizerMode);
+    set({ visualizerMode: normalized });
+    void tauriApi.saveSetting('visualizerMode', normalized);
+  },
+
+  cycleVisualizerMode: () => {
+    const current = get().visualizerMode;
+    const idx = VISUALIZER_CYCLE_ORDER.indexOf(current);
+    const next = VISUALIZER_CYCLE_ORDER[(idx + 1) % VISUALIZER_CYCLE_ORDER.length];
+    get().setVisualizerMode(next);
+  },
+
+  updateVisualizerSettings: (patch) => {
+    const next = clampVisualizerSettings(patch, get().visualizerSettings);
+    set({ visualizerSettings: next });
+    void tauriApi.saveSetting('visualizerSettings', next);
+  },
+
+  resetVisualizerSettings: () => {
+    const next = { ...DEFAULT_VISUALIZER_SETTINGS };
+    set({ visualizerSettings: next });
+    void tauriApi.saveSetting('visualizerSettings', next);
   },
 
   setCrossfadeSeconds: (sec, persist = true) => {
@@ -810,7 +842,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const playbackRate = Math.max(0.25, Math.min(3.0, parse<number>('playbackRate', 1.0)));
     const crossfadeSeconds = parse<number>('crossfadeSeconds', 0);
     const ambilightEnabled = parse<boolean>('ambilightEnabled', true);
-    const visualizerMode = parse<VisualizerMode>('visualizerMode', 'ribbon');
+    const visualizerMode = normalizeVisualizerMode(parse<unknown>('visualizerMode', 'aurora_silk'));
+    const visualizerSettings = clampVisualizerSettings(
+      parse<Partial<VisualizerSettings>>('visualizerSettings', {}),
+    );
     const subtitleStyle = {
       ...DEFAULT_SUBTITLE_STYLE,
       ...parse<Partial<SubtitleStyle>>('subtitleStyle', {}),
@@ -839,6 +874,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       crossfadeSeconds,
       ambilightEnabled,
       visualizerMode,
+      visualizerSettings,
       subtitleStyle,
     });
   },

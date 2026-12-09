@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import {
   AudioWaveform,
   Film,
@@ -21,13 +22,15 @@ import { useUIStore } from '@/store/useUIStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { ArtworkThumb } from '@/components/common/ArtworkThumb';
 import { AudioVisualizer } from './AudioVisualizer';
+import { VisualizerPicker } from './VisualizerPicker';
+import { getVisualizerStyleMeta } from '@/lib/visualizer/presets';
 import { formatTime, isLosslessTrack } from '@/lib/format';
 import { getTranslations } from '@/i18n/translations';
-import type { VisualizerMode } from '@/types/media';
-
-const VIS_ORDER: VisualizerMode[] = ['ribbon', 'bars', 'orb', 'off'];
 
 export function FloatingDock() {
+  const [visPickerOpen, setVisPickerOpen] = useState(false);
+  const visBtnRef = useRef<HTMLButtonElement>(null);
+
   const {
     currentItem,
     isPlaying,
@@ -38,6 +41,7 @@ export function FloatingDock() {
     shuffle,
     repeat,
     visualizerMode,
+    visualizerSettings,
     abLoop,
     togglePlay,
     playNext,
@@ -47,7 +51,6 @@ export function FloatingDock() {
     toggleMute,
     toggleShuffle,
     cycleRepeat,
-    setVisualizerMode,
   } = usePlayerStore();
 
   const {
@@ -71,10 +74,12 @@ export function FloatingDock() {
   const isVideo = liveItem ? isVideoLikeItem(liveItem) : false;
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
-  const cycleVisualizer = () => {
-    const idx = VIS_ORDER.indexOf(visualizerMode);
-    setVisualizerMode(VIS_ORDER[(idx + 1) % VIS_ORDER.length]);
-  };
+  const activeStyleMeta = getVisualizerStyleMeta(visualizerMode);
+  const activeStyleLabel = activeStyleMeta
+    ? language === 'vi'
+      ? activeStyleMeta.nameVi
+      : activeStyleMeta.nameEn
+    : t.player.visualizerTurnOff;
 
   const openImmersiveStage = () => {
     if (!liveItem) return;
@@ -84,17 +89,22 @@ export function FloatingDock() {
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-4 pb-3.5">
-      <div className="aurora-floating pointer-events-auto relative mx-auto flex h-[78px] max-w-[1440px] items-center justify-between gap-4 overflow-hidden rounded-2xl px-4">
-        {/* Subtle ambient visualizer ribbon behind dock — suspended when obscured by fullscreen overlay */}
+      <div className="aurora-floating pointer-events-auto relative mx-auto flex h-[78px] max-w-[1440px] items-center justify-between gap-4 rounded-2xl px-4">
+        {/* Subtle edge-faded ambient visualizer strip behind dock — suspended when obscured by fullscreen overlay */}
         {liveItem && visualizerMode !== 'off' && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-11 opacity-28">
-            <AudioVisualizer
-              mode={visualizerMode === 'orb' ? 'ribbon' : visualizerMode}
-              isPlaying={isPlaying}
-              hidden={cinemaOpen || nowPlayingOpen}
-              compact
-              className="h-full w-full"
-            />
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl">
+            <div className="visualizer-edge-fade absolute inset-x-0 bottom-0 h-12 opacity-38">
+              <AudioVisualizer
+                mode={visualizerMode}
+                isPlaying={isPlaying}
+                colorScheme={visualizerSettings.colorScheme}
+                sensitivity={visualizerSettings.sensitivity}
+                smoothing={visualizerSettings.smoothing}
+                hidden={cinemaOpen || nowPlayingOpen}
+                variant="compact"
+                className="h-full w-full"
+              />
+            </div>
           </div>
         )}
 
@@ -266,15 +276,32 @@ export function FloatingDock() {
             </button>
           )}
 
-          <button
-            onClick={cycleVisualizer}
-            title={`${t.player.visualizerModeTooltip}: ${visualizerMode}`}
-            className={`rounded-lg p-2 transition hover:bg-white/10 ${
-              visualizerMode !== 'off' ? 'text-[rgb(var(--aurora-2))]' : 'text-slate-400'
-            }`}
-          >
-            <AudioWaveform size={15} />
-          </button>
+          <div className="relative">
+            <button
+              ref={visBtnRef}
+              onClick={() => setVisPickerOpen((v) => !v)}
+              title={`${t.player.visualizerModeTooltip}: ${activeStyleLabel}`}
+              className={`relative rounded-lg p-2 transition hover:bg-white/10 ${
+                visPickerOpen
+                  ? 'bg-white/12 text-[rgb(var(--aurora-1))]'
+                  : visualizerMode !== 'off'
+                    ? 'text-[rgb(var(--aurora-2))]'
+                    : 'text-slate-400'
+              }`}
+            >
+              <AudioWaveform size={15} />
+              {visualizerMode !== 'off' && (
+                <span className="absolute right-1.5 bottom-1.5 h-1.5 w-1.5 rounded-full bg-[rgb(var(--aurora-1))] shadow-[0_0_6px_rgb(var(--aurora-1))]" />
+              )}
+            </button>
+            <VisualizerPicker
+              open={visPickerOpen}
+              onClose={() => setVisPickerOpen(false)}
+              triggerRef={visBtnRef}
+              anchor="top"
+              align="right"
+            />
+          </div>
 
           <button
             onClick={() => setEqOpen(!eqOpen)}
