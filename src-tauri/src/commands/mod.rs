@@ -32,8 +32,26 @@ pub struct AppState {
     pub server_base_url: Arc<RwLock<String>>,
     pub server_token: String,
     pub minimize_to_tray: Arc<AtomicBool>,
+    pub window_vibrancy: Arc<AtomicBool>,
+    pub mini_toggling: Arc<AtomicBool>,
     pub watcher: Arc<LibraryWatcher>,
     pub startup_files: Mutex<Vec<String>>,
+}
+
+struct AtomicFlagGuard<'a>(&'a AtomicBool);
+
+impl<'a> AtomicFlagGuard<'a> {
+    fn try_acquire(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+impl Drop for AtomicFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 #[derive(Deserialize)]
@@ -573,14 +591,21 @@ pub fn save_video_screenshot(data_url: String, title: String) -> Result<String, 
 }
 
 #[tauri::command]
-pub fn set_window_vibrancy(app: AppHandle, enabled: bool) -> Result<(), String> {
+pub fn set_window_vibrancy(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    state.window_vibrancy.store(enabled, Ordering::Relaxed);
     #[cfg(target_os = "windows")]
     {
-        if let Some(win) = app.get_webview_window("main") {
-            if enabled {
-                let _ = window_vibrancy::apply_acrylic(&win, Some((8, 12, 22, 185)));
-            } else {
-                let _ = window_vibrancy::clear_acrylic(&win);
+        for (label, tint) in [("main", (8, 12, 22, 185)), ("mini", (8, 12, 24, 210))] {
+            if let Some(win) = app.get_webview_window(label) {
+                if enabled {
+                    let _ = window_vibrancy::apply_acrylic(&win, Some(tint));
+                } else {
+                    let _ = window_vibrancy::clear_acrylic(&win);
+                }
             }
         }
     }
@@ -622,38 +647,72 @@ pub fn take_startup_files(state: State<'_, AppState>) -> Vec<String> {
     }
 }
 
+/// IMPORTANT: Must be `async` so WebviewWindowBuilder::build() runs off the Windows main UI thread
+/// (calling `.build()` synchronously from a Tauri command deadlocks WebView2 on Windows!).
 #[tauri::command]
-pub fn toggle_mini_player(app: AppHandle) -> Result<bool, String> {
+pub async fn toggle_mini_player(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let Some(_guard) = AtomicFlagGuard::try_acquire(&state.mini_toggling) else {
+        return Ok(app.get_webview_window("mini").is_some());
+    };
+
     if let Some(mini) = app.get_webview_window("mini") {
-        let _ = mini.close();
+        if mini.close().is_err() {
+            let _ = mini.destroy();
+        }
         let _ = app.emit("mini-visibility", false);
         return Ok(false);
     }
 
+    let vibrancy_enabled = state.window_vibrancy.load(Ordering::Relaxed);
+
     let win = WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("mini.html".into()))
         .title("MinPlayer Mini")
-        .inner_size(390.0, 152.0)
+        .inner_size(396.0, 156.0)
         .min_inner_size(340.0, 136.0)
         .resizable(true)
         .decorations(false)
         .transparent(true)
+        .shadow(true)
         .always_on_top(true)
         .skip_taskbar(false)
+        .visible(false)
         .build()
         .map_err(|e| format!("Failed to open mini player: {e}"))?;
 
     #[cfg(target_os = "windows")]
-    {
-        let _ = window_vibrancy::apply_acrylic(&win, Some((8, 12, 24, 210)));
+    if vibrancy_enabled {
+        let win_for_acrylic = win.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _ = window_vibrancy::apply_acrylic(&win_for_acrylic, Some((8, 12, 24, 210)));
+        });
     }
+    #[cfg(not(target_os = "windows"))]
+    let _ = vibrancy_enabled;
+
     let app_for_close = app.clone();
     win.on_window_event(move |ev| {
-        if let tauri::WindowEvent::Destroyed = ev {
+        if matches!(
+            ev,
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+        ) {
             let _ = app_for_close.emit("mini-visibility", false);
         }
     });
+
+    // Fallback show in case the webview takes slightly longer to invoke `show()` from React
+    let win_for_show = win.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(260)).await;
+        if let Ok(false) = win_for_show.is_visible() {
+            let _ = win_for_show.show();
+            let _ = win_for_show.set_focus();
+        }
+    });
+
     let _ = app.emit("mini-visibility", true);
-    let _ = win.set_focus();
     Ok(true)
 }
 
@@ -688,5 +747,20 @@ mod tests {
         assert_eq!(decode_text_bytes(&utf16), "Phụ đề tiếng Việt");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn test_atomic_flag_guard_prevents_reentrancy_and_releases_on_drop() {
+        let flag = AtomicBool::new(false);
+        {
+            let first = AtomicFlagGuard::try_acquire(&flag);
+            assert!(first.is_some());
+            assert!(flag.load(Ordering::Acquire));
+            // Re-entrant acquisition must be rejected while active
+            assert!(AtomicFlagGuard::try_acquire(&flag).is_none());
+        }
+        // Dropping guard automatically releases the lock
+        assert!(!flag.load(Ordering::Acquire));
+        assert!(AtomicFlagGuard::try_acquire(&flag).is_some());
     }
 }

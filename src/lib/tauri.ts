@@ -252,11 +252,11 @@ export const tauriApi = {
   },
 
   async getAppVersion(): Promise<string> {
-    if (!isTauriEnv()) return '1.2.0';
+    if (!isTauriEnv()) return '1.2.1';
     try {
       return await getVersion();
     } catch {
-      return '1.2.0';
+      return '1.2.1';
     }
   },
 

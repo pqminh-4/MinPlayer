@@ -81,7 +81,7 @@ function isUpdaterBusy(status: UpdaterStatus): boolean {
 
 export const useUpdaterStore = create<UpdaterState>((set, get) => ({
   status: 'idle',
-  currentVersion: '1.2.0',
+  currentVersion: '1.2.1',
   availableUpdate: null,
   progress: EMPTY_PROGRESS,
   errorMessage: null,

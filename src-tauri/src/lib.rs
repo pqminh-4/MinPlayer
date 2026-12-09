@@ -159,6 +159,13 @@ pub fn run() {
                 }
             }
 
+            let window_vibrancy = Arc::new(AtomicBool::new(true));
+            if let Some(v) = saved_settings.get("windowVibrancy") {
+                if let Ok(b) = serde_json::from_str::<bool>(v) {
+                    window_vibrancy.store(b, Ordering::Relaxed);
+                }
+            }
+
             let watcher = Arc::new(LibraryWatcher::start(
                 app.handle().clone(),
                 db.clone(),
@@ -179,13 +186,17 @@ pub fn run() {
                 server_base_url: base_url,
                 server_token: token,
                 minimize_to_tray: minimize_to_tray.clone(),
+                window_vibrancy: window_vibrancy.clone(),
+                mini_toggling: Arc::new(AtomicBool::new(false)),
                 watcher,
                 startup_files: Mutex::new(startup_files),
             });
 
             #[cfg(target_os = "windows")]
-            if let Some(main_win) = app.get_webview_window("main") {
-                let _ = window_vibrancy::apply_acrylic(&main_win, Some((8, 12, 22, 185)));
+            if window_vibrancy.load(Ordering::Relaxed) {
+                if let Some(main_win) = app.get_webview_window("main") {
+                    let _ = window_vibrancy::apply_acrylic(&main_win, Some((8, 12, 22, 185)));
+                }
             }
 
             // Build localized System Tray

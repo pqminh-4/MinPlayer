@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Music2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
-import { tauriApi } from '@/lib/tauri';
+import { isTauriEnv, tauriApi } from '@/lib/tauri';
 import { applyAuroraThemeToDocument } from '@/styles/themes';
 import { formatTime } from '@/lib/format';
 import { getTranslations } from '@/i18n/translations';
@@ -23,21 +24,63 @@ export function MiniPlayerApp() {
   });
   const [scrubSec, setScrubSec] = useState<number | null>(null);
 
-  useEffect(() => {
-    const unlistenPromise = tauriApi.listenEvent<MiniPlayerSyncPayload>('mini-sync', (payload) => {
-      setState(payload);
-      applyAuroraThemeToDocument(
-        payload.theme,
-        payload.adaptiveColors,
-        payload.glassBlur ?? 26,
-        payload.auroraIntensity ?? 1.0,
-      );
-    });
-    void tauriApi.emitEvent('mini-control', { action: 'request_sync' });
-    return () => {
-      void unlistenPromise.then((fn) => fn());
-    };
+  const handleClose = useCallback(async () => {
+    if (!isTauriEnv()) return;
+    try {
+      await getCurrentWindow().close();
+    } catch {
+      await tauriApi.toggleMiniPlayer().catch(() => {});
+    }
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    // Reveal the frameless window once React mounts (eliminates initial white flash)
+    if (isTauriEnv()) {
+      const win = getCurrentWindow();
+      void win.show().then(() => win.setFocus()).catch(() => {});
+    }
+
+    // Register listener BEFORE emitting request_sync so the initial snapshot is never missed
+    void tauriApi
+      .listenEvent<MiniPlayerSyncPayload>('mini-sync', (payload) => {
+        if (!active) return;
+        setState(payload);
+        applyAuroraThemeToDocument(
+          payload.theme,
+          payload.adaptiveColors,
+          payload.glassBlur ?? 26,
+          payload.auroraIntensity ?? 1.0,
+        );
+      })
+      .then((fn) => {
+        if (!active) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+        void tauriApi.emitEvent('mini-control', { action: 'request_sync' });
+      });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        void handleClose();
+      } else if (e.code === 'Space') {
+        e.preventDefault();
+        void tauriApi.emitEvent('mini-control', { action: 'toggle' });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      active = false;
+      window.removeEventListener('keydown', onKeyDown);
+      unlisten?.();
+    };
+  }, [handleClose]);
 
   const sendAction = (action: string, value?: number) => {
     void tauriApi.emitEvent('mini-control', { action, value });
@@ -93,7 +136,10 @@ export function MiniPlayerApp() {
             {state.currentItem?.artist || state.currentItem?.seriesName || t.common.waitingPlayback}
           </div>
 
-          <div className="no-drag mt-2 flex items-center gap-2">
+          <div
+            className="no-drag mt-2 flex items-center gap-2"
+            onMouseDown={(e) => e.stopPropagation()}
+          >
             <button
               onClick={() => sendAction('prev')}
               aria-label={t.player.prevTooltip}
@@ -126,16 +172,20 @@ export function MiniPlayerApp() {
         </div>
 
         <button
-          onClick={() => tauriApi.windowControls.close()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={() => void handleClose()}
           aria-label="Close Mini-Player"
-          className="no-drag self-start rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+          className="no-drag self-start rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/80 hover:text-white"
         >
           <X size={14} />
         </button>
       </div>
 
       {/* Commit-on-release Scrub Bar (prevents FFmpeg seek spam during drag) */}
-      <div className="no-drag relative z-10 mt-2 flex items-center gap-2">
+      <div
+        className="no-drag relative z-10 mt-2 flex items-center gap-2"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
         <span className="font-mono-num text-[10px] text-slate-300">
           {formatTime(shownTime)}
         </span>

@@ -29,6 +29,7 @@ export function Titlebar() {
     theme,
     setTheme,
     alwaysOnTop,
+    miniPlayerOpen,
     toggleAlwaysOnTop,
     setCommandPaletteOpen,
     setSleepTimerOpen,
@@ -101,8 +102,11 @@ export function Titlebar() {
 
   const handleToggleMini = async () => {
     try {
-      await tauriApi.toggleMiniPlayer();
-      setTimeout(() => usePlayerStore.getState().broadcastMiniSync(), 500);
+      const opened = await tauriApi.toggleMiniPlayer();
+      useUIStore.getState().setMiniPlayerOpen(opened);
+      if (opened) {
+        setTimeout(() => usePlayerStore.getState().broadcastMiniSync(), 350);
+      }
     } catch (e) {
       showToast(String(e), 'error');
     }
@@ -209,7 +213,9 @@ export function Titlebar() {
         <button
           onClick={handleToggleMini}
           title={t.titlebar.miniPlayer}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white"
+          className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-white/10 ${
+            miniPlayerOpen ? 'bg-white/10 text-cyan-300' : 'text-slate-300 hover:text-white'
+          }`}
         >
           <PictureInPicture2 size={15} />
         </button>
