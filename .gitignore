@@ -3,6 +3,7 @@ dist
 dist-ssr
 dist-release
 *.local
+/target/
 src-tauri/target
 src-tauri/gen
 setup-bootstrapper/node_modules

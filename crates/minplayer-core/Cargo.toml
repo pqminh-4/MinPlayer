@@ -1,0 +1,27 @@
+[package]
+name = "minplayer-core"
+version = "2.0.0"
+edition = "2021"
+description = "MinPlayer Core Engine — Framework-agnostic Rust Media Library, SQLite WAL, FFmpeg Toolkit, LRCLIB Karaoke, Ed25519 Auto-Updater & Axum Media Server"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+axum = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+lofty = "0.22"
+walkdir = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+regex = "1"
+base64 = "0.22"
+urlencoding = "2"
+futures-util = "0.3"
+dirs = "6"
+minisign-verify = "0.3"
+semver = "1"

@@ -1,60 +1,86 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="64 64 384 384" width="512" height="512" fill="none">
   <defs>
-    <radialGradient id="obsidianBg" cx="35%" cy="22%" r="82%">
-      <stop offset="0%" stop-color="#222938" />
-      <stop offset="48%" stop-color="#0D121E" />
-      <stop offset="100%" stop-color="#05080F" />
-    </radialGradient>
-    <linearGradient id="rimGrad" x1="12%" y1="6%" x2="88%" y2="94%">
-      <stop offset="0%" stop-color="#CBD5E1" stop-opacity="0.72" />
-      <stop offset="45%" stop-color="#64748B" stop-opacity="0.28" />
-      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.52" />
-    </linearGradient>
-    <linearGradient id="ribbonMain" x1="16%" y1="30%" x2="86%" y2="70%">
-      <stop offset="0%" stop-color="#2DD4BF" />
-      <stop offset="48%" stop-color="#38BDF8" />
-      <stop offset="100%" stop-color="#818CF8" />
-    </linearGradient>
-    <linearGradient id="ribbonLight" x1="20%" y1="18%" x2="80%" y2="82%">
-      <stop offset="0%" stop-color="#99F6E4" />
-      <stop offset="50%" stop-color="#7DD3FC" />
-      <stop offset="100%" stop-color="#C4B5FD" />
-    </linearGradient>
-    <linearGradient id="ribbonShadow" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0D9488" />
-      <stop offset="55%" stop-color="#2563EB" />
-      <stop offset="100%" stop-color="#6366F1" />
-    </linearGradient>
-    <filter id="auroraGlow" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="14" result="blur" />
+    <filter id="ms-minplayer-f-core-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="8" result="blur" />
       <feMerge>
         <feMergeNode in="blur" />
         <feMergeNode in="SourceGraphic" />
       </feMerge>
     </filter>
+    
+    <linearGradient id="ms-minplayer-f-s1" x1="110" y1="128" x2="168" y2="396" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="46%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#064E3B" />
+    </linearGradient>
+    <linearGradient id="ms-minplayer-f-s2" x1="118" y1="128" x2="278" y2="304" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="42%" stop-color="#D1FAE5" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+    <linearGradient id="ms-minplayer-f-s3" x1="230" y1="296" x2="394" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981" />
+      <stop offset="56%" stop-color="#8B5CF6" />
+      <stop offset="100%" stop-color="#D1FAE5" />
+    </linearGradient>
+    <linearGradient id="ms-minplayer-f-s4" x1="344" y1="128" x2="402" y2="396" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#D1FAE5" />
+      <stop offset="30%" stop-color="#8B5CF6" />
+      <stop offset="100%" stop-color="#064E3B" />
+    </linearGradient>
+    <linearGradient id="ms-minplayer-f-core" x1="216" y1="296" x2="296" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="48%" stop-color="#10B981" />
+      <stop offset="100%" stop-color="#34D399" />
+    </linearGradient>
+    <linearGradient id="ms-minplayer-f-core-alt" x1="216" y1="296" x2="296" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="45%" stop-color="#D1FAE5" />
+      <stop offset="100%" stop-color="#8B5CF6" />
+    </linearGradient>
+    <linearGradient id="ms-minplayer-f-flap" x1="352" y1="128" x2="402" y2="178" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="52%" stop-color="#D1FAE5" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+    
+  
   </defs>
+  
+    
 
-  <!-- Matte Obsidian Squircle Base -->
-  <rect x="24" y="24" width="464" height="464" rx="108" fill="url(#obsidianBg)" />
-  <rect x="27" y="27" width="458" height="458" rx="105" stroke="url(#rimGrad)" stroke-width="5" />
+    <!-- Segment 1: Left Folded Ribbon -->
+    <path d="M 110 131.5 Q 110 128, 113.5 128 L 166 128 Q 168 128, 168 130 L 168 362.5 Q 168 366, 164.89 367.61 L 113.11 394.39 Q 110 396, 110 392.5 Z" fill="url(#ms-minplayer-f-s1)" />
+    <path d="M 110 128 L 168 198 L 168 238 L 110 162 Z" fill="#030714" fill-opacity="0.56" />
 
-  <!-- Subtle Inner Ambient Glow -->
-  <ellipse cx="190" cy="270" rx="105" ry="125" fill="#2DD4BF" fill-opacity="0.14" filter="url(#auroraGlow)" />
-  <ellipse cx="332" cy="260" rx="105" ry="125" fill="#818CF8" fill-opacity="0.16" filter="url(#auroraGlow)" />
+    <!-- Segment 3: Center-Right Ascending Ribbon -->
+    <path d="M 227 269.04 L 342.72 129.54 Q 344 128, 346 128 L 398.5 128 Q 402 128, 399.77 130.69 L 258.23 301.31 Q 256 304, 253.77 301.31 Z" fill="url(#ms-minplayer-f-s3)" />
+    <path d="M 344 128 L 344 204 L 320 230 L 344 174 Z" fill="#030714" fill-opacity="0.46" />
 
-  <!-- Obsidian Neo-M + Play 3D Ribbon -->
-  <g filter="url(#auroraGlow)">
-    <!-- Left Pillar -->
-    <path d="M124 366 L124 156 C124 134 146 122 166 132 L188 144 L188 340 L144 374 C133 382 124 376 124 366 Z" fill="url(#ribbonShadow)" />
-    <!-- Right Pillar -->
-    <path d="M388 366 L388 156 C388 134 366 122 346 132 L324 144 L324 340 L368 374 C379 382 388 376 388 366 Z" fill="url(#ribbonShadow)" />
-    <!-- Right Upper Fold into Center -->
-    <path d="M372 136 C358 128 340 132 328 144 L248 222 L286 248 L364 170 C376 158 384 143 372 136 Z" fill="url(#ribbonLight)" />
-    <!-- Left Upper Fold + Integrated Play Triangle Loop -->
-    <path d="M140 136 C154 128 172 132 184 144 L306 238 C322 250 322 272 306 284 L240 330 C225 340 206 330 206 312 L206 218 L148 170 C136 158 128 143 140 136 Z" fill="url(#ribbonMain)" />
-    <!-- Play Cutout Inner Triangle -->
-    <path d="M236 226 L284 260 L236 294 Z" fill="#0B101B" />
-    <!-- Crisp Top Specular Highlight -->
-    <path d="M146 138 C160 132 174 138 186 148 L272 214 L250 230 L160 160 C148 151 139 142 146 138 Z" fill="url(#ribbonLight)" fill-opacity="0.72" />
-  </g>
+    <!-- Segment 4: Right Vertical Ribbon -->
+    <path d="M 344 130 Q 344 128, 346 128 L 398.5 128 Q 402 128, 402 131.5 L 402 392.5 Q 402 396, 398.89 394.39 L 347.11 367.61 Q 344 366, 344 362.5 Z" fill="url(#ms-minplayer-f-s4)" />
+
+    <!-- Optional Compression Slab Notches -->
+    
+
+    <!-- Segment 2: Left-Center Descending Foreground Ribbon -->
+    <path d="M 256 234.08 L 285 269.04 L 273 283.54 L 244 248.58 Z" fill="#030714" fill-opacity="0.48" />
+    <path d="M 112.23 130.69 Q 110 128, 113.5 128 L 166 128 Q 168 128, 169.28 129.54 L 285 269.04 L 258.23 301.31 Q 256 304, 253.77 301.31 Z" fill="url(#ms-minplayer-f-s2)" />
+
+    <!-- Razor Origami Specular Ridge Highlights -->
+           <line x1="112" y1="129" x2="168" y2="129" stroke="#FFFFFF" stroke-opacity="0.95" stroke-width="1.8" stroke-linecap="round" />
+           <line x1="168" y1="129" x2="285" y2="269.04" stroke="#FFFFFF" stroke-opacity="0.58" stroke-width="1.3" />
+           <line x1="399" y1="132" x2="399" y2="392" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.4" />
+
+    
+
+    
+  
+  
+        <g filter="url(#ms-minplayer-f-core-glow)">
+          <path d="M 226 299.5 Q 226 294, 230.77 296.74 L 301.23 337.26 Q 306 340, 301.23 342.74 L 230.77 383.26 Q 226 386, 226 380.5 Z" fill="url(#ms-minplayer-f-core)" />
+          <path d="M 226 294 L 306 340 L 226 340 Z" fill="#FFFFFF" fill-opacity="0.36" />
+          <path d="M 198 322 Q 188 340, 198 358" stroke="#34D399" stroke-opacity="0.58" stroke-width="3.2" stroke-linecap="round" />
+                 <path d="M 314 318 Q 328 340, 314 362" stroke="#8B5CF6" stroke-opacity="0.62" stroke-width="3.2" stroke-linecap="round" />
+        </g>
 </svg>

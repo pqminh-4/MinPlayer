@@ -13,24 +13,27 @@ $pkg = Get-Content -Raw (Join-Path $root "package.json") | ConvertFrom-Json
 $version = $pkg.version
 
 if (-not $SkipMainBuild) {
-  Write-Host "=== [1/4] Building MinPlayer main NSIS bundle (v$version) ===" -ForegroundColor Cyan
-  Push-Location $root
-  & pnpm tauri build --bundles nsis
-  Pop-Location
-  if ($LASTEXITCODE -ne 0) { throw "Main Tauri NSIS build failed." }
+  Write-Host "=== [1/4] Building MinPlayer Pure Rust Native Iced NSIS bundle (v$version) ===" -ForegroundColor Cyan
+  & powershell -ExecutionPolicy Bypass -File (Join-Path $root "scripts\build-native-release.ps1")
+  if ($LASTEXITCODE -ne 0) { throw "Main Pure Rust NSIS build failed." }
 }
 
-$nsisDir = Join-Path $root "src-tauri\target\release\bundle\nsis"
-$innerSetup = Get-ChildItem -Path $nsisDir -Filter "*_${version}_*-setup.exe" -ErrorAction SilentlyContinue |
-  Sort-Object LastWriteTime -Descending |
-  Select-Object -First 1
-if (-not $innerSetup) {
-  $innerSetup = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
+$nativeSetup = Join-Path $root "dist-release\MinPlayer_${version}_x64-setup.exe"
+if (Test-Path $nativeSetup) {
+  $innerSetup = Get-Item $nativeSetup
+} else {
+  $nsisDir = Join-Path $root "src-tauri\target\release\bundle\nsis"
+  $innerSetup = Get-ChildItem -Path $nsisDir -Filter "*_${version}_*-setup.exe" -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending |
     Select-Object -First 1
+  if (-not $innerSetup) {
+    $innerSetup = Get-ChildItem -Path $nsisDir -Filter "*-setup.exe" -ErrorAction SilentlyContinue |
+      Sort-Object LastWriteTime -Descending |
+      Select-Object -First 1
+  }
 }
 if (-not $innerSetup) {
-  throw "Could not find compiled NSIS setup .exe in $nsisDir"
+  throw "Could not find compiled NSIS setup .exe in dist-release or src-tauri/target/release/bundle/nsis"
 }
 
 Write-Host "=== [2/4] Embedding inner NSIS payload ($($innerSetup.Name)) ===" -ForegroundColor Cyan

@@ -1,4 +1,4 @@
-name: Release MinPlayer (Windows Auto-Update)
+name: Release MinPlayer (Windows Pure Rust Native Iced & Auto-Update)
 
 on:
   push:
@@ -10,15 +10,8 @@ permissions:
   contents: write
 
 jobs:
-  publish-tauri:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-latest
-            args: '--bundles nsis'
-
-    runs-on: ${{ matrix.platform }}
+  publish-windows:
+    runs-on: windows-latest
 
     steps:
       - name: Checkout repository
@@ -37,72 +30,114 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: |
-            ./src-tauri -> target
+            . -> target
             ./setup-bootstrapper/src-tauri -> target
 
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Install Aurora Setup Bootstrapper dependencies
+      - name: Run Pure Rust workspace clippy & tests
         shell: pwsh
-        run: pnpm --dir setup-bootstrapper install --frozen-lockfile
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Type-check main frontend
-        run: pnpm exec tsc -b --noEmit
+      - name: Verify Aurora Setup Bootstrapper (TypeScript + Rust Clippy & Tests)
+        shell: pwsh
+        run: |
+          pnpm --dir setup-bootstrapper install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --dir setup-bootstrapper exec tsc --noEmit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo clippy --manifest-path setup-bootstrapper/src-tauri/Cargo.toml --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path setup-bootstrapper/src-tauri/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Type-check Aurora Setup frontend
-        run: pnpm --dir setup-bootstrapper exec tsc --noEmit
+      - name: Ensure NSIS is available
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
+            choco install nsis -y
+          }
 
-      - name: Run frontend unit tests
-        run: pnpm test
+      - name: Build Pure Rust Native Iced Release & Per-User NSIS Installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File ./scripts/build-native-release.ps1 -SkipTests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run Rust Clippy (main app)
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-
-      - name: Run Rust unit tests (main app)
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
-
-      - name: Run Rust Clippy (Aurora Setup)
-        run: cargo clippy --manifest-path setup-bootstrapper/src-tauri/Cargo.toml --all-targets -- -D warnings
-
-      - name: Run Rust unit tests (Aurora Setup)
-        run: cargo test --manifest-path setup-bootstrapper/src-tauri/Cargo.toml
-
-      - name: Build, Sign Ed25519 & Publish GitHub Release
-        uses: tauri-apps/tauri-action@v0
+      - name: Sign NSIS Installer (Ed25519 Minisign) & generate latest.json
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: v__VERSION__
-          releaseName: 'MinPlayer v__VERSION__'
-          releaseBody: |
-            ### Có gì mới trong MinPlayer v__VERSION__
-            - **Sửa triệt để lỗi Mini-Player nổi bị trắng cửa sổ và treo không đóng được trên Windows:**
-              - Chuyển lệnh `toggle_mini_player` sang bất đồng bộ (`async`) để tránh deadlock WebView2 trên luồng giao diện chính Windows, kèm khoá chống bấm liên tiếp (`AtomicFlagGuard`) và đồng bộ hiệu ứng kính mờ Acrylic.
-              - Khởi tạo ẩn trước khi hiển thị (`show()` sau khi React mount) giúp loại bỏ hiện tượng nháy trắng, sửa race condition đồng bộ `mini-sync` ban đầu, chặn xung đột vùng kéo thả trên nút đóng/điều khiển và bổ sung phím tắt `Esc` (đóng) / `Space` (phát/tạm dừng) cùng trạng thái sáng nút Mini-Player trên Titlebar.
-            - Giữ nguyên trọn bộ **Aurora Visualizer v2** (8 phong cách sóng nhạc, 6 bảng màu, Pre-Fader DSP & Sân khấu toàn màn hình) từ `v1.2.0`.
-            - Tải **MinPlayer-Aurora-Setup-v__VERSION__.exe** để trải nghiệm trình cài đặt Kính Mờ Aurora All-in-One Offline.
-            - Bản cập nhật này đã được ký số mật mã **Ed25519** — ứng dụng MinPlayer đã cài sẽ tự động nhận thông báo và cập nhật 1 chạm.
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
+        run: |
+          $icedCargo = [System.IO.File]::ReadAllText("./crates/minplayer-iced/Cargo.toml")
+          $ver = [regex]::Match($icedCargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          $setup = "./dist-release/MinPlayer_${ver}_x64-setup.exe"
+          if (-not (Test-Path $setup)) { throw "Missing native setup: $setup" }
+
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            pnpm install --frozen-lockfile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            pnpm tauri signer sign --app-version $ver $setup
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sigPath = "$setup.sig"
+            if (-not (Test-Path $sigPath)) { throw "Missing signature file: $sigPath" }
+            $sigText = ([System.IO.File]::ReadAllText($sigPath)).Trim()
+            $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            $downloadUrl = "https://github.com/${{ github.repository }}/releases/download/v${ver}/MinPlayer_${ver}_x64-setup.exe"
+            $entry = @{
+              signature = $sigText
+              url = $downloadUrl
+            }
+            $manifest = @{
+              version = $ver
+              notes = "MinPlayer v${ver} -- Pure Rust Native Iced 0.14 (MinDesign v3.2 Option 4: Tactile Aurora Glass), True Win11 DX12 Glass, Maximize Guard & Ed25519 Auto-Updater"
+              pub_date = $pubDate
+              platforms = @{
+                "windows-x86_64" = $entry
+                "windows-x86_64-nsis" = $entry
+              }
+            } | ConvertTo-Json -Depth 5
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText("./dist-release/latest.json", $manifest, $utf8NoBom)
+          } else {
+            if ($env:GITHUB_REF -like "refs/tags/v*") {
+              throw "TAURI_SIGNING_PRIVATE_KEY secret is required for tagged releases to preserve Ed25519 Auto-Update!"
+            }
+            Write-Warning "TAURI_SIGNING_PRIVATE_KEY not configured; skipping Ed25519 manifest generation."
+          }
 
       - name: Build All-in-One Offline Aurora Setup Bootstrapper
         shell: pwsh
-        run: ./scripts/build-aurora-setup.ps1 -SkipMainBuild
-
-      - name: Upload All-in-One Aurora Setup to GitHub Release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
-          $tag = "v$($pkg.version)"
-          gh release upload $tag "dist-release/MinPlayer-Aurora-Setup-$tag.exe" --clobber
+          powershell -ExecutionPolicy Bypass -File ./scripts/build-aurora-setup.ps1 -SkipMainBuild
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: "MinPlayer ${{ github.ref_name }}"
+          body: |
+            ## MinPlayer ${{ github.ref_name }} — Pure Rust Native Iced 0.14 · MinDesign v3.2 (Tactile Aurora Glass)
+
+            ### Điểm nổi bật
+            - **100% Pure Rust Native Iced 0.14 (`crates/minplayer-iced` + `minplayer-core`)**: Chuyển đổi hoàn toàn sang kiến trúc đồ hoạ Native GPU (`wgpu` / DX12) loại bỏ WebView2 — khởi động tức thì, nhẹ RAM, mượt 60 FPS cùng **Ambilight WGSL** & **Karaoke LRCLIB**.
+            - **MinDesign v3.2 — Option 4: Tactile Aurora Glass (Borealis Emerald + 6 Shared Moods)**: Giao diện khối pha lê xúc giác với nút phát tương phản cao, thanh dock nổi bên trái tự thu gọn, thanh điều hướng đáy sạch gọn và đưa toàn bộ tuỳ chỉnh Giao diện / 6 Sắc thái Cực quang / Hiệu ứng kính vào tab **Cài đặt**.
+            - **Kính mờ xuyên thấu Windows 11 thật (`DX12 DirectComposition` + `WM_STYLECHANGING` Guard)**: Chuyển đổi tức thì **Win11 Acrylic** và **ClearGlass (0-Blur)**, thanh trượt chỉnh độ mờ nền xuyên thấu & menu mở rộng độc lập; chặn triệt để lỗi hiện cụm nút `_ □ ×` mặc định khi phóng to / Aero Snap và không ảnh hưởng cửa sổ nổi **Mini-Deck**.
+            - **Tự động cập nhật ký số Ed25519 tích hợp (`latest.json`)**: Tự kiểm tra bản phát hành mới khi khởi động, hiển thị huy hiệu `↑ vX.Y.Z` và cho phép cập nhật 1 chạm không cần UAC (tương thích ngược 100% giúp người dùng `v1.2.1` tự nâng cấp mượt lên `v2.0.0`).
+            - **Đầy đủ bộ cài All-in-One Offline**: Tải **MinPlayer-Aurora-Setup-${{ github.ref_name }}.exe** (trình cài đặt cá nhân hoá Kính mờ Aurora kèm Windows Open With) hoặc **MinPlayer_*_x64-setup.exe**.
+          files: |
+            dist-release/MinPlayer-Aurora-Setup-v*.exe
+            dist-release/MinPlayer_*_x64-setup.exe
+            dist-release/MinPlayer_*_x64-setup.exe.sig
+            dist-release/latest.json
