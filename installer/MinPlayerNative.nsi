@@ -1,8 +1,8 @@
-; MinPlayer Pure Rust Native Iced 0.14 (MinDesign v3.2 Option 4: Tactile Aurora Glass)
+; MinPlayer v4 — Pure Rust GPUI 0.3 (MinDesign v4 Aether Studio Pro · Borealis Emerald)
 ; Per-User Zero-UAC NSIS Installer — 100% compatible with:
 ;   1. Interactive GUI install (Vietnamese & English)
-;   2. All-in-One Offline Aurora Setup Bootstrapper (`/S /D=<target_dir>`)
-;   3. Pure Rust v2.x Ed25519 Auto-Updater (`/S /R` -> silent upgrade + relaunch)
+;   2. All-in-One Offline MinPlayerSetup GPUI (`/S /D=<target_dir>`)
+;   3. Pure Rust Ed25519 Auto-Updater (`/S /R` -> silent upgrade + relaunch)
 ;   4. Legacy Tauri v1.x Passive Auto-Updater (`/P` -> silent upgrade + relaunch)
 Unicode True
 !include "MUI2.nsh"
@@ -30,7 +30,7 @@ Unicode True
 
 !define APP_NAME "MinPlayer"
 !ifndef APP_VERSION
-  !define APP_VERSION "2.0.0"
+  !define APP_VERSION "4.0.0"
 !endif
 !define APP_PUBLISHER "Phan Quốc Minh · MinStudio"
 !define APP_EXE "MinPlayer.exe"
@@ -46,13 +46,13 @@ RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
 !define MUI_ABORTWARNING
-!define MUI_ICON "..\src-tauri\icons\setup-icon.ico"
-!define MUI_UNICON "..\src-tauri\icons\uninstall-icon.ico"
+!define MUI_ICON "..\assets\icons\icon.ico"
+!define MUI_UNICON "..\assets\icons\icon.ico"
 !define MUI_HEADERIMAGE
-!define MUI_HEADERIMAGE_BITMAP "..\src-tauri\icons\nsis-header.bmp"
-!define MUI_HEADERIMAGE_UNBITMAP "..\src-tauri\icons\nsis-uninstaller-header.bmp"
-!define MUI_WELCOMEFINISHPAGE_BITMAP "..\src-tauri\icons\nsis-sidebar.bmp"
-!define MUI_UNWELCOMEFINISHPAGE_BITMAP "..\src-tauri\icons\nsis-sidebar.bmp"
+!define MUI_HEADERIMAGE_BITMAP "assets\nsis-header.bmp"
+!define MUI_HEADERIMAGE_UNBITMAP "assets\nsis-uninstaller-header.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "assets\nsis-sidebar.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "assets\nsis-sidebar.bmp"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 
 !insertmacro MUI_PAGE_WELCOME
@@ -98,7 +98,7 @@ Function un.onInit
     SetShellVarContext current
 FunctionEnd
 
-Section "MinPlayer Pure Rust Native (Iced 0.14)" SecMain
+Section "MinPlayer v4 Pure Rust GPUI" SecMain
     SectionIn RO
 
     DetailPrint "Stopping running MinPlayer processes (if any)..."

@@ -2,19 +2,15 @@
 resolver = "2"
 members = [
     "crates/minplayer-core",
-    "crates/minplayer-iced",
+    "crates/minplayer-gpui",
+    "crates/minplayer-setup",
 ]
-exclude = [
-    "src-tauri",
-    "setup-bootstrapper/src-tauri",
+default-members = [
+    "crates/minplayer-gpui",
 ]
 
 [profile.release]
 codegen-units = 1
-lto = true
+lto = "thin"
 opt-level = 3
 strip = true
-
-[patch.crates-io]
-iced_wgpu = { path = "vendor/mindesign/crates/iced_wgpu" }
-iced_winit = { path = "vendor/mindesign/crates/iced_winit" }

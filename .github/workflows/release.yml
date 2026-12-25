@@ -1,4 +1,4 @@
-name: Release MinPlayer (Windows Pure Rust Native Iced & Auto-Update)
+name: Release MinPlayer v4 (Pure Rust GPUI & MinSetup v4)
 
 on:
   push:
@@ -17,17 +17,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 12
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: 'pnpm'
-
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -35,10 +24,6 @@ jobs:
 
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            . -> target
-            ./setup-bootstrapper/src-tauri -> target
 
       - name: Run Pure Rust workspace clippy & tests
         shell: pwsh
@@ -48,18 +33,6 @@ jobs:
           cargo test --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Verify Aurora Setup Bootstrapper (TypeScript + Rust Clippy & Tests)
-        shell: pwsh
-        run: |
-          pnpm --dir setup-bootstrapper install --frozen-lockfile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm --dir setup-bootstrapper exec tsc --noEmit
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo clippy --manifest-path setup-bootstrapper/src-tauri/Cargo.toml --all-targets -- -D warnings
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --manifest-path setup-bootstrapper/src-tauri/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
       - name: Ensure NSIS is available
         shell: pwsh
         run: |
@@ -67,7 +40,7 @@ jobs:
             choco install nsis -y
           }
 
-      - name: Build Pure Rust Native Iced Release & Per-User NSIS Installer
+      - name: Build Pure Rust GPUI Release & Per-User NSIS Installer
         shell: pwsh
         run: |
           powershell -ExecutionPolicy Bypass -File ./scripts/build-native-release.ps1 -SkipTests
@@ -79,15 +52,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          $icedCargo = [System.IO.File]::ReadAllText("./crates/minplayer-iced/Cargo.toml")
-          $ver = [regex]::Match($icedCargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          $gpuiCargo = [System.IO.File]::ReadAllText("./crates/minplayer-gpui/Cargo.toml")
+          $ver = [regex]::Match($gpuiCargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
           $setup = "./dist-release/MinPlayer_${ver}_x64-setup.exe"
           if (-not (Test-Path $setup)) { throw "Missing native setup: $setup" }
 
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-            pnpm install --frozen-lockfile
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            pnpm tauri signer sign --app-version $ver $setup
+            npx -y @tauri-apps/cli@2 signer sign --app-version $ver $setup
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $sigPath = "$setup.sig"
             if (-not (Test-Path $sigPath)) { throw "Missing signature file: $sigPath" }
@@ -100,7 +71,7 @@ jobs:
             }
             $manifest = @{
               version = $ver
-              notes = "MinPlayer v${ver} -- Pure Rust Native Iced 0.14 (MinDesign v3.2 Option 4: Tactile Aurora Glass), True Win11 DX12 Glass, Maximize Guard & Ed25519 Auto-Updater"
+              notes = "MinPlayer v${ver} — Pure Rust GPUI 0.3 DirectX 11 (MinDesign v4 Aether Studio Pro · Borealis Emerald), MinLogo v2.0, Aurora Visualizer v3 Shader/VJ (12 styles x 8 HDR palettes, Real-Time WASAPI FFT 2048), 10-Band EQ & Ed25519 Auto-Updater"
               pub_date = $pubDate
               platforms = @{
                 "windows-x86_64" = $entry
@@ -116,7 +87,7 @@ jobs:
             Write-Warning "TAURI_SIGNING_PRIVATE_KEY not configured; skipping Ed25519 manifest generation."
           }
 
-      - name: Build All-in-One Offline Aurora Setup Bootstrapper
+      - name: Build Pure Rust GPUI All-in-One Offline MinSetup v4
         shell: pwsh
         run: |
           powershell -ExecutionPolicy Bypass -File ./scripts/build-aurora-setup.ps1 -SkipMainBuild
@@ -128,16 +99,16 @@ jobs:
         with:
           name: "MinPlayer ${{ github.ref_name }}"
           body: |
-            ## MinPlayer ${{ github.ref_name }} — Pure Rust Native Iced 0.14 · MinDesign v3.2 (Tactile Aurora Glass)
+            ## MinPlayer ${{ github.ref_name }} — Pure Rust GPUI 0.3 · MinDesign v4 (`Aether Studio Pro`) · `MinLogo v2.0`
 
             ### Điểm nổi bật
-            - **100% Pure Rust Native Iced 0.14 (`crates/minplayer-iced` + `minplayer-core`)**: Chuyển đổi hoàn toàn sang kiến trúc đồ hoạ Native GPU (`wgpu` / DX12) loại bỏ WebView2 — khởi động tức thì, nhẹ RAM, mượt 60 FPS cùng **Ambilight WGSL** & **Karaoke LRCLIB**.
-            - **MinDesign v3.2 — Option 4: Tactile Aurora Glass (Borealis Emerald + 6 Shared Moods)**: Giao diện khối pha lê xúc giác với nút phát tương phản cao, thanh dock nổi bên trái tự thu gọn, thanh điều hướng đáy sạch gọn và đưa toàn bộ tuỳ chỉnh Giao diện / 6 Sắc thái Cực quang / Hiệu ứng kính vào tab **Cài đặt**.
-            - **Kính mờ xuyên thấu Windows 11 thật (`DX12 DirectComposition` + `WM_STYLECHANGING` Guard)**: Chuyển đổi tức thì **Win11 Acrylic** và **ClearGlass (0-Blur)**, thanh trượt chỉnh độ mờ nền xuyên thấu & menu mở rộng độc lập; chặn triệt để lỗi hiện cụm nút `_ □ ×` mặc định khi phóng to / Aero Snap và không ảnh hưởng cửa sổ nổi **Mini-Deck**.
-            - **Tự động cập nhật ký số Ed25519 tích hợp (`latest.json`)**: Tự kiểm tra bản phát hành mới khi khởi động, hiển thị huy hiệu `↑ vX.Y.Z` và cho phép cập nhật 1 chạm không cần UAC (tương thích ngược 100% giúp người dùng `v1.2.1` tự nâng cấp mượt lên `v2.0.0`).
-            - **Đầy đủ bộ cài All-in-One Offline**: Tải **MinPlayer-Aurora-Setup-${{ github.ref_name }}.exe** (trình cài đặt cá nhân hoá Kính mờ Aurora kèm Windows Open With) hoặc **MinPlayer_*_x64-setup.exe**.
+            - **100% Pure Rust Native GPUI 0.3 DirectX 11 (`crates/minplayer-gpui` + `minplayer-core`)**: 120 FPS phần cứng trực tiếp, không WebView2, không Electron — giữ trọn đủ 7 không gian, **EQ 10-Band Hi-Fi**, **Cinema Pro** đa rãnh âm thanh & phụ đề SRT/ASS, **LRCLIB Karaoke**, **M3U Streams**, và **Mini-Player** nổi.
+            - **Aurora Visualizer v3 — Shader/VJ HDR Edition**: Thu âm thanh thực **Windows WASAPI Loopback + FFT 2048 điểm** + phát hiện nhịp Beat & đỉnh rơi trọng lực; bộ vẽ HDR Bloom + Hậu ảnh (Feedback Trails) + ACES Filmic Tone-Mapping với **12 kiểu sóng nhạc** (gồm *Đĩa Than Bìa Nhạc xoay*, *Đường Hầm 3D*, *Ngọn Lửa Plasma*, *Lưới Địa Hình 3D Synthwave*), **8 bảng màu HDR** (trích xuất màu bìa nhạc thật), **Bảng Chọn Kiểu trực quan** có xem trước mini, **Chế độ Full Stage Đắm chìm** (kèm lời Karaoke nổi), và lưu cấu hình tự động xuống SQLite.
+            - **MinDesign v4 (`Aether Studio Pro` · Borealis Emerald) + `MinLogo v2.0`**: Bộ nút kính satin tinh tế `24px`, 5 `ThemeMode` chuẩn WCAG AA, kính mờ Windows 11 thật (`Acrylic` / `Mica` / `ClearGlass`), và biểu tượng `.ico` chính thức `MinLogo v2.0`.
+            - **Bộ cài Pure Rust GPUI `MinSetup v4` (`MinPlayer-MinSetup-v*.exe`)**: 100% Pure Rust không cần WebView2, cài đặt Per-User không hỏi UAC, tự động đăng ký Windows Open With cho 12 định dạng âm thanh/video và tích hợp Gỡ cài đặt sạch.
+            - **Tự động cập nhật ký số Ed25519 (`latest.json`)**: Tương thích ngược nâng cấp 1 chạm từ các bản phát hành trước.
           files: |
-            dist-release/MinPlayer-Aurora-Setup-v*.exe
+            dist-release/MinPlayer-MinSetup-v*.exe
             dist-release/MinPlayer_*_x64-setup.exe
             dist-release/MinPlayer_*_x64-setup.exe.sig
             dist-release/latest.json
