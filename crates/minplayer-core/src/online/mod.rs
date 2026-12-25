@@ -12,7 +12,10 @@ fn shared_online_client() -> Result<&'static reqwest::Client, String> {
     CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
-                .user_agent("MinPlayer/1.0 (Aurora Glass Media Suite)")
+                .user_agent(format!(
+                    "MinPlayer/{} (Aether Studio Pro)",
+                    env!("CARGO_PKG_VERSION")
+                ))
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .map_err(|e| e.to_string())
@@ -42,8 +45,8 @@ pub async fn lookup_lyrics(
     duration_ms: i64,
 ) -> LyricsLookupResponse {
     // 1. Priority: Sidecar .lrc file (supports UTF-8 / UTF-16 BOM / lossy ANSI)
-    if let Some(lp) = lyrics_path {
-        if let Ok(bytes) = tokio::fs::read(lp).await {
+    if let Some(lp) = lyrics_path
+        && let Ok(bytes) = tokio::fs::read(lp).await {
             let content = decode_text_bytes(&bytes);
             if !content.trim().is_empty() {
                 let is_synced = lrc_ts_regex().is_match(&content);
@@ -54,7 +57,6 @@ pub async fn lookup_lyrics(
                 };
             }
         }
-    }
 
     // 2. Priority: Embedded tag lyrics inside audio file (offloaded from async worker)
     if let Some(fp) = file_path {
@@ -109,28 +111,24 @@ pub async fn lookup_lyrics(
             urlencoding::encode(clean_title),
             urlencoding::encode(clean_artist)
         );
-        if let Some(al) = album {
-            if !al.trim().is_empty() {
+        if let Some(al) = album
+            && !al.trim().is_empty() {
                 url.push_str(&format!("&album_name={}", urlencoding::encode(al.trim())));
             }
-        }
         if duration_ms > 0 {
             url.push_str(&format!("&duration={}", duration_ms / 1000));
         }
 
-        if let Ok(resp) = client.get(&url).send().await {
-            if resp.status().is_success() {
-                if let Ok(rec) = resp.json::<LrcLibRecord>().await {
-                    if rec.synced_lyrics.is_some() || rec.plain_lyrics.is_some() {
+        if let Ok(resp) = client.get(&url).send().await
+            && resp.status().is_success()
+                && let Ok(rec) = resp.json::<LrcLibRecord>().await
+                    && (rec.synced_lyrics.is_some() || rec.plain_lyrics.is_some()) {
                         return LyricsLookupResponse {
                             source: "lrclib".into(),
                             synced_lyrics: rec.synced_lyrics,
                             plain_lyrics: rec.plain_lyrics,
                         };
                     }
-                }
-            }
-        }
     }
 
     // Fallback search endpoint
@@ -143,10 +141,10 @@ pub async fn lookup_lyrics(
         "https://lrclib.net/api/search?q={}",
         urlencoding::encode(&query)
     );
-    if let Ok(resp) = client.get(&search_url).send().await {
-        if resp.status().is_success() {
-            if let Ok(list) = resp.json::<Vec<LrcLibRecord>>().await {
-                if let Some(best) = list
+    if let Ok(resp) = client.get(&search_url).send().await
+        && resp.status().is_success()
+            && let Ok(list) = resp.json::<Vec<LrcLibRecord>>().await
+                && let Some(best) = list
                     .iter()
                     .find(|r| r.synced_lyrics.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
                     .or_else(|| list.first())
@@ -157,9 +155,6 @@ pub async fn lookup_lyrics(
                         plain_lyrics: best.plain_lyrics.clone(),
                     };
                 }
-            }
-        }
-    }
 
     LyricsLookupResponse {
         source: "none".into(),

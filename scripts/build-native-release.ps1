@@ -7,11 +7,11 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
-# Read canonical version from crates/minplayer-gpui/Cargo.toml
-$gpuiCargo = [System.IO.File]::ReadAllText((Join-Path $root "crates\minplayer-gpui\Cargo.toml"))
-$verMatch = [regex]::Match($gpuiCargo, '(?m)^version\s*=\s*"([^"]+)"')
+# Read canonical workspace version from root Cargo.toml ([workspace.package])
+$rootCargo = [System.IO.File]::ReadAllText((Join-Path $root "Cargo.toml"))
+$verMatch = [regex]::Match($rootCargo, '(?m)^version\s*=\s*"([^"]+)"')
 if (-not $verMatch.Success) {
-    throw "Unable to read version from crates/minplayer-gpui/Cargo.toml"
+    throw "Unable to read workspace version from Cargo.toml"
 }
 $appVersion = $verMatch.Groups[1].Value
 Write-Host "==> Building MinPlayer Pure Rust GPUI v$appVersion" -ForegroundColor Magenta

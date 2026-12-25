@@ -1,8 +1,7 @@
-//! Real-time Windows WASAPI Loopback audio capture feeding a lock-minimal stereo PCM ring buffer.
+//! Real-time Direct Internal PCM + Windows WASAPI Loopback audio tap feeding a stereo ring buffer.
 //!
-//! Captures the exact playback audio stream with 0ms sync drift relative to `ffplay`,
-//! automatically decodes IEEE float / 16-bit / 24-bit / 32-bit PCM, downmixes multi-channel
-//! surround to stereo L/R, and auto-recovers when the default Windows audio endpoint changes.
+//! Prioritizes pre-fader/post-EQ stereo PCM pushed directly from `AudioEngine` (0ms drift,
+//! unaffected by app volume/mute), with automatic fallback to Windows WASAPI Loopback capture.
 
 use std::sync::{
     Arc, Mutex,
@@ -14,6 +13,7 @@ pub const RING_CAPACITY: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TapStatus {
+    DirectEngine,
     LiveWasapi,
     Reconnecting,
     IdleFallback,
@@ -22,6 +22,8 @@ pub enum TapStatus {
 impl TapStatus {
     pub const fn label(self, is_vi: bool) -> &'static str {
         match (self, is_vi) {
+            (Self::DirectEngine, true) => "Engine FFT Thực",
+            (Self::DirectEngine, false) => "Direct Engine FFT",
             (Self::LiveWasapi, true) => "WASAPI FFT Thực",
             (Self::LiveWasapi, false) => "Live WASAPI FFT",
             (Self::Reconnecting, true) => "Đang kết nối âm thanh...",
@@ -40,6 +42,7 @@ struct PcmRingBuffer {
     sample_rate: u32,
     status: TapStatus,
     last_signal_at: Option<Instant>,
+    last_internal_at: Option<Instant>,
     recent_rms: f32,
 }
 
@@ -53,6 +56,7 @@ impl Default for PcmRingBuffer {
             sample_rate: 48_000,
             status: TapStatus::IdleFallback,
             last_signal_at: None,
+            last_internal_at: None,
             recent_rms: 0.0,
         }
     }
@@ -93,24 +97,35 @@ impl PcmRingBuffer {
         let has_live_signal = self
             .last_signal_at
             .is_some_and(|t| t.elapsed() < Duration::from_millis(650));
-        (self.sample_rate, self.status, has_live_signal)
+        let eff_status = if self
+            .last_internal_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(450))
+        {
+            TapStatus::DirectEngine
+        } else {
+            self.status
+        };
+        (self.sample_rate, eff_status, has_live_signal)
     }
 }
 
+#[derive(Clone)]
 pub struct AudioTap {
     ring: Arc<Mutex<PcmRingBuffer>>,
     stop_flag: Arc<AtomicBool>,
-    _thread: Option<std::thread::JoinHandle<()>>,
+    _thread: Arc<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Drop for AudioTap {
     fn drop(&mut self) {
-        self.stop_flag.store(true, Ordering::Relaxed);
+        if Arc::strong_count(&self.stop_flag) == 1 {
+            self.stop_flag.store(true, Ordering::Relaxed);
+        }
     }
 }
 
 impl AudioTap {
-    /// Starts the real-time Windows WASAPI Loopback capture thread.
+    /// Starts the real-time Windows WASAPI Loopback capture thread (fallback when internal engine is idle).
     pub fn start_live() -> Self {
         let ring = Arc::new(Mutex::new(PcmRingBuffer::default()));
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -133,22 +148,32 @@ impl AudioTap {
         Self {
             ring,
             stop_flag,
-            _thread: thread,
+            _thread: Arc::new(thread),
         }
     }
 
     /// Creates a passive ring buffer tap with no hardware thread (ideal for unit tests & smoke tests).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn new_passive() -> Self {
         Self {
             ring: Arc::new(Mutex::new(PcmRingBuffer::default())),
             stop_flag: Arc::new(AtomicBool::new(true)),
-            _thread: None,
+            _thread: Arc::new(None),
+        }
+    }
+
+    /// Feeds direct pre-fader/post-EQ stereo PCM directly from MinPlayer's internal WASAPI AudioEngine
+    /// (zero drift, unaffected by volume/mute, isolated from other desktop apps).
+    pub fn push_internal_pcm(&self, left: &[f32], right: &[f32], sample_rate: u32) {
+        if let Ok(mut guard) = self.ring.lock() {
+            guard.status = TapStatus::DirectEngine;
+            guard.last_internal_at = Some(Instant::now());
+            guard.push_interleaved_stereo(left, right, sample_rate);
         }
     }
 
     /// Manually injects stereo PCM samples (used in deterministic DSP unit tests).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn push_samples(&self, left: &[f32], right: &[f32], sample_rate: u32) {
         if let Ok(mut guard) = self.ring.lock() {
             guard.status = TapStatus::LiveWasapi;
@@ -364,8 +389,13 @@ mod win_wasapi {
 
                 let rel_res = unsafe { capture_client.ReleaseBuffer(num_frames) };
                 if let Ok(mut g) = ring.lock() {
-                    g.status = TapStatus::LiveWasapi;
-                    g.push_interleaved_stereo(scratch_l, scratch_r, sample_rate);
+                    let internal_active = g
+                        .last_internal_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_millis(450));
+                    if !internal_active {
+                        g.status = TapStatus::LiveWasapi;
+                        g.push_interleaved_stereo(scratch_l, scratch_r, sample_rate);
+                    }
                 }
                 rel_res?;
 

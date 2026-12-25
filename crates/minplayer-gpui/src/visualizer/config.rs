@@ -52,7 +52,7 @@ pub enum VisualizerStyle {
 }
 
 impl VisualizerStyle {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const ALL_ACTIVE: [Self; 12] = [
         Self::PrismBars,
         Self::MirrorPulse,
@@ -97,7 +97,7 @@ impl VisualizerStyle {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub const fn category(self) -> Option<VisualizerCategory> {
         match self {
             Self::PrismBars | Self::MirrorPulse | Self::LedMatrix => {

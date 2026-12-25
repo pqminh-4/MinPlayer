@@ -1,8 +1,7 @@
 use crate::models::{AudioTrackInfo, StoryboardInfo, SubtitleTrackInfo};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use tokio::process::Command as AsyncCommand;
+use std::process::Command;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -22,7 +21,6 @@ pub struct FfmpegToolkit {
     pub ffprobe_bin: String,
     pub available: bool,
     pub version: Option<String>,
-    pub hw_encoder: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -33,6 +31,7 @@ pub struct ProbeResult {
     pub channels: Option<i32>,
     pub video_width: Option<i32>,
     pub video_height: Option<i32>,
+    pub video_fps: Option<f32>,
     pub video_codec: Option<String>,
     pub video_pix_fmt: Option<String>,
     pub audio_codec: Option<String>,
@@ -65,6 +64,8 @@ struct FfprobeStream {
     pix_fmt: Option<String>,
     width: Option<i32>,
     height: Option<i32>,
+    avg_frame_rate: Option<String>,
+    r_frame_rate: Option<String>,
     sample_rate: Option<String>,
     channels: Option<i32>,
     disposition: Option<FfprobeDisposition>,
@@ -77,6 +78,28 @@ struct FfprobeFormat {
     bit_rate: Option<String>,
     format_name: Option<String>,
     tags: Option<std::collections::HashMap<String, String>>,
+}
+
+fn parse_ffprobe_rate(raw: &str) -> Option<f32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "0/0" {
+        return None;
+    }
+    let val = if let Some((num, den)) = trimmed.split_once('/') {
+        let n: f32 = num.trim().parse().ok()?;
+        let d: f32 = den.trim().parse().ok()?;
+        if d <= 0.0 {
+            return None;
+        }
+        n / d
+    } else {
+        trimmed.parse::<f32>().ok()?
+    };
+    if val.is_finite() && (1.0..=240.0).contains(&val) {
+        Some(val)
+    } else {
+        None
+    }
 }
 
 impl FfmpegToolkit {
@@ -110,14 +133,13 @@ impl FfmpegToolkit {
         // Fallback search common Windows locations (WinGet, C:\ffmpeg, exe dir)
         #[cfg(target_os = "windows")]
         {
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(dir) = exe.parent() {
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(dir) = exe.parent() {
                     let beside = dir.join("ffmpeg.exe");
                     if beside.exists() {
                         return beside.to_string_lossy().to_string();
                     }
                 }
-            }
             for fixed in [
                 r"C:\ffmpeg\bin\ffmpeg.exe",
                 r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
@@ -160,13 +182,11 @@ impl FfmpegToolkit {
             Ok(out) if out.status.success() => {
                 let text = String::from_utf8_lossy(&out.stdout);
                 let version = text.lines().next().map(|l| l.trim().to_string());
-                let hw_encoder = Self::detect_hw_encoder(&ffmpeg_bin);
                 Self {
                     ffmpeg_bin,
                     ffprobe_bin,
                     available: true,
                     version,
-                    hw_encoder,
                 }
             }
             _ => Self {
@@ -174,96 +194,8 @@ impl FfmpegToolkit {
                 ffprobe_bin,
                 available: false,
                 version: None,
-                hw_encoder: None,
             },
         }
-    }
-
-    /// Detect AND smoke-test a real GPU H.264 encoder so we only enable hardware transcoding
-    /// when the host GPU driver actually succeeds on a 1-frame encode (auto-fallback to libx264).
-    fn detect_hw_encoder(ffmpeg_bin: &str) -> Option<String> {
-        let mut cmd = Command::new(ffmpeg_bin);
-        cmd.args(["-hide_banner", "-encoders"]);
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        let out = cmd.output().ok()?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        for candidate in ["h264_nvenc", "h264_qsv", "h264_amf"] {
-            if !stdout.contains(candidate) {
-                continue;
-            }
-            let pix_fmt = if candidate == "h264_qsv" { "nv12" } else { "yuv420p" };
-            let mut test_cmd = Command::new(ffmpeg_bin);
-            test_cmd.args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=256x256:d=0.1",
-                "-frames:v",
-                "1",
-                "-pix_fmt",
-                pix_fmt,
-                "-c:v",
-                candidate,
-                "-f",
-                "null",
-                "-",
-            ]);
-            #[cfg(target_os = "windows")]
-            test_cmd.creation_flags(CREATE_NO_WINDOW);
-
-            if test_cmd.output().map(|o| o.status.success()).unwrap_or(false) {
-                return Some(candidate.to_string());
-            }
-        }
-        None
-    }
-
-    pub fn is_browser_safe_h264_pix_fmt(pix_fmt: Option<&str>) -> bool {
-        matches!(
-            pix_fmt.map(|s| s.trim().to_lowercase()).as_deref(),
-            None | Some("") | Some("yuv420p") | Some("yuvj420p") | Some("nv12")
-        )
-    }
-
-    pub fn can_stream_copy_video(video_codec: Option<&str>, video_pix_fmt: Option<&str>) -> bool {
-        let is_h264 = video_codec
-            .map(|c| c.eq_ignore_ascii_case("h264"))
-            .unwrap_or(false);
-        is_h264 && Self::is_browser_safe_h264_pix_fmt(video_pix_fmt)
-    }
-
-    /// AAC and MP3 (mono/stereo) inside non-TS/FLV containers can be stream-copied directly into
-    /// fragmented MP4 with 0% re-encode CPU, 0ms encoder priming delay, and 0ms seek split.
-    /// Multi-channel (>2ch) or non-MP4-native codecs (AC3, EAC3, DTS, TrueHD, Opus, Vorbis, PCM)
-    /// are cleanly downmixed/encoded to stereo AAC aligned on the exact video keyframe.
-    pub fn can_stream_copy_audio(
-        audio_codec: Option<&str>,
-        audio_channels: Option<i32>,
-        container: Option<&str>,
-    ) -> bool {
-        let codec_ok = audio_codec
-            .map(|c| matches!(c.trim().to_lowercase().as_str(), "aac" | "mp3"))
-            .unwrap_or(false);
-        if !codec_ok {
-            return false;
-        }
-        if let Some(ch) = audio_channels {
-            if ch <= 0 || ch > 2 {
-                return false;
-            }
-        }
-        let raw_adts_container = container
-            .map(|c| {
-                let low = c.to_lowercase();
-                low.contains("mpegts") || low == "ts" || low == "flv" || low == "aac"
-            })
-            .unwrap_or(false);
-        !raw_adts_container
     }
 
     pub fn probe_media(&self, path: &Path) -> Option<ProbeResult> {
@@ -305,11 +237,9 @@ impl FfmpegToolkit {
                             .iter()
                             .find(|(tk, _)| tk.eq_ignore_ascii_case(k))
                             .map(|(_, tv)| tv.trim().to_string())
-                        {
-                            if !v.is_empty() {
+                            && !v.is_empty() {
                                 return Some(v);
                             }
-                        }
                     }
                     None
                 };
@@ -375,6 +305,11 @@ impl FfmpegToolkit {
                             res.video_pix_fmt = s.pix_fmt;
                             res.video_width = s.width;
                             res.video_height = s.height;
+                            res.video_fps = s
+                                .avg_frame_rate
+                                .as_deref()
+                                .and_then(parse_ffprobe_rate)
+                                .or_else(|| s.r_frame_rate.as_deref().and_then(parse_ffprobe_rate));
                         }
                     }
                     "audio" => {
@@ -467,11 +402,10 @@ impl FfmpegToolkit {
                 if !flags_str.contains('K') {
                     continue;
                 }
-                if let Ok(pts) = pts_str.trim().parse::<f64>() {
-                    if pts.is_finite() && pts <= target_sec + 0.05 {
+                if let Ok(pts) = pts_str.trim().parse::<f64>()
+                    && pts.is_finite() && pts <= target_sec + 0.05 {
                         best = Some(best.map_or(pts, |cur| cur.max(pts)));
                     }
-                }
             }
             if best.is_some() {
                 return best;
@@ -481,52 +415,6 @@ impl FfmpegToolkit {
             }
         }
         None
-    }
-
-    pub fn needs_transcode(
-        media_type: &str,
-        ext: &str,
-        video_codec: Option<&str>,
-        audio_codec: Option<&str>,
-        video_pix_fmt: Option<&str>,
-    ) -> bool {
-        let ext_low = ext.to_lowercase();
-        let vc = video_codec.unwrap_or("").to_lowercase();
-        let ac = audio_codec.unwrap_or("").to_lowercase();
-
-        if media_type == "audio" {
-            let native_audio_ext =
-                matches!(ext_low.as_str(), "mp3" | "flac" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "webm");
-            let native_audio_codec = ac.is_empty()
-                || matches!(
-                    ac.as_str(),
-                    "mp3"
-                        | "flac"
-                        | "pcm_s16le"
-                        | "pcm_s24le"
-                        | "pcm_s32le"
-                        | "pcm_u8"
-                        | "pcm_f32le"
-                        | "vorbis"
-                        | "opus"
-                        | "aac"
-                );
-            return !(native_audio_ext && native_audio_codec);
-        }
-
-        // Video: WebView2 (Microsoft Edge Chromium) natively direct-plays MP4/M4V/WebM AND Matroska (MKV)
-        // over HTTP 206 byte ranges with hardware WASAPI A/V sync when video+audio codecs are browser-native!
-        // 10-bit H.264 (Hi10P), HEVC, AC3/EAC3/DTS/TrueHD, or secondary dubbing tracks still use Smart Remux/Transcode.
-        let native_container = matches!(ext_low.as_str(), "mp4" | "m4v" | "webm" | "mkv");
-        let native_video = match vc.as_str() {
-            "h264" => Self::is_browser_safe_h264_pix_fmt(video_pix_fmt),
-            "vp8" | "vp9" | "av1" => true,
-            _ => false,
-        };
-        let native_audio = ac.is_empty()
-            || matches!(ac.as_str(), "aac" | "mp3" | "opus" | "vorbis" | "flac");
-
-        !(native_container && native_video && native_audio)
     }
 
     pub fn extract_video_poster(&self, video_path: &Path, output_jpg: &Path, duration_ms: i64) -> bool {
@@ -672,8 +560,8 @@ impl FfmpegToolkit {
                 #[cfg(target_os = "windows")]
                 cmd.creation_flags(BACKGROUND_FFMPEG_FLAGS);
 
-                if cmd.output().map(|o| o.status.success()).unwrap_or(false) {
-                    if let Ok(img) = image::open(&frame_file) {
+                if cmd.output().map(|o| o.status.success()).unwrap_or(false)
+                    && let Ok(img) = image::open(&frame_file) {
                         let rgb = img.to_rgb8();
                         let col = idx % columns;
                         let row = idx / columns;
@@ -688,7 +576,6 @@ impl FfmpegToolkit {
                         }
                         extracted_any = true;
                     }
-                }
             }
 
             let _ = std::fs::remove_dir_all(&tmp_frame_dir);
@@ -719,213 +606,6 @@ impl FfmpegToolkit {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn build_transcode_args(
-        &self,
-        media_path: &Path,
-        is_audio_only: bool,
-        start_sec: f64,
-        audio_track_idx: Option<usize>,
-        video_codec: Option<&str>,
-        video_pix_fmt: Option<&str>,
-        audio_codec: Option<&str>,
-        audio_channels: Option<i32>,
-        container: Option<&str>,
-    ) -> Vec<String> {
-        let can_copy_v = !is_audio_only && Self::can_stream_copy_video(video_codec, video_pix_fmt);
-        let can_copy_a = !is_audio_only
-            && Self::can_stream_copy_audio(audio_codec, audio_channels, container);
-
-        let mut args = vec![
-            "-hide_banner".into(),
-            "-loglevel".into(),
-            "error".into(),
-            "-fflags".into(),
-            "+genpts+discardcorrupt".into(),
-        ];
-
-        if start_sec > 0.1 {
-            if can_copy_v {
-                // `-noaccurate_seek -copyts -start_at_zero` guarantees both stream-copied video AND
-                // any re-encoded audio (e.g. AC3/DTS/5.1 -> AAC) start at the exact same preceding
-                // keyframe cluster, even on B-frame H.264 streams, while `-avoid_negative_ts make_zero`
-                // shifts both tracks cleanly back to 0.000s (0ms seek jump & 0ms trun gap).
-                args.push("-noaccurate_seek".into());
-                args.push("-copyts".into());
-                args.push("-start_at_zero".into());
-            }
-            args.push("-ss".into());
-            args.push(format!("{:.3}", start_sec));
-        }
-
-        args.push("-i".into());
-        args.push(media_path.to_string_lossy().to_string());
-
-        if is_audio_only {
-            args.extend([
-                "-vn".into(),
-                "-c:a".into(),
-                "aac".into(),
-                "-ar".into(),
-                "48000".into(),
-                "-b:a".into(),
-                "256k".into(),
-                "-f".into(),
-                "adts".into(),
-                "pipe:1".into(),
-            ]);
-            return args;
-        }
-
-        args.extend(["-map".into(), "0:V:0".into()]);
-        if let Some(aidx) = audio_track_idx {
-            args.extend(["-map".into(), format!("0:a:{aidx}?")]);
-        } else {
-            args.extend(["-map".into(), "0:a:0?".into()]);
-        }
-        // Strip embedded subtitle/data/chapter tracks so FFmpeg never injects bogus track_id=3 chapter streams
-        args.extend(["-sn".into(), "-dn".into(), "-map_chapters".into(), "-1".into()]);
-
-        if can_copy_v {
-            args.extend(["-c:v".into(), "copy".into()]);
-        } else {
-            match self.hw_encoder.as_deref() {
-                Some("h264_nvenc") => {
-                    args.extend([
-                        "-c:v".into(),
-                        "h264_nvenc".into(),
-                        "-preset".into(),
-                        "p4".into(),
-                        "-rc".into(),
-                        "vbr".into(),
-                        "-cq".into(),
-                        "22".into(),
-                        "-b:v".into(),
-                        "0".into(),
-                        "-pix_fmt".into(),
-                        "yuv420p".into(),
-                        "-fps_mode".into(),
-                        "cfr".into(),
-                    ]);
-                }
-                Some("h264_qsv") => {
-                    args.extend([
-                        "-c:v".into(),
-                        "h264_qsv".into(),
-                        "-preset".into(),
-                        "veryfast".into(),
-                        "-global_quality".into(),
-                        "22".into(),
-                        "-pix_fmt".into(),
-                        "nv12".into(),
-                        "-fps_mode".into(),
-                        "cfr".into(),
-                    ]);
-                }
-                Some("h264_amf") => {
-                    args.extend([
-                        "-c:v".into(),
-                        "h264_amf".into(),
-                        "-quality".into(),
-                        "balanced".into(),
-                        "-rc".into(),
-                        "cqp".into(),
-                        "-qp_i".into(),
-                        "22".into(),
-                        "-qp_p".into(),
-                        "22".into(),
-                        "-pix_fmt".into(),
-                        "yuv420p".into(),
-                        "-fps_mode".into(),
-                        "cfr".into(),
-                    ]);
-                }
-                _ => {
-                    args.extend([
-                        "-c:v".into(),
-                        "libx264".into(),
-                        "-preset".into(),
-                        "veryfast".into(),
-                        "-crf".into(),
-                        "21".into(),
-                        "-pix_fmt".into(),
-                        "yuv420p".into(),
-                        "-fps_mode".into(),
-                        "cfr".into(),
-                    ]);
-                }
-            }
-        }
-
-        if can_copy_a {
-            args.extend(["-c:a".into(), "copy".into()]);
-        } else {
-            // Do NOT use `aresample=...:first_pts=0`: when paired with `-c:v copy` seek, it creates a
-            // synthetic multi-second trun duration gap on sample 0 that causes audio to jump ahead of video.
-            args.extend([
-                "-c:a".into(),
-                "aac".into(),
-                "-ar".into(),
-                "48000".into(),
-                "-ac".into(),
-                "2".into(),
-                "-b:a".into(),
-                "256k".into(),
-            ]);
-        }
-
-        args.extend([
-            "-video_track_timescale".into(),
-            "90000".into(),
-            "-avoid_negative_ts".into(),
-            "make_zero".into(),
-            "-max_muxing_queue_size".into(),
-            "4096".into(),
-            "-movflags".into(),
-            "frag_keyframe+empty_moov+default_base_moof+negative_cts_offsets".into(),
-            "-f".into(),
-            "mp4".into(),
-            "pipe:1".into(),
-        ]);
-        args
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn_transcode_child(
-        &self,
-        media_path: &Path,
-        is_audio_only: bool,
-        start_sec: f64,
-        audio_track_idx: Option<usize>,
-        video_codec: Option<&str>,
-        video_pix_fmt: Option<&str>,
-        audio_codec: Option<&str>,
-        audio_channels: Option<i32>,
-        container: Option<&str>,
-    ) -> Result<tokio::process::Child, String> {
-        let args = self.build_transcode_args(
-            media_path,
-            is_audio_only,
-            start_sec,
-            audio_track_idx,
-            video_codec,
-            video_pix_fmt,
-            audio_codec,
-            audio_channels,
-            container,
-        );
-        let mut cmd = AsyncCommand::new(&self.ffmpeg_bin);
-        cmd.args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-
-        cmd.spawn()
-            .map_err(|e| format!("Failed to spawn FFmpeg: {e}"))
-    }
-
     pub fn storyboard_file_path(cache_dir: &Path, media_id: &str) -> PathBuf {
         cache_dir.join("storyboards").join(format!("{media_id}.jpg"))
     }
@@ -934,117 +614,6 @@ impl FfmpegToolkit {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_needs_transcode_rules() {
-        assert!(!FfmpegToolkit::needs_transcode("audio", "flac", None, Some("flac"), None));
-        assert!(!FfmpegToolkit::needs_transcode("audio", "mp3", None, Some("mp3"), None));
-        assert!(FfmpegToolkit::needs_transcode("audio", "wma", None, Some("wmav2"), None));
-        assert!(!FfmpegToolkit::needs_transcode("video", "mp4", Some("h264"), Some("aac"), Some("yuv420p")));
-        assert!(!FfmpegToolkit::needs_transcode("video", "mkv", Some("h264"), Some("aac"), Some("yuv420p")));
-        assert!(!FfmpegToolkit::needs_transcode("video", "mkv", Some("h264"), Some("aac"), None));
-        assert!(FfmpegToolkit::needs_transcode("video", "mp4", Some("h264"), Some("aac"), Some("yuv420p10le")));
-        assert!(FfmpegToolkit::needs_transcode("video", "mkv", Some("h264"), Some("ac3"), Some("yuv420p")));
-        assert!(FfmpegToolkit::needs_transcode("video", "mp4", Some("hevc"), Some("aac"), Some("yuv420p")));
-    }
-
-    #[test]
-    fn test_can_stream_copy_audio_rules() {
-        assert!(FfmpegToolkit::can_stream_copy_audio(Some("aac"), Some(1), Some("matroska,webm")));
-        assert!(FfmpegToolkit::can_stream_copy_audio(Some("aac"), Some(2), Some("matroska,webm")));
-        assert!(FfmpegToolkit::can_stream_copy_audio(Some("mp3"), Some(2), Some("avi")));
-        // Surround (>2ch), non-MP4 codecs, and raw MPEG-TS/FLV must re-encode cleanly to stereo AAC
-        assert!(!FfmpegToolkit::can_stream_copy_audio(Some("aac"), Some(6), Some("matroska,webm")));
-        assert!(!FfmpegToolkit::can_stream_copy_audio(Some("ac3"), Some(2), Some("matroska,webm")));
-        assert!(!FfmpegToolkit::can_stream_copy_audio(Some("dts"), Some(6), Some("matroska,webm")));
-        assert!(!FfmpegToolkit::can_stream_copy_audio(Some("aac"), Some(2), Some("mpegts")));
-    }
-
-    #[test]
-    fn test_build_transcode_args_fast_remux_vs_transcode_and_gpu() {
-        let tk = FfmpegToolkit {
-            ffmpeg_bin: "ffmpeg".into(),
-            ffprobe_bin: "ffprobe".into(),
-            available: true,
-            version: None,
-            hw_encoder: None,
-        };
-        // Fast A/V copy path (H.264 8-bit + AAC mono/stereo MKV)
-        let copy_args = tk.build_transcode_args(
-            Path::new("movie.mkv"),
-            false,
-            45.0,
-            Some(1),
-            Some("h264"),
-            Some("yuv420p"),
-            Some("aac"),
-            Some(1),
-            Some("matroska,webm"),
-        );
-        assert_eq!(copy_args.iter().filter(|a| a.as_str() == "copy").count(), 2);
-        assert!(copy_args.contains(&"-noaccurate_seek".to_string()));
-        assert!(copy_args.contains(&"-copyts".to_string()));
-        assert!(copy_args.contains(&"-start_at_zero".to_string()));
-        assert!(copy_args.contains(&"0:V:0".to_string()));
-        assert!(copy_args.contains(&"0:a:1?".to_string()));
-        assert!(copy_args.contains(&"45.000".to_string()));
-        assert!(copy_args.contains(&"90000".to_string()));
-        assert!(copy_args.contains(&"-map_chapters".to_string()));
-        assert!(copy_args.contains(&"make_zero".to_string()));
-        assert!(copy_args
-            .iter()
-            .any(|a| a.contains("negative_cts_offsets")));
-        assert!(!copy_args.iter().any(|a| a.contains("first_pts=0")));
-
-        // AC3/DTS audio re-encode path: stream-copies video, re-encodes audio cleanly WITHOUT first_pts=0
-        let ac3_args = tk.build_transcode_args(
-            Path::new("movie.mkv"),
-            false,
-            120.0,
-            Some(0),
-            Some("h264"),
-            Some("yuv420p"),
-            Some("ac3"),
-            Some(6),
-            Some("matroska,webm"),
-        );
-        assert_eq!(ac3_args.iter().filter(|a| a.as_str() == "copy").count(), 1);
-        assert!(ac3_args.contains(&"aac".to_string()));
-        assert!(!ac3_args.iter().any(|a| a.contains("aresample")));
-
-        // 10-bit H.264 must NOT stream-copy (WebView2 cannot decode Hi10P)
-        let hi10p_args = tk.build_transcode_args(
-            Path::new("anime.mkv"),
-            false,
-            0.0,
-            None,
-            Some("h264"),
-            Some("yuv420p10le"),
-            Some("aac"),
-            Some(2),
-            Some("matroska,webm"),
-        );
-        assert!(hi10p_args.contains(&"libx264".to_string()));
-
-        // Verified GPU encoder is actually used when transcoding HEVC
-        let gpu_tk = FfmpegToolkit {
-            hw_encoder: Some("h264_nvenc".into()),
-            ..tk
-        };
-        let nvenc_args = gpu_tk.build_transcode_args(
-            Path::new("movie.mkv"),
-            false,
-            0.0,
-            None,
-            Some("hevc"),
-            Some("yuv420p10le"),
-            Some("ac3"),
-            Some(6),
-            Some("matroska,webm"),
-        );
-        assert!(nvenc_args.contains(&"h264_nvenc".to_string()));
-        assert!(!nvenc_args.contains(&"libx264".to_string()));
-    }
 
     #[test]
     fn test_derive_ffprobe_bin_case_insensitive() {
@@ -1056,19 +625,119 @@ mod tests {
     }
 
     #[test]
+    fn test_ffmpeg_probe_poster_subtitle_and_keyframe_on_synthetic_video() {
+        let tk = FfmpegToolkit::detect(None);
+        if !tk.available {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!(
+            "minplayer_ffmpeg_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let srt_path = tmp.join("sub.srt");
+        std::fs::write(
+            &srt_path,
+            "1\n00:00:00,200 --> 00:00:01,800\nSynthetic MinPlayer Subtitle\n",
+        )
+        .unwrap();
+
+        let mkv_path = tmp.join("sample.mkv");
+        let mut gen_cmd = Command::new(&tk.ffmpeg_bin);
+        gen_cmd
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=0x10b981:s=320x180:d=3:r=24",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=3",
+                "-i",
+            ])
+            .arg(&srt_path)
+            .args([
+                "-c:v",
+                "libx264",
+                "-g",
+                "24",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-c:s",
+                "srt",
+                "-metadata:s:s:0",
+                "language=vie",
+                "-metadata:s:s:0",
+                "title=Vietnamese",
+            ])
+            .arg(&mkv_path);
+        #[cfg(target_os = "windows")]
+        gen_cmd.creation_flags(CREATE_NO_WINDOW);
+
+        let status = gen_cmd.status().expect("spawn synthetic ffmpeg generator");
+        assert!(status.success(), "synthetic MKV creation must succeed");
+
+        let probed = tk.probe_media(&mkv_path).expect("ffprobe synthetic MKV");
+        assert!(probed.duration_ms >= 2500);
+        assert_eq!(probed.video_width, Some(320));
+        assert_eq!(probed.video_height, Some(180));
+        assert!(
+            probed
+                .video_fps
+                .is_some_and(|fps| (fps - 24.0).abs() < 0.5),
+            "expected ~24 fps, got {:?}",
+            probed.video_fps
+        );
+        assert_eq!(probed.audio_tracks.len(), 1);
+        assert_eq!(probed.subtitle_tracks.len(), 1);
+        assert_eq!(probed.subtitle_tracks[0].language.as_deref(), Some("vie"));
+
+        let poster_path = tmp.join("poster.jpg");
+        assert!(tk.extract_video_poster(&mkv_path, &poster_path, probed.duration_ms));
+        assert!(poster_path.is_file());
+
+        let sb = tk
+            .generate_storyboard(&mkv_path, "synth1", &tmp, probed.duration_ms, "http://local", "tok")
+            .expect("generate storyboard on synthetic MKV");
+        assert!(sb.total_frames >= 1);
+        assert!(FfmpegToolkit::storyboard_file_path(&tmp, "synth1").is_file());
+
+        let vtt_path = tmp.join("sub.vtt");
+        let vtt = tk
+            .extract_embedded_subtitle(&mkv_path, probed.subtitle_tracks[0].stream_index, &vtt_path)
+            .expect("extract embedded subtitle");
+        assert!(vtt.contains("Synthetic MinPlayer Subtitle"));
+
+        let kf = tk
+            .probe_keyframe_before(&mkv_path, 2.2)
+            .expect("probe keyframe on synthetic MKV");
+        assert!((0.0..=2.25).contains(&kf));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn test_probe_keyframe_before_returns_true_keyframe_on_real_video() {
         let tk = FfmpegToolkit::detect(None);
         if !tk.available {
             return;
         }
-        let sample = Path::new("../video_test.mkv");
+        let sample = std::env::var("MINPLAYER_TEST_VIDEO")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("../../video_test.mkv"));
         if !sample.exists() {
             return;
         }
-        // Previously `-skip_frame nokey` with `packet=pts_time` returned non-keyframe P-frames
-        // like 3600.033s instead of the true keyframe 3597.533s.
         let kf_3600 = tk
-            .probe_keyframe_before(sample, 3600.0)
+            .probe_keyframe_before(&sample, 3600.0)
             .expect("should find keyframe before 3600s");
         assert!(
             (kf_3600 - 3597.533).abs() < 0.05,
@@ -1076,7 +745,7 @@ mod tests {
         );
 
         let kf_6588 = tk
-            .probe_keyframe_before(sample, 6588.081)
+            .probe_keyframe_before(&sample, 6588.081)
             .expect("should find keyframe before 6588.081s");
         assert!(
             (kf_6588 - 6586.0).abs() < 0.05,
@@ -1084,7 +753,7 @@ mod tests {
         );
 
         let kf_10800 = tk
-            .probe_keyframe_before(sample, 10800.0)
+            .probe_keyframe_before(&sample, 10800.0)
             .expect("should find keyframe before 10800s");
         assert!(
             (kf_10800 - 10798.633).abs() < 0.05,

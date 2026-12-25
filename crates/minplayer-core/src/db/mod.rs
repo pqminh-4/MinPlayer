@@ -182,24 +182,6 @@ impl Database {
         .map_err(|e| format!("Schema init error: {e}"))?;
         // Safe additive migration for existing databases created before video_pix_fmt was tracked
         let _ = conn.execute("ALTER TABLE media_items ADD COLUMN video_pix_fmt TEXT", []);
-        // Safe idempotent migration: upgrade already-indexed browser-native MKV videos (H.264 8-bit/VP8/VP9/AV1
-        // + AAC/MP3/Opus/Vorbis/FLAC) to Direct Play over HTTP 206 byte ranges without requiring a manual rescan.
-        let _ = conn.execute(
-            r#"
-            UPDATE media_items
-            SET needs_transcode = 0
-            WHERE media_type = 'video'
-              AND needs_transcode = 1
-              AND LOWER(COALESCE(file_path, '')) LIKE '%.mkv'
-              AND (
-                  (LOWER(COALESCE(video_codec, '')) = 'h264'
-                   AND (video_pix_fmt IS NULL OR LOWER(video_pix_fmt) IN ('', 'yuv420p', 'yuvj420p', 'nv12')))
-                  OR LOWER(COALESCE(video_codec, '')) IN ('vp8', 'vp9', 'av1')
-              )
-              AND (audio_codec IS NULL OR LOWER(audio_codec) IN ('', 'aac', 'mp3', 'opus', 'vorbis', 'flac'))
-            "#,
-            [],
-        );
         Ok(())
     }
 
@@ -609,13 +591,12 @@ impl Database {
             let fts_query = fts_tokens.join(" AND ");
             if let Ok(mut stmt) = conn.prepare(
                 "SELECT m.* FROM media_fts f JOIN media_items m ON m.id = f.media_id WHERE media_fts MATCH ?1 ORDER BY bm25(media_fts) LIMIT ?2",
-            ) {
-                if let Ok(rows) = stmt.query_map(params![fts_query, limit as i64], Self::row_to_media_item) {
+            )
+                && let Ok(rows) = stmt.query_map(params![fts_query, limit as i64], Self::row_to_media_item) {
                     for r in rows.flatten() {
                         results.push(r);
                     }
                 }
-            }
         }
 
         // Substring fallback if FTS returned nothing (handles symbols, partial middle strings)
@@ -868,6 +849,49 @@ impl Database {
         Ok(pl)
     }
 
+    pub fn create_smart_playlist(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        smart_rule: &serde_json::Value,
+    ) -> Result<Playlist, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
+        let rule_json = serde_json::to_string(smart_rule).map_err(|e| e.to_string())?;
+        let pl = Playlist {
+            id: Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            description: description.map(|s| s.to_string()),
+            cover_path: None,
+            is_smart: true,
+            smart_rule: Some(smart_rule.clone()),
+            item_ids: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        conn.execute(
+            "INSERT INTO playlists (id, name, description, is_smart, smart_rules_json, created_at, updated_at) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6)",
+            params![pl.id, pl.name, pl.description, rule_json, pl.created_at, pl.updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(pl)
+    }
+
+    pub fn rename_playlist(&self, id: &str, name: &str) -> Result<(), String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Playlist name cannot be empty".into());
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
+        conn.execute(
+            "UPDATE playlists SET name = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, trimmed, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn delete_playlist(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM playlists WHERE id = ?1", params![id])
@@ -973,8 +997,8 @@ impl Database {
         let mut top_artists = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT COALESCE(artist, 'Unknown'), SUM(play_count) as p, SUM(play_count * duration_ms) FROM media_items WHERE media_type = 'audio' AND play_count > 0 GROUP BY COALESCE(artist, 'Unknown') ORDER BY p DESC LIMIT 8",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
+        )
+            && let Ok(rows) = stmt.query_map([], |r| {
                 Ok(TopArtistStat {
                     name: r.get(0)?,
                     plays: r.get(1)?,
@@ -983,13 +1007,12 @@ impl Database {
             }) {
                 top_artists = rows.flatten().collect();
             }
-        }
 
         let mut top_genres = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT COALESCE(NULLIF(TRIM(genre), ''), '') as g, COUNT(*) as c FROM media_items GROUP BY g ORDER BY c DESC LIMIT 8",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
+        )
+            && let Ok(rows) = stmt.query_map([], |r| {
                 Ok(TopGenreStat {
                     name: r.get(0)?,
                     count: r.get(1)?,
@@ -997,13 +1020,12 @@ impl Database {
             }) {
                 top_genres = rows.flatten().collect();
             }
-        }
 
         let mut recent_activity = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
             "SELECT strftime('%Y-%m-%d', played_at / 1000, 'unixepoch', 'localtime') as d, COUNT(*), COALESCE(SUM(duration_listened_ms), 0) / 60000 FROM play_history GROUP BY d ORDER BY d DESC LIMIT 14",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |r| {
+        )
+            && let Ok(rows) = stmt.query_map([], |r| {
                 Ok(DailyActivityStat {
                     day: r.get(0)?,
                     plays: r.get(1)?,
@@ -1013,7 +1035,6 @@ impl Database {
                 recent_activity = rows.flatten().collect();
                 recent_activity.reverse();
             }
-        }
 
         Ok(InsightsData {
             total_plays,
@@ -1035,6 +1056,17 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.query_row(
+            "SELECT value_json FROM app_settings WHERE key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
     }
 
     pub fn get_all_settings(&self) -> Result<HashMap<String, String>, String> {
@@ -1189,5 +1221,46 @@ mod tests {
         assert_eq!(merged.id, "art1");
         assert_eq!(merged.artwork_path.as_deref(), Some(r"C:\cache\tmdb.jpg"));
         assert_eq!(merged.dominant_color.as_deref(), Some("#112233"));
+    }
+
+    #[test]
+    fn test_settings_streams_playlist_removal_and_insights_duration() {
+        let db = Database::open_in_memory().unwrap();
+        db.set_setting("app_preferences_v4", r#"{"is_vi":false}"#).unwrap();
+        assert_eq!(
+            db.get_setting("app_preferences_v4").unwrap().as_deref(),
+            Some(r#"{"is_vi":false}"#)
+        );
+
+        let track = db.upsert_media_item(&sample_audio("s1", "Track One", "Artist A")).unwrap();
+        let mut stream = sample_audio("st1", "Lo-Fi Radio", "Chill");
+        stream.file_path = None;
+        stream.stream_url = Some("https://radio.example.com/live.m3u8".into());
+        stream.media_type = "stream".into();
+        db.upsert_media_item(&stream).unwrap();
+
+        let pl = db.create_playlist("Old Name", None).unwrap();
+        db.rename_playlist(&pl.id, "Renamed Mix").unwrap();
+        db.add_item_to_playlist(&pl.id, &track.id).unwrap();
+        assert_eq!(db.list_playlists().unwrap()[0].name, "Renamed Mix");
+        db.remove_item_from_playlist(&pl.id, &track.id).unwrap();
+        assert!(db.list_playlists().unwrap()[0].item_ids.is_empty());
+
+        db.record_play(&track.id, 125_000).unwrap();
+        let insights = db.get_insights().unwrap();
+        assert_eq!(insights.total_duration_ms, 125_000);
+        assert_eq!(insights.total_stream_count, 1);
+        assert!(!insights.top_genres.is_empty());
+        assert!(!insights.recent_activity.is_empty());
+
+        let rule = crate::smart_playlist::SmartPlaylistRule::preset_most_played();
+        let smart = db
+            .create_smart_playlist("Top Played", Some("Auto"), &rule.to_value())
+            .unwrap();
+        assert!(smart.is_smart);
+        let listed = db.list_playlists().unwrap();
+        let found = listed.iter().find(|p| p.id == smart.id).unwrap();
+        assert!(found.is_smart);
+        assert!(found.smart_rule.is_some());
     }
 }

@@ -1,21 +1,26 @@
 //! MinPlayer v4 — Pure Rust GPUI 0.3 Music Pro & Cinema Pro Suite (`crates/minplayer-gpui`)
 //!
 //! 100% Pure Rust GPUI 0.3 + `gpui-kit 1.1` · MinDesign v4 **Aether Studio Pro** (Borealis Emerald),
-//! Official **MinLogo v2.0**, and 100% feature parity across all 7 pages, 8 Visualizer v2 modes × 6 palettes,
-//! 10-Band Hi-Fi EQ, Cinema Pro multi-track SRT/ASS, LRCLIB Karaoke, M3U Streams & floating Mini-Player.
+//! Official **MinLogo v2.0**, Native WASAPI Render + 0ms Realtime 10-Band Biquad EQ + Direct FFT
+//! Aurora Visualizer v3 (12 styles × 8 palettes), In-App Cinema Pro GPUI Video Canvas + Keyframe
+//! Storyboard + A-B Loop + Glass Subtitles, Windows 11 SMTC, Smart Playlists, TMDB Posters,
+//! `notify` v9 Folder Watcher, LRCLIB Karaoke, Persisted M3U Streams & Floating Mini-Player.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod engine;
 mod state;
 mod subtitle;
 mod views;
 mod visualizer;
 
 use crate::state::{
-    CompanionTab, PlayerStore, PlayerTab, RepeatMode, SleepTimerMode, format_ms,
+    APP_VERSION, CompanionTab, PlayerStore, PlayerTab, RepeatMode, SleepTimerMode,
+    filter_cli_media_paths, format_ms,
 };
 use crate::views::{
     companion::{render_command_palette_modal, render_companion_panel, render_sleep_timer_modal},
+    controls::{interactive_horizontal_bar, interactive_seek_bar},
     home_cinema::{render_cinema_view, render_home_view},
     mini_player::MiniPlayerView,
     music_library::{
@@ -23,57 +28,70 @@ use crate::views::{
         render_streams_view,
     },
 };
+use crate::visualizer::TapStatus;
 use minstudio_gpui::button::{Button, ButtonVariants};
 use minstudio_gpui::{
     PillTone, ThemeMode, aether_ambient_backdrop, aether_card, aether_nav_item, aether_pill,
-    aether_progress_bar, aether_statusbar, aether_titlebar, aether_window_options,
-    apply_gpui_theme, apply_window_backdrop, load_minstudio_fonts, popup_window_options,
-    specular_top_rim,
+    aether_statusbar, aether_titlebar, aether_window_options, apply_gpui_theme,
+    apply_window_backdrop, load_minstudio_fonts, popup_window_options, specular_top_rim,
     fonts::{FONT_MONO, FONT_UI},
     gpui_kit::{
-        self, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement, KeyDownEvent,
-        ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-        Window, div, px, size,
-        component::{
-            StyledExt,
-            input::InputState,
-        },
+        self, AnyWindowHandle, App, AppContext, Bounds, Context, Entity, ExternalPaths, Focusable,
+        InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
+        StatefulInteractiveElement, Styled, Subscription, Window, div, px, size,
+        component::{StyledExt, input::InputState},
     },
 };
+use std::path::PathBuf;
 use std::time::Duration;
 
 struct MinPlayerMainView {
     store: Entity<PlayerStore>,
+    library_search_input: Entity<InputState>,
     playlist_input: Entity<InputState>,
+    smart_genre_input: Entity<InputState>,
+    smart_artist_input: Entity<InputState>,
     m3u_input: Entity<InputState>,
+    tmdb_input: Entity<InputState>,
     cmd_input: Entity<InputState>,
+    mini_window: Option<AnyWindowHandle>,
     _sub: Subscription,
 }
 
 impl MinPlayerMainView {
-    fn new(store: Entity<PlayerStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        store: Entity<PlayerStore>,
+        cli_files: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         load_minstudio_fonts(cx);
         store.update(cx, |s, cx| {
             s.backdrop_status = apply_window_backdrop(s.theme_mode, s.backdrop_pref, window);
             let t = s.theme();
             apply_gpui_theme(&t, Some(window), cx);
+            s.attach_smtc(window, cx);
+            if let Some(seed_folder) = s.pending_seed_folder.take()
+                && seed_folder.is_dir()
+            {
+                s.scan_folder_path(seed_folder, cx);
+            }
+            if !cli_files.is_empty() {
+                s.open_cli_media_paths(cli_files, cx);
+            }
         });
 
-        let playlist_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx);
-            st.set_value("", window, cx);
-            st
-        });
-        let m3u_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx);
-            st.set_value("#EXTINF:-1,MinStudio Lo-Fi Radio\nhttps://stream.example.com/live.m3u8", window, cx);
-            st
-        });
+        let library_search_input = cx.new(|cx| InputState::new(window, cx));
+        let playlist_input = cx.new(|cx| InputState::new(window, cx));
+        let smart_genre_input = cx.new(|cx| InputState::new(window, cx));
+        let smart_artist_input = cx.new(|cx| InputState::new(window, cx));
+        let m3u_input = cx.new(|cx| InputState::new(window, cx));
+        let tmdb_input = cx.new(|cx| InputState::new(window, cx));
         let cmd_input = cx.new(|cx| InputState::new(window, cx));
 
         let sub = cx.observe(&store, |_, _, cx| cx.notify());
 
-        // 60 FPS visualizer & timeline tick
+        // 60 FPS visualizer & real monotonic wall-clock tick
         let store_tick = store.clone();
         cx.spawn_in(window, async move |_this, cx| {
             let mut sec_accum = 0i64;
@@ -90,7 +108,7 @@ impl MinPlayerMainView {
                 };
                 let ok = cx.update(|_window, cx| {
                     store_tick.update(cx, |s, cx| {
-                        s.tick_frame(16, cx);
+                        s.tick_frame(cx);
                         if fire_sec {
                             s.tick_second(cx);
                         }
@@ -105,14 +123,30 @@ impl MinPlayerMainView {
 
         Self {
             store,
+            library_search_input,
             playlist_input,
+            smart_genre_input,
+            smart_artist_input,
             m3u_input,
+            tmdb_input,
             cmd_input,
+            mini_window: None,
             _sub: sub,
         }
     }
 
-    fn open_mini_player(&self, cx: &mut Context<Self>) {
+    fn open_mini_player(&mut self, cx: &mut Context<Self>) {
+        // Single-instance guard: focus existing Mini-Player window if still open
+        if let Some(handle) = self.mini_window
+            && handle
+                .update(cx, |_, win, _| {
+                    win.activate_window();
+                })
+                .is_ok()
+        {
+            return;
+        }
+
         let store = self.store.clone();
         store.update(cx, |s, cx| {
             s.mini_player_open = true;
@@ -120,18 +154,45 @@ impl MinPlayerMainView {
         });
         let bounds = Bounds::centered(None, size(px(450.0), px(280.0)), cx);
         let options = popup_window_options(Some("MinPlayer Mini-Deck".into()), bounds, false);
-        gpui_kit::open_window(options, cx, move |win, cx| {
+        let task = gpui_kit::open_window(options, cx, move |win, cx| {
             cx.new(|cx| MiniPlayerView::new(store, win, cx))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok((handle, _)) = task.await {
+                let _ = this.update(cx, |view, _| {
+                    view.mini_window = Some(handle);
+                });
+            }
         })
         .detach();
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut opened = false;
+        self.store.update(cx, |s, cx| {
+            s.command_palette_open = !s.command_palette_open;
+            opened = s.command_palette_open;
+            cx.notify();
+        });
+        if opened {
+            let fh = self.cmd_input.read(cx).focus_handle(cx);
+            window.focus(&fh, cx);
+        }
+    }
+
+    fn any_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.library_search_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.playlist_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.smart_genre_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.smart_artist_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.m3u_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.tmdb_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.cmd_input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if ev.keystroke.modifiers.control && ev.keystroke.key == "k" {
-            self.store.update(cx, |s, cx| {
-                s.command_palette_open = !s.command_palette_open;
-                cx.notify();
-            });
+            self.toggle_command_palette(window, cx);
             return;
         }
         if ev.keystroke.key == "escape" {
@@ -140,6 +201,8 @@ impl MinPlayerMainView {
                     s.command_palette_open = false;
                     s.sleep_modal_open = false;
                     s.viz_picker_open = false;
+                } else if s.cinema_fullscreen {
+                    s.cinema_fullscreen = false;
                 } else if s.full_stage_mode {
                     s.full_stage_mode = false;
                 }
@@ -148,24 +211,62 @@ impl MinPlayerMainView {
             return;
         }
 
-        // Single-key visualizer shortcuts (only when no modal/text input page is active)
-        let s = self.store.read(cx);
-        let text_input_page = matches!(s.active_tab, PlayerTab::Playlists | PlayerTab::Streams);
-        let modal_open = s.command_palette_open || s.sleep_modal_open;
-        if modal_open || text_input_page || ev.keystroke.modifiers.control || ev.keystroke.modifiers.alt {
+        // Ignore single-key shortcuts while typing inside any text input or when a modal is active
+        let modal_open = {
+            let s = self.store.read(cx);
+            s.command_palette_open || s.sleep_modal_open
+        };
+        if modal_open
+            || self.any_input_focused(window, cx)
+            || ev.keystroke.modifiers.control
+            || ev.keystroke.modifiers.alt
+        {
             return;
         }
 
         match ev.keystroke.key.as_str() {
+            "space" => {
+                self.store.update(cx, |s, cx| s.toggle_play_pause(cx));
+            }
+            "left" => {
+                self.store.update(cx, |s, cx| s.seek_by_delta(-5_000, cx));
+            }
+            "right" => {
+                self.store.update(cx, |s, cx| s.seek_by_delta(5_000, cx));
+            }
+            "up" => {
+                self.store.update(cx, |s, cx| s.set_volume(s.volume + 0.05, cx));
+            }
+            "down" => {
+                self.store.update(cx, |s, cx| s.set_volume(s.volume - 0.05, cx));
+            }
+            "m" => {
+                self.store.update(cx, |s, cx| s.toggle_mute(cx));
+            }
             "v" => {
                 let forward = !ev.keystroke.modifiers.shift;
                 self.store.update(cx, |s, cx| s.cycle_viz_style(forward, cx));
             }
             "f" => {
-                self.store.update(cx, |s, cx| {
-                    s.full_stage_mode = !s.full_stage_mode;
-                    cx.notify();
-                });
+                self.store.update(cx, |s, cx| s.toggle_full_stage(cx));
+            }
+            "n" => {
+                self.store.update(cx, |s, cx| s.next_track(cx));
+            }
+            "p" => {
+                self.store.update(cx, |s, cx| s.prev_track(cx));
+            }
+            "[" => {
+                self.store.update(cx, |s, cx| s.set_ab_loop_a(cx));
+            }
+            "]" => {
+                self.store.update(cx, |s, cx| s.set_ab_loop_b(cx));
+            }
+            "\\" => {
+                self.store.update(cx, |s, cx| s.clear_ab_loop(cx));
+            }
+            "c" => {
+                self.store.update(cx, |s, cx| s.cycle_subtitles(cx));
             }
             "l" => {
                 self.store.update(cx, |s, cx| {
@@ -180,53 +281,93 @@ impl MinPlayerMainView {
 }
 
 impl Render for MinPlayerMainView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Release retired DirectX 11 artwork/storyboard GPU textures cleanly
+        let retired_imgs = self.store.update(cx, |s, _| s.drain_retired_ui_images());
+        for old in retired_imgs {
+            let _ = window.drop_image(old);
+        }
+
         let s = self.store.read(cx);
         let t = s.theme();
         let vi = s.is_vi;
         let active_tab = s.active_tab;
-        let companion_open = s.companion_open && !s.full_stage_mode;
+        let immersive_fs = s.full_stage_mode || s.cinema_fullscreen;
+        let companion_open = s.companion_open && !immersive_fs;
         let sleep_open = s.sleep_modal_open;
         let cmd_open = s.command_palette_open;
         let is_playing = s.is_playing;
         let shuffle = s.shuffle;
         let repeat = s.repeat;
-        let vol_pct = (s.volume * 100.0).round() as i32;
+        let muted = s.muted;
+        let smtc_active = s.smtc.is_active();
+        let watcher_active = s.folder_watcher.is_active();
+        let watched_count = s.folder_watcher.watched_count();
+        let ab_active = s.ab_loop_a_ms.is_some() || s.ab_loop_b_ms.is_some();
+        let ab_badge = match (s.ab_loop_a_ms, s.ab_loop_b_ms) {
+            (Some(a), Some(b)) => format!("A-B {}-{}", format_ms(a), format_ms(b)),
+            (Some(a), None) => format!("A {}", format_ms(a)),
+            (None, Some(b)) => format!("B {}", format_ms(b)),
+            (None, None) => String::new(),
+        };
+        let eff_vol = if muted { 0.0 } else { s.volume };
+        let vol_pct = (eff_vol * 100.0).round() as i32;
         let sleep_label = match s.sleep_mode {
             SleepTimerMode::Off => if vi { "Ngủ".into() } else { "Sleep".into() },
             SleepTimerMode::Minutes(_) => {
                 let mins = s.sleep_remaining_secs.div_ceil(60);
-                if vi { format!("Ngủ: {mins}p") } else { format!("Sleep: {mins}m") }
+                if vi {
+                    format!("Ngủ: {mins}p")
+                } else {
+                    format!("Sleep: {mins}m")
+                }
             }
-            SleepTimerMode::EndOfTrack => if vi { "Ngủ: Hết bài".into() } else { "Sleep: End".into() },
+            SleepTimerMode::EndOfTrack => if vi {
+                "Ngủ: Hết bài".into()
+            } else {
+                "Sleep: End".into()
+            },
         };
-        let dur_ms = s
-            .current_item
-            .as_ref()
-            .map(|i| i.duration_ms)
-            .unwrap_or(278_000)
-            .max(1);
-        let display_pos_ms = if s.current_item.is_none() && s.position_ms == 0 {
-            134_000
+        let dur_ms = s.current_item.as_ref().map(|i| i.duration_ms).unwrap_or(0);
+        let display_pos_ms = s.position_ms;
+        let ratio = if dur_ms > 0 {
+            (display_pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0)
         } else {
-            s.position_ms
+            0.0
         };
-        let ratio = (display_pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0);
         let pos_str = format_ms(display_pos_ms);
         let dur_str = format_ms(dur_ms);
         let fav = s.current_item.as_ref().is_some_and(|i| i.is_favorite);
         let toast = s.toast.clone();
-        let item_count = s.media_items.len();
+        let item_count = s
+            .media_items
+            .iter()
+            .filter(|m| m.media_type != "stream")
+            .count();
+        let video_count = s
+            .media_items
+            .iter()
+            .filter(|m| m.media_type == "video")
+            .count();
+        let stream_count = s
+            .media_items
+            .iter()
+            .filter(|m| m.media_type == "stream")
+            .count();
         let pl_count = s.playlists.len();
-        let playlists_sidebar: Vec<_> = s.playlists.iter().take(4).cloned().collect();
+        let playlists_sidebar: Vec<_> = s
+            .playlists
+            .iter()
+            .take(5)
+            .map(|pl| (pl.clone(), s.playlist_tracks(pl).len()))
+            .collect();
         let q_count = s.queue.len();
-        let vol = s.volume;
-        let full_stage = s.full_stage_mode;
+
         let current_codec = s
             .current_item
             .as_ref()
-            .and_then(|i| i.audio_codec.clone())
-            .unwrap_or_else(|| "FLAC".into());
+            .and_then(|i| i.audio_codec.as_deref())
+            .map(|c| c.to_uppercase());
         let insights_badge = s
             .insights
             .as_ref()
@@ -238,39 +379,84 @@ impl Render for MinPlayerMainView {
                 } else {
                     format!("{}m", (d.total_duration_ms / 60_000).max(1))
                 }
-            })
-            .unwrap_or_else(|| "42h".into());
+            });
+
+        // Real live engine telemetry (zero hardcoded fake values!)
+        let tap_status = s.dsp.snapshot.tap_status;
+        let live_sr_khz = s.dsp.snapshot.sample_rate as f32 / 1000.0;
+        let ffmpeg_ok = s.ffmpeg.read().map(|f| f.available).unwrap_or(false);
+        let audio_engine_label = match tap_status {
+            TapStatus::DirectEngine => "Direct FFT",
+            TapStatus::LiveWasapi => "WASAPI",
+            TapStatus::Reconnecting => if vi { "Đang nối" } else { "Syncing" },
+            TapStatus::IdleFallback => "Idle",
+        };
+        let smtc_part = if smtc_active { " · SMTC" } else { "" };
+        let watch_part = if watcher_active {
+            if vi {
+                format!(" · Giám sát {watched_count} thư mục")
+            } else {
+                format!(" · Watching {watched_count}")
+            }
+        } else {
+            String::new()
+        };
+        let status_left = if vi {
+            format!(
+                "WASAPI Render · 0ms Biquad EQ · FFmpeg: {} · {:.1} kHz{smtc_part}{watch_part}",
+                if ffmpeg_ok { "Sẵn sàng" } else { "Chưa cài" },
+                live_sr_khz
+            )
+        } else {
+            format!(
+                "WASAPI Render · 0ms Biquad EQ · FFmpeg: {} · {:.1} kHz{smtc_part}{watch_part}",
+                if ffmpeg_ok { "Ready" } else { "Missing" },
+                live_sr_khz
+            )
+        };
 
         let st_tb_music = self.store.clone();
         let st_tb_cinema = self.store.clone();
-        let st_cmd = self.store.clone();
         let st_stage = self.store.clone();
         let st_lang = self.store.clone();
         let st_eq = self.store.clone();
         let st_q = self.store.clone();
         let st_slp = self.store.clone();
         let st_fav = self.store.clone();
+        let st_ab_clr = self.store.clone();
         let st_shuf = self.store.clone();
         let st_prev = self.store.clone();
         let st_play = self.store.clone();
         let st_next = self.store.clone();
         let st_rep = self.store.clone();
-        let st_vm = self.store.clone();
-        let st_vp = self.store.clone();
+        let st_mute = self.store.clone();
+        let st_seek_commit = self.store.clone();
+        let st_seek_scrub = self.store.clone();
+        let st_vol = self.store.clone();
         let st_toast = self.store.clone();
+        let st_drop = self.store.clone();
 
         let center_page = match active_tab {
-            PlayerTab::Home => render_home_view(&self.store, cx).into_any_element(),
+            PlayerTab::Home => {
+                render_home_view(&self.store, &self.library_search_input, cx).into_any_element()
+            }
             PlayerTab::Cinema => render_cinema_view(&self.store, cx).into_any_element(),
             PlayerTab::Music => render_music_stage_view(&self.store, cx).into_any_element(),
-            PlayerTab::Playlists => {
-                render_playlists_view(&self.store, &self.playlist_input, cx).into_any_element()
-            }
+            PlayerTab::Playlists => render_playlists_view(
+                &self.store,
+                &self.playlist_input,
+                &self.smart_genre_input,
+                &self.smart_artist_input,
+                cx,
+            )
+            .into_any_element(),
             PlayerTab::Streams => {
                 render_streams_view(&self.store, &self.m3u_input, cx).into_any_element()
             }
             PlayerTab::Insights => render_insights_view(&self.store, cx).into_any_element(),
-            PlayerTab::Settings => render_settings_view(&self.store, cx).into_any_element(),
+            PlayerTab::Settings => {
+                render_settings_view(&self.store, &self.tmdb_input, cx).into_any_element()
+            }
         };
 
         let repeat_btn_label = repeat.label(vi);
@@ -284,15 +470,15 @@ impl Render for MinPlayerMainView {
             .flex()
             .flex_col()
             .on_key_down(cx.listener(Self::on_key_down))
-            // Lush Signature Aurora Ambient Glow Backdrop (FIRST child of .relative() root)
+            .on_drop::<ExternalPaths>(move |paths, _win, cx| {
+                st_drop.update(cx, |s, cx| s.handle_dropped_paths(paths.paths(), cx));
+            })
             .child(aether_ambient_backdrop(&t))
-            // Top 1.5px Aether Studio Pro specular highlight
             .child(specular_top_rim(&t))
-            // Titlebar matching Round 2 Demo (01-minplayer.png)
             .child(aether_titlebar(
                 &t,
                 "MinPlayer",
-                "v4.0 GPUI",
+                format!("v{APP_VERSION} GPUI"),
                 div()
                     .flex()
                     .items_center()
@@ -328,7 +514,6 @@ impl Render for MinPlayerMainView {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    // Clickable Search Pill -> Command Palette (Ctrl+K)
                     .child(
                         div()
                             .id("tb-search-pill")
@@ -343,20 +528,17 @@ impl Render for MinPlayerMainView {
                             .flex()
                             .items_center()
                             .gap_2p5()
-                            .on_click(move |_, _, cx| {
-                                st_cmd.update(cx, |s, cx| {
-                                    s.command_palette_open = !s.command_palette_open;
-                                    cx.notify();
-                                });
-                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_command_palette(window, cx);
+                            }))
                             .child(
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(t.text_muted)
                                     .child(if vi {
-                                        "Tìm bài hát, phím, lệnh..."
+                                        "Tìm bài hát, phim, lệnh..."
                                     } else {
-                                        "Search tracks, commands..."
+                                        "Search tracks, movies, commands..."
                                     }),
                             )
                             .child(
@@ -373,14 +555,11 @@ impl Render for MinPlayerMainView {
                     )
                     .child({
                         let mut b = Button::new("tb-stage").small().label("Full Stage");
-                        if full_stage {
+                        if immersive_fs {
                             b = b.primary().outline();
                         }
                         b.on_click(move |_, _, cx| {
-                            st_stage.update(cx, |s, cx| {
-                                s.full_stage_mode = !s.full_stage_mode;
-                                cx.notify();
-                            });
+                            st_stage.update(cx, |s, cx| s.toggle_full_stage(cx));
                         })
                     })
                     .child(
@@ -399,6 +578,7 @@ impl Render for MinPlayerMainView {
                             .on_click(move |_, _, cx| {
                                 st_lang.update(cx, |s, cx| {
                                     s.is_vi = !s.is_vi;
+                                    s.persist_preferences();
                                     cx.notify();
                                 });
                             }),
@@ -410,8 +590,8 @@ impl Render for MinPlayerMainView {
                     .flex_1()
                     .flex()
                     .overflow_hidden()
-                    // Persistent Labeled Sidebar (7 Pages + Library & Playlists + Engine Footer)
-                    .child(if full_stage {
+                    // Left Sidebar (7 Pages + Real SQLite Playlists + Live Audio Engine Status)
+                    .child(if immersive_fs {
                         div().into_any_element()
                     } else {
                         div()
@@ -432,32 +612,42 @@ impl Render for MinPlayerMainView {
                                     .text_size(px(9.5))
                                     .font_bold()
                                     .text_color(t.text_muted)
-                                    .child(if vi { "KHÔNG GIAN CHÍNH (7 TRANG)" } else { "WORKSPACE (7 PAGES)" }),
+                                    .child(if vi { "KHÔNG GIAN CHÍNH" } else { "WORKSPACE" }),
                             )
                             .children(PlayerTab::ALL.into_iter().enumerate().map(|(i, tab)| {
                                 let st = self.store.clone();
                                 let badge = match tab {
-                                    PlayerTab::Home => Some(SharedString::from(if item_count > 0 {
-                                        format!("{item_count}")
-                                    } else {
-                                        "Home".into()
-                                    })),
-                                    PlayerTab::Cinema => Some(SharedString::from("4K")),
-                                    PlayerTab::Music => Some(SharedString::from(current_codec.clone())),
-                                    PlayerTab::Playlists => Some(SharedString::from(format!("{pl_count}"))),
-                                    PlayerTab::Streams => Some(SharedString::from("Live")),
-                                    PlayerTab::Insights => Some(SharedString::from(insights_badge.clone())),
-                                    PlayerTab::Settings => Some(SharedString::from("v4.0")),
+                                    PlayerTab::Home => {
+                                        (item_count > 0).then(|| SharedString::from(format!("{item_count}")))
+                                    }
+                                    PlayerTab::Cinema => {
+                                        (video_count > 0).then(|| SharedString::from(format!("{video_count}")))
+                                    }
+                                    PlayerTab::Music => current_codec.clone().map(SharedString::from),
+                                    PlayerTab::Playlists => {
+                                        (pl_count > 0).then(|| SharedString::from(format!("{pl_count}")))
+                                    }
+                                    PlayerTab::Streams => {
+                                        (stream_count > 0).then(|| SharedString::from(format!("{stream_count}")))
+                                    }
+                                    PlayerTab::Insights => insights_badge.clone().map(SharedString::from),
+                                    PlayerTab::Settings => Some(SharedString::from(format!("v{APP_VERSION}"))),
                                 };
-                                aether_nav_item(("nav-tab", i), &t, tab.label(vi), badge, active_tab == tab)
-                                    .on_click(move |_, _, cx| {
-                                        st.update(cx, |s, cx| {
-                                            s.active_tab = tab;
-                                            cx.notify();
-                                        });
-                                    })
+                                aether_nav_item(
+                                    ("nav-tab", i),
+                                    &t,
+                                    tab.label(vi),
+                                    badge,
+                                    active_tab == tab,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    st.update(cx, |s, cx| {
+                                        s.active_tab = tab;
+                                        cx.notify();
+                                    });
+                                })
                             }))
-                            // Lower Group: THƯ VIỆN & DANH SÁCH (Real SQLite playlists or 3 quick library shortcuts)
+                            // Lower Group: Real SQLite Playlists (zero fake items!)
                             .child(
                                 div()
                                     .px_2()
@@ -466,24 +656,26 @@ impl Render for MinPlayerMainView {
                                     .text_size(px(9.5))
                                     .font_bold()
                                     .text_color(t.text_muted)
-                                    .child(if vi { "THƯ VIỆN & DANH SÁCH" } else { "LIBRARY & PLAYLISTS" }),
+                                    .child(if vi { "DANH SÁCH PHÁT" } else { "PLAYLISTS" }),
                             )
                             .child(if !playlists_sidebar.is_empty() {
                                 div()
                                     .flex()
                                     .flex_col()
                                     .gap_0p5()
-                                    .children(playlists_sidebar.into_iter().enumerate().map(|(i, pl)| {
+                                    .children(playlists_sidebar.into_iter().enumerate().map(|(i, (pl, count))| {
                                         let st = self.store.clone();
+                                        let pid = pl.id.clone();
                                         aether_nav_item(
                                             ("sb-pl", i),
                                             &t,
                                             pl.name,
-                                            Some(SharedString::from(format!("{}", pl.item_ids.len()))),
+                                            Some(SharedString::from(format!("{count}"))),
                                             false,
                                         )
                                         .on_click(move |_, _, cx| {
                                             st.update(cx, |s, cx| {
+                                                s.selected_playlist_id = Some(pid.clone());
                                                 s.active_tab = PlayerTab::Playlists;
                                                 cx.notify();
                                             });
@@ -491,46 +683,19 @@ impl Render for MinPlayerMainView {
                                     }))
                                     .into_any_element()
                             } else {
-                                let shortcuts = [
-                                    (
-                                        "Borealis Acoustic Hi-Res",
-                                        "28",
-                                        PlayerTab::Music,
-                                    ),
-                                    (
-                                        if vi { "Nhạc làm việc tập trung" } else { "Focus Work Mix" },
-                                        "64",
-                                        PlayerTab::Playlists,
-                                    ),
-                                    (
-                                        if vi { "Phim 4K MKV" } else { "4K MKV Cinema" },
-                                        "19",
-                                        PlayerTab::Cinema,
-                                    ),
-                                ];
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_0p5()
-                                    .children(shortcuts.into_iter().enumerate().map(|(i, (lbl, cnt, target))| {
-                                        let st = self.store.clone();
-                                        aether_nav_item(
-                                            ("sb-quick", i),
-                                            &t,
-                                            lbl,
-                                            Some(SharedString::from(cnt)),
-                                            false,
-                                        )
-                                        .on_click(move |_, _, cx| {
-                                            st.update(cx, |s, cx| {
-                                                s.active_tab = target;
-                                                cx.notify();
-                                            });
-                                        })
-                                    }))
+                                    .px_2()
+                                    .py_1()
+                                    .text_size(px(10.5))
+                                    .text_color(t.text_muted)
+                                    .child(if vi {
+                                        "Chưa có danh sách phát"
+                                    } else {
+                                        "No playlists yet"
+                                    })
                                     .into_any_element()
                             })
-                            // Bottom Audio Engine Status Block
+                            // Live Audio Engine Telemetry Block
                             .child(
                                 aether_card(&t)
                                     .mt_auto()
@@ -545,14 +710,27 @@ impl Render for MinPlayerMainView {
                                             .child(
                                                 div()
                                                     .text_color(t.text_muted)
-                                                    .child(if vi { "Động cơ âm thanh" } else { "Audio Engine" }),
+                                                    .child(if vi {
+                                                        "Thu sóng FFT"
+                                                    } else {
+                                                        "FFT Tap"
+                                                    }),
                                             )
                                             .child(
                                                 div()
                                                     .font_family(FONT_MONO)
                                                     .font_bold()
-                                                    .text_color(t.ok)
-                                                    .child("WASAPI"),
+                                                    .text_color(
+                                                        if matches!(
+                                                            tap_status,
+                                                            TapStatus::DirectEngine | TapStatus::LiveWasapi
+                                                        ) {
+                                                            t.ok
+                                                        } else {
+                                                            t.text_secondary
+                                                        },
+                                                    )
+                                                    .child(audio_engine_label),
                                             ),
                                     )
                                     .child(
@@ -560,19 +738,47 @@ impl Render for MinPlayerMainView {
                                             .flex()
                                             .justify_between()
                                             .text_size(px(10.5))
-                                            .child(div().text_color(t.text_muted).child("Pre-Fader DSP"))
+                                            .child(
+                                                div()
+                                                    .text_color(t.text_muted)
+                                                    .child(if vi { "Tần số mẫu" } else { "Sample Rate" }),
+                                            )
                                             .child(
                                                 div()
                                                     .font_family(FONT_MONO)
                                                     .font_bold()
                                                     .text_color(t.accent_text)
-                                                    .child("96 kHz"),
+                                                    .child(format!("{live_sr_khz:.1} kHz")),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .text_size(px(10.5))
+                                            .child(div().text_color(t.text_muted).child("Win11 SMTC"))
+                                            .child(
+                                                div()
+                                                    .font_family(FONT_MONO)
+                                                    .font_bold()
+                                                    .text_color(if smtc_active {
+                                                        t.ok
+                                                    } else {
+                                                        t.text_muted
+                                                    })
+                                                    .child(if smtc_active {
+                                                        if vi { "Hoạt động" } else { "Active" }
+                                                    } else if vi {
+                                                        "Chờ"
+                                                    } else {
+                                                        "Off"
+                                                    }),
                                             ),
                                     ),
                             )
                             .into_any_element()
                     })
-                    // Center Stage + Integrated Transport Deck
+                    // Center Stage + Persistent Interactive Transport Deck
                     .child(
                         div()
                             .flex_1()
@@ -584,11 +790,11 @@ impl Render for MinPlayerMainView {
                             .gap_2p5()
                             .overflow_hidden()
                             .child(div().flex_1().min_h_0().overflow_hidden().child(center_page))
-                            // Persistent Bottom Transport Deck (matching 01-minplayer.png)
+                            // Interactive Bottom Transport Deck
                             .child(
                                 aether_card(&t)
                                     .p_2p5()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .bg(t.titlebar_bg)
                                     .child(
                                         div()
@@ -602,7 +808,31 @@ impl Render for MinPlayerMainView {
                                                     .text_color(t.text_secondary)
                                                     .child(pos_str),
                                             )
-                                            .child(div().flex_1().child(aether_progress_bar(&t, ratio, 5.0)))
+                                            .child(div().flex_1().child(interactive_seek_bar(
+                                                &t,
+                                                ratio,
+                                                5.0,
+                                                14.0,
+                                                move |r, cx| {
+                                                    if dur_ms > 0 {
+                                                        let target = (r as f64 * dur_ms as f64)
+                                                            .round()
+                                                            as i64;
+                                                        st_seek_commit
+                                                            .update(cx, |s, cx| s.seek_to(target, cx));
+                                                    }
+                                                },
+                                                move |r, cx| {
+                                                    if dur_ms > 0 {
+                                                        let target = (r as f64 * dur_ms as f64)
+                                                            .round()
+                                                            as i64;
+                                                        st_seek_scrub.update(cx, |s, cx| {
+                                                            s.seek_scrub(target, cx)
+                                                        });
+                                                    }
+                                                },
+                                            )))
                                             .child(
                                                 div()
                                                     .font_family(FONT_MONO)
@@ -617,7 +847,7 @@ impl Render for MinPlayerMainView {
                                             .items_center()
                                             .justify_between()
                                             .gap_2()
-                                            // Left Transport Controls: EQ 10-Band, Chờ (n), Ngủ, SMTC, Fav
+                                            // Left Transport Controls: EQ 10-Band, Queue, Sleep, Fav
                                             .child(
                                                 div()
                                                     .flex()
@@ -627,14 +857,18 @@ impl Render for MinPlayerMainView {
                                                         let mut b = Button::new("tr-eq")
                                                             .small()
                                                             .label("EQ 10-Band");
-                                                        if companion_open && s.companion_tab == CompanionTab::Equalizer {
+                                                        if companion_open
+                                                            && s.companion_tab == CompanionTab::Equalizer
+                                                        {
                                                             b = b.primary().outline();
                                                         }
                                                         b.on_click(move |_, _, cx| {
                                                             st_eq.update(cx, |s, cx| {
                                                                 s.companion_open = !(s.companion_open
-                                                                    && s.companion_tab == CompanionTab::Equalizer);
-                                                                s.companion_tab = CompanionTab::Equalizer;
+                                                                    && s.companion_tab
+                                                                        == CompanionTab::Equalizer);
+                                                                s.companion_tab =
+                                                                    CompanionTab::Equalizer;
                                                                 cx.notify();
                                                             });
                                                         })
@@ -646,13 +880,16 @@ impl Render for MinPlayerMainView {
                                                                 "{} ({q_count})",
                                                                 if vi { "Chờ" } else { "Queue" }
                                                             ));
-                                                        if companion_open && s.companion_tab == CompanionTab::Queue {
+                                                        if companion_open
+                                                            && s.companion_tab == CompanionTab::Queue
+                                                        {
                                                             b = b.primary().outline();
                                                         }
                                                         b.on_click(move |_, _, cx| {
                                                             st_q.update(cx, |s, cx| {
                                                                 s.companion_open = !(s.companion_open
-                                                                    && s.companion_tab == CompanionTab::Queue);
+                                                                    && s.companion_tab
+                                                                        == CompanionTab::Queue);
                                                                 s.companion_tab = CompanionTab::Queue;
                                                                 cx.notify();
                                                             });
@@ -669,7 +906,6 @@ impl Render for MinPlayerMainView {
                                                                 });
                                                             }),
                                                     )
-                                                    .child(aether_pill(&t, "SMTC", PillTone::Neutral))
                                                     .child({
                                                         let mut b = Button::new("tr-fav")
                                                             .small()
@@ -679,11 +915,34 @@ impl Render for MinPlayerMainView {
                                                             b = b.primary().outline();
                                                         }
                                                         b.on_click(move |_, _, cx| {
-                                                            st_fav.update(cx, |s, cx| s.toggle_favorite_current(cx));
+                                                            st_fav.update(cx, |s, cx| {
+                                                                s.toggle_favorite_current(cx)
+                                                            });
                                                         })
+                                                    })
+                                                    .child(if ab_active {
+                                                        Button::new("tr-ab-pill")
+                                                            .xsmall()
+                                                            .primary()
+                                                            .outline()
+                                                            .label(format!("{ab_badge} ×"))
+                                                            .on_click(move |_, _, cx| {
+                                                                st_ab_clr.update(cx, |s, cx| {
+                                                                    s.clear_ab_loop(cx)
+                                                                });
+                                                            })
+                                                            .into_any_element()
+                                                    } else {
+                                                        div().into_any_element()
+                                                    })
+                                                    .child(if smtc_active {
+                                                        aether_pill(&t, "SMTC", PillTone::Ok)
+                                                            .into_any_element()
+                                                    } else {
+                                                        div().into_any_element()
                                                     }),
                                             )
-                                            // Center Transport Controls: Trộn, ◀◀, Primary ▶ Phát / ⏸ Tạm dừng, ▶▶, Lặp
+                                            // Center Transport Controls: Shuffle, Prev, Play/Pause, Next, Repeat
                                             .child(
                                                 div()
                                                     .flex()
@@ -698,8 +957,7 @@ impl Render for MinPlayerMainView {
                                                         }
                                                         b.on_click(move |_, _, cx| {
                                                             st_shuf.update(cx, |s, cx| {
-                                                                s.shuffle = !s.shuffle;
-                                                                cx.notify();
+                                                                s.toggle_shuffle(cx)
                                                             });
                                                         })
                                                     })
@@ -719,7 +977,9 @@ impl Render for MinPlayerMainView {
                                                                 "▶ Play"
                                                             })
                                                             .on_click(move |_, _, cx| {
-                                                                st_play.update(cx, |s, cx| s.toggle_play_pause(cx));
+                                                                st_play.update(cx, |s, cx| {
+                                                                    s.toggle_play_pause(cx)
+                                                                });
                                                             }),
                                                     )
                                                     .child(Button::new("tr-next").small().label("▶▶").on_click(
@@ -735,73 +995,69 @@ impl Render for MinPlayerMainView {
                                                             b = b.primary().outline();
                                                         }
                                                         b.on_click(move |_, _, cx| {
-                                                            st_rep.update(cx, |s, cx| {
-                                                                s.repeat = s.repeat.next();
-                                                                cx.notify();
-                                                            });
+                                                            st_rep.update(cx, |s, cx| s.cycle_repeat(cx));
                                                         })
                                                     }),
                                             )
-                                            // Right Volume Readout + Slim Signature Gradient Bar
+                                            // Right Mute Toggle + Interactive Volume Bar
                                             .child(
                                                 div()
                                                     .flex()
                                                     .items_center()
                                                     .gap_1p5()
+                                                    .child({
+                                                        let mut b = Button::new("vol-mute")
+                                                            .xsmall()
+                                                            .compact()
+                                                            .label(if muted || eff_vol < 0.01 {
+                                                                "🔇"
+                                                            } else {
+                                                                "🔊"
+                                                            });
+                                                        if muted {
+                                                            b = b.danger();
+                                                        }
+                                                        b.on_click(move |_, _, cx| {
+                                                            st_mute.update(cx, |s, cx| s.toggle_mute(cx));
+                                                        })
+                                                    })
                                                     .child(
                                                         div()
-                                                            .id("vol-m")
-                                                            .cursor_pointer()
+                                                            .w(px(34.0))
                                                             .font_family(FONT_MONO)
-                                                            .text_size(px(11.0))
-                                                            .text_color(t.text_muted)
-                                                            .hover(|s| s.text_color(t.text_primary))
-                                                            .on_click(move |_, _, cx| {
-                                                                st_vm.update(cx, |s, cx| s.set_volume(s.volume - 0.1, cx));
-                                                            })
-                                                            .child("-"),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .font_family(FONT_MONO)
-                                                            .text_size(px(11.0))
+                                                            .text_size(px(10.5))
                                                             .text_color(t.text_secondary)
                                                             .child(format!("{vol_pct}%")),
                                                     )
-                                                    .child(div().w(px(64.0)).child(aether_progress_bar(&t, vol, 4.5)))
-                                                    .child(
-                                                        div()
-                                                            .id("vol-p")
-                                                            .cursor_pointer()
-                                                            .font_family(FONT_MONO)
-                                                            .text_size(px(11.0))
-                                                            .text_color(t.text_muted)
-                                                            .hover(|s| s.text_color(t.text_primary))
-                                                            .on_click(move |_, _, cx| {
-                                                                st_vp.update(cx, |s, cx| s.set_volume(s.volume + 0.1, cx));
-                                                            })
-                                                            .child("+"),
-                                                    ),
+                                                    .child(div().w(px(76.0)).child(
+                                                        interactive_horizontal_bar(
+                                                            &t,
+                                                            eff_vol,
+                                                            4.5,
+                                                            14.0,
+                                                            move |r, cx| {
+                                                                st_vol.update(cx, |s, cx| {
+                                                                    s.set_volume(r, cx)
+                                                                });
+                                                            },
+                                                        ),
+                                                    )),
                                             ),
                                     ),
                             ),
                     )
-                    // Right Companion Panel (EQ 10-Band + Up Next Queue)
+                    // Right Companion Panel (Interactive 10-Band EQ + Scrollable Queue)
                     .child(if companion_open {
                         render_companion_panel(&self.store, cx).into_any_element()
                     } else {
                         div().into_any_element()
                     }),
             )
-            // Status Telemetry Bar
+            // Live Status Telemetry Bar
             .child(aether_statusbar(
                 &t,
-                if vi {
-                    "GPUI DirectX 11 · 120 FPS · Giải mã FFmpeg 7 Native · WASAPI 24-bit · LRCLIB Karaoke"
-                } else {
-                    "GPUI DirectX 11 · 120 FPS · FFmpeg 7 Native Decoder · WASAPI 24-bit · LRCLIB Karaoke"
-                },
-                format!("Ed25519 Updater · v4.0.0 · {}", s.theme_mode.short_label()),
+                status_left,
+                format!("Ed25519 Updater · v{APP_VERSION} · {}", s.theme_mode.short_label()),
             ))
             // Optional Toast Banner
             .child(if let Some((msg, is_err)) = toast {
@@ -863,34 +1119,39 @@ fn run_smoke_test() {
         minplayer_core::updater::decode_embedded_public_key().is_ok(),
         "Embedded Ed25519 updater public key must decode"
     );
+    let paths = minplayer_core::paths::AppPaths::resolve();
+    assert_ne!(paths.user_data_dir, paths.cache_dir);
     println!(
-        "MinPlayer v{} Pure Rust GPUI smoke-test OK: AppId::MinPlayer (Borealis Emerald) x {} modes x {} moods + MinLogo v2.0 + Ed25519 updater.",
-        env!("CARGO_PKG_VERSION"),
+        "MinPlayer v{APP_VERSION} Pure Rust GPUI smoke-test OK: AppId::MinPlayer (Borealis Emerald) x {} modes x {} moods + MinLogo v2.0 + Ed25519 updater + AppPaths.",
         ThemeMode::ALL.len(),
         MoodId::ALL.len(),
     );
 }
 
 fn main() {
-    if std::env::args().any(|a| a == "--smoke-test") {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--smoke-test") {
         run_smoke_test();
         return;
     }
 
+    let cli_files = filter_cli_media_paths(args.into_iter().skip(1));
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             let store = cx.new(|_| PlayerStore::new());
+            let initial_mode = store.read(cx).theme_mode;
             let bounds = Bounds::centered(None, size(px(1320.0), px(840.0)), cx);
             let options = aether_window_options(
-                "MinPlayer v4 · Aether Studio Pro",
+                format!("MinPlayer v{APP_VERSION} · Aether Studio Pro"),
                 bounds,
                 Some(size(px(980.0), px(640.0))),
-                ThemeMode::VisionGlass,
+                initial_mode,
             );
             gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| MinPlayerMainView::new(store, window, cx))
+                cx.new(|cx| MinPlayerMainView::new(store, cli_files, window, cx))
             })
             .detach();
         });

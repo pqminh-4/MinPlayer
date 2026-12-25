@@ -317,11 +317,10 @@ pub fn index_single_file_with_id(
             audio_codec = codec_from_lofty_file_type(tagged.file_type());
 
             if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
-                if let Some(t) = tag.title() {
-                    if !t.trim().is_empty() {
+                if let Some(t) = tag.title()
+                    && !t.trim().is_empty() {
                         title = t.trim().to_string();
                     }
-                }
                 artist = tag.artist().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                 album = tag.album().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                 genre = tag.genre().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
@@ -339,8 +338,8 @@ pub fn index_single_file_with_id(
         }
 
         // Only spawn ffprobe when duration is missing or codec is ambiguous/exotic (e.g. WMA, M4A/ALAC)
-        if duration_ms == 0 || audio_codec.is_none() {
-            if let Some(probe) = ffmpeg.probe_media(path) {
+        if (duration_ms == 0 || audio_codec.is_none())
+            && let Some(probe) = ffmpeg.probe_media(path) {
                 if duration_ms == 0 {
                     duration_ms = probe.duration_ms;
                 }
@@ -356,11 +355,10 @@ pub fn index_single_file_with_id(
                 if probe.audio_codec.is_some() {
                     audio_codec = probe.audio_codec;
                 }
-                if title == stem {
-                    if let Some(t) = probe.title_tag {
+                if title == stem
+                    && let Some(t) = probe.title_tag {
                         title = t;
                     }
-                }
                 if artist.is_none() {
                     artist = probe.artist_tag;
                 }
@@ -374,13 +372,11 @@ pub fn index_single_file_with_id(
                     year = probe.year_tag;
                 }
             }
-        }
 
-        if artwork_path.is_none() {
-            if let Some(folder_art) = path.parent().and_then(find_folder_artwork) {
+        if artwork_path.is_none()
+            && let Some(folder_art) = path.parent().and_then(find_folder_artwork) {
                 artwork_path = Some(folder_art.to_string_lossy().to_string());
             }
-        }
         album_artist = artist.clone();
     } else {
         // Video probing via FFprobe
@@ -399,11 +395,10 @@ pub fn index_single_file_with_id(
             }
             audio_tracks = probe.audio_tracks;
             subtitle_tracks = probe.subtitle_tracks;
-            if let Some(t) = probe.title_tag {
-                if !t.is_empty() && !t.eq_ignore_ascii_case("untitled") {
+            if let Some(t) = probe.title_tag
+                && !t.is_empty() && !t.eq_ignore_ascii_case("untitled") {
                     title = t;
                 }
-            }
             genre = probe.genre_tag;
             year = probe.year_tag;
         }
@@ -436,13 +431,7 @@ pub fn index_single_file_with_id(
         .map(extract_dominant_colors)
         .unwrap_or((None, None));
 
-    let needs_transcode = FfmpegToolkit::needs_transcode(
-        media_type,
-        &ext,
-        video_codec.as_deref(),
-        audio_codec.as_deref(),
-        video_pix_fmt.as_deref(),
-    );
+    let needs_transcode = false;
 
     Some(MediaItem {
         id,
@@ -536,11 +525,10 @@ where
         }
 
         let existing_id = db.get_media_id_by_path(&path_str).ok().flatten();
-        if let Some(item) = index_single_file_with_id(path, ffmpeg, cache_dir, existing_id.as_deref()) {
-            if db.upsert_media_item(&item).is_ok() {
+        if let Some(item) = index_single_file_with_id(path, ffmpeg, cache_dir, existing_id.as_deref())
+            && db.upsert_media_item(&item).is_ok() {
                 updated += 1;
             }
-        }
 
         if scanned.is_multiple_of(5) || updated <= 3 {
             on_progress(ScanProgressEvent {
@@ -603,5 +591,84 @@ mod tests {
         assert_eq!(classify_extension("FLAC"), Some("audio"));
         assert_eq!(classify_extension("mkv"), Some("video"));
         assert_eq!(classify_extension("txt"), None);
+    }
+
+    #[test]
+    fn test_scan_folder_synthetic_wav_lrc_cover_and_prune() {
+        let tmp = std::env::temp_dir().join(format!(
+            "minplayer_scan_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let music_dir = tmp.join("music");
+        let cache_dir = tmp.join("cache");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        // Build a valid 1-second 44.1kHz 16-bit stereo PCM WAV (~176 KB)
+        let sample_rate: u32 = 44_100;
+        let channels: u16 = 2;
+        let bits: u16 = 16;
+        let data_bytes: u32 = sample_rate * channels as u32 * (bits as u32 / 8);
+        let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * channels as u32 * (bits as u32 / 8)).to_le_bytes());
+        wav.extend_from_slice(&(channels * (bits / 8)).to_le_bytes());
+        wav.extend_from_slice(&bits.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_bytes.to_le_bytes());
+        wav.resize(44 + data_bytes as usize, 0u8);
+
+        let wav_path = music_dir.join("aurora_test.wav");
+        std::fs::write(&wav_path, &wav).unwrap();
+
+        // Sidecar UTF-16 LE BOM .lrc file
+        let lrc_text = "[00:00.20] Synthetic Test Lyric\n";
+        let mut lrc_bytes = vec![0xFFu8, 0xFEu8];
+        for unit in lrc_text.encode_utf16() {
+            lrc_bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        std::fs::write(music_dir.join("aurora_test.lrc"), &lrc_bytes).unwrap();
+
+        // Folder artwork cover.png (16x16 vivid teal)
+        let img = image::RgbImage::from_pixel(16, 16, image::Rgb([16, 185, 129]));
+        img.save(music_dir.join("cover.png")).unwrap();
+
+        let db = Database::open_in_memory().unwrap();
+        let ffmpeg = FfmpegToolkit {
+            ffmpeg_bin: "ffmpeg".into(),
+            ffprobe_bin: "ffprobe".into(),
+            available: false,
+            version: None,
+        };
+        let added = scan_folder_with_progress(&music_dir, "mixed", &db, &ffmpeg, &cache_dir, |_| {})
+            .expect("scan succeeds");
+        assert_eq!(added, 1);
+
+        let all = db.get_all_media(None).unwrap();
+        assert_eq!(all.len(), 1);
+        let item = &all[0];
+        assert_eq!(item.media_type, "audio");
+        assert!(item.duration_ms >= 900);
+        assert!(item.lyrics_path.is_some());
+        assert!(item.artwork_path.is_some());
+        assert!(item.dominant_color.is_some());
+        // Bitrate stored in kbps (44100 * 2 * 16 / 1000 ~= 1411 kbps)
+        if let Some(br) = item.bitrate {
+            assert!((1000..=2000).contains(&br), "expected kbps bitrate, got {br}");
+        }
+
+        // Delete file and rescan -> ghost entry pruned cleanly
+        std::fs::remove_file(&wav_path).unwrap();
+        let _ = scan_folder_with_progress(&music_dir, "mixed", &db, &ffmpeg, &cache_dir, |_| {})
+            .expect("rescan succeeds");
+        assert!(db.get_all_media(None).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

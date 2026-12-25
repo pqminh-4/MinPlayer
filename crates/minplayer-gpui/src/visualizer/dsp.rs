@@ -24,8 +24,9 @@ pub struct DspSnapshot {
     pub beat_pulse: f32,
     pub beat_onset: bool,
     pub beat_count: u64,
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub idle_mix: f32,
+    pub sample_rate: u32,
     pub tap_status: TapStatus,
     pub has_live_audio: bool,
     pub time: f32,
@@ -46,7 +47,9 @@ impl Default for DspSnapshot {
             beat_pulse: 0.0,
             beat_onset: false,
             beat_count: 0,
+            #[cfg(test)]
             idle_mix: 1.0,
+            sample_rate: 48_000,
             tap_status: TapStatus::IdleFallback,
             has_live_audio: false,
             time: 0.0,
@@ -217,10 +220,15 @@ impl DspAnalyzer {
             let band_rms = (sum_e / (k1 - k0) as f32).sqrt();
             let combined = max_e * 0.58 + band_rms * 0.42;
 
-            // Perceptual treble tilt (+dB for mids/highs) & mild EQ reflection
+            // Perceptual treble tilt (+dB for mids/highs) & mild EQ reflection ONLY when
+            // capturing external audio (DirectEngine PCM already passed through RealtimeEqBank!)
             let tilt = 0.72 + t0.powf(0.85) * 2.15;
-            let eq_idx = ((t0 * 9.99) as usize).min(9);
-            let eq_factor = (1.0 + eq_db[eq_idx] / 36.0).clamp(0.72, 1.32);
+            let eq_factor = if tap_status == TapStatus::DirectEngine {
+                1.0
+            } else {
+                let eq_idx = ((t0 * 9.99) as usize).min(9);
+                (1.0 + eq_db[eq_idx] / 36.0).clamp(0.72, 1.32)
+            };
 
             let val = (combined * tilt * eq_factor).max(0.0);
             *slot = val;
@@ -356,7 +364,9 @@ impl DspAnalyzer {
             beat_pulse: self.beat_pulse,
             beat_onset,
             beat_count: self.beat_count,
+            #[cfg(test)]
             idle_mix: self.idle_mix,
+            sample_rate,
             tap_status,
             has_live_audio: use_live,
             time: self.time,
@@ -488,5 +498,36 @@ mod tests {
         }
         assert!(dsp.snapshot.idle_mix > 0.9);
         assert!(dsp.snapshot.bins.iter().all(|&b| (0.0..=0.35).contains(&b)));
+    }
+
+    #[test]
+    fn direct_engine_tap_does_not_double_apply_eq_gains() {
+        let cfg = VisualizerConfig::default();
+        let flat = [0.0; 10];
+        let boost = [12.0; 10];
+        let tap_a = AudioTap::new_passive();
+        let tap_b = AudioTap::new_passive();
+        let n = 4096;
+        let sine: Vec<f32> = (0..n)
+            .map(|i| (TAU * 440.0 * i as f32 / 48_000.0).sin() * 0.5)
+            .collect();
+        tap_a.push_internal_pcm(&sine, &sine, 48_000);
+        tap_b.push_internal_pcm(&sine, &sine, 48_000);
+
+        let mut dsp_a = DspAnalyzer::new();
+        let mut dsp_b = DspAnalyzer::new();
+        for _ in 0..5 {
+            dsp_a.update(&tap_a, true, &flat, &cfg, 0.016);
+            dsp_b.update(&tap_b, true, &boost, &cfg, 0.016);
+        }
+        assert_eq!(dsp_a.snapshot.tap_status, TapStatus::DirectEngine);
+        for i in 0..NUM_BINS {
+            assert!(
+                (dsp_a.snapshot.bins[i] - dsp_b.snapshot.bins[i]).abs() < 1e-4,
+                "bin {i} diverged under DirectEngine: {} vs {}",
+                dsp_a.snapshot.bins[i],
+                dsp_b.snapshot.bins[i]
+            );
+        }
     }
 }

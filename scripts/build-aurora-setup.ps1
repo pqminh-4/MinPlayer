@@ -9,8 +9,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$gpuiCargo = [System.IO.File]::ReadAllText((Join-Path $root "crates\minplayer-gpui\Cargo.toml"))
-$version = [regex]::Match($gpuiCargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+$rootCargo = [System.IO.File]::ReadAllText((Join-Path $root "Cargo.toml"))
+$version = [regex]::Match($rootCargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+if (-not $version) { throw "Unable to read workspace version from Cargo.toml" }
 
 if (-not $SkipMainBuild) {
   Write-Host "=== [1/3] Building MinPlayer Pure Rust GPUI NSIS bundle (v$version) ===" -ForegroundColor Cyan

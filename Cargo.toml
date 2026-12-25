@@ -9,6 +9,12 @@ default-members = [
     "crates/minplayer-gpui",
 ]
 
+[workspace.package]
+version = "4.1.0"
+edition = "2024"
+authors = ["Quốc Minh <MinStudio>"]
+license = "MIT"
+
 [profile.release]
 codegen-units = 1
 lto = "thin"

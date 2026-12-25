@@ -87,10 +87,10 @@ pub fn validate_https_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn fetch_manifest() -> Result<ReleaseManifest, String> {
+async fn fetch_manifest(current_version: &str) -> Result<ReleaseManifest, String> {
     validate_https_url(MINPLAYER_UPDATER_ENDPOINT)?;
     let client = reqwest::Client::builder()
-        .user_agent(format!("MinPlayer-Native/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("MinPlayer-Native/{current_version}"))
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("Updater HTTP client error: {e}"))?;
@@ -113,10 +113,30 @@ async fn fetch_manifest() -> Result<ReleaseManifest, String> {
         .map_err(|e| format!("Invalid update manifest JSON: {e}"))
 }
 
-/// Checks GitHub Releases (`latest.json`) for a newer Windows x64 release.
-pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
-    let current = env!("CARGO_PKG_VERSION").to_string();
-    let manifest = fetch_manifest().await?;
+/// Evaluates a parsed `latest.json` manifest string against an explicit `current_version`.
+pub fn evaluate_manifest_json(
+    current_version: &str,
+    manifest_json: &str,
+) -> Result<UpdateCheckResult, String> {
+    let manifest: ReleaseManifest = serde_json::from_str(manifest_json)
+        .map_err(|e| format!("Invalid update manifest JSON: {e}"))?;
+    let current = current_version.trim().trim_start_matches('v').to_string();
+    let latest = manifest.version.trim().trim_start_matches('v').to_string();
+    let available = is_newer_version(&current, &latest);
+
+    Ok(UpdateCheckResult {
+        available,
+        current_version: current,
+        latest_version: Some(latest),
+        release_notes: manifest.notes,
+        pub_date: manifest.pub_date,
+    })
+}
+
+/// Checks GitHub Releases (`latest.json`) for a newer Windows x64 release compared to `current_version`.
+pub async fn check_for_updates(current_version: &str) -> Result<UpdateCheckResult, String> {
+    let current = current_version.trim().trim_start_matches('v').to_string();
+    let manifest = fetch_manifest(&current).await?;
     let latest = manifest.version.trim().trim_start_matches('v').to_string();
     let available = is_newer_version(&current, &latest);
 
@@ -131,9 +151,9 @@ pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
 
 /// Downloads the signed Windows NSIS installer, verifies its Ed25519 Minisign signature,
 /// and launches a silent per-user upgrade (`/S /R`) that restarts MinPlayer automatically.
-pub async fn download_and_install_update() -> Result<bool, String> {
-    let manifest = fetch_manifest().await?;
-    let current = env!("CARGO_PKG_VERSION");
+pub async fn download_and_install_update(current_version: &str) -> Result<bool, String> {
+    let current = current_version.trim().trim_start_matches('v');
+    let manifest = fetch_manifest(current).await?;
     let latest = manifest.version.trim().trim_start_matches('v');
     if !is_newer_version(current, latest) {
         return Ok(false);
@@ -242,9 +262,28 @@ mod tests {
     fn semver_and_https_validation_work() {
         assert!(is_newer_version("1.2.1", "2.0.0"));
         assert!(is_newer_version("2.0.0", "v2.0.1"));
-        assert!(!is_newer_version("2.0.0", "2.0.0"));
-        assert!(!is_newer_version("2.0.0", "1.2.1"));
+        assert!(is_newer_version("4.0.0", "4.0.1"));
+        assert!(!is_newer_version("4.0.0", "4.0.0"));
+        assert!(!is_newer_version("4.0.0", "2.0.0"));
         assert!(validate_https_url(MINPLAYER_UPDATER_ENDPOINT).is_ok());
         assert!(validate_https_url("http://insecure.example.com/setup.exe").is_err());
+    }
+
+    #[test]
+    fn evaluate_manifest_respects_explicit_app_version() {
+        let manifest = r#"{
+            "version": "4.0.0",
+            "notes": "MinPlayer v4.0.0",
+            "pub_date": "2026-12-25T00:00:00Z",
+            "platforms": {}
+        }"#;
+        let same = evaluate_manifest_json("4.0.0", manifest).unwrap();
+        assert!(!same.available);
+        assert_eq!(same.current_version, "4.0.0");
+        assert_eq!(same.latest_version.as_deref(), Some("4.0.0"));
+
+        let older = evaluate_manifest_json("3.9.0", manifest).unwrap();
+        assert!(older.available);
+        assert_eq!(older.current_version, "3.9.0");
     }
 }

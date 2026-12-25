@@ -81,11 +81,10 @@ pub fn cleanup_cached_media_files(cache_dir: &Path, media_id: &str, artwork_path
     let prefix = format!("{media_id}_");
     if let Ok(entries) = std::fs::read_dir(&sub_dir) {
         for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str() {
-                if name.starts_with(&prefix) && name.ends_with(".vtt") {
+            if let Some(name) = entry.file_name().to_str()
+                && name.starts_with(&prefix) && name.ends_with(".vtt") {
                     let _ = std::fs::remove_file(entry.path());
                 }
-            }
         }
     }
 }

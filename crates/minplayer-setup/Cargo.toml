@@ -1,9 +1,9 @@
 [package]
 name = "minplayer-setup"
-version = "4.0.0"
-edition = "2024"
-authors = ["Quốc Minh <MinStudio>"]
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
 description = "MinPlayer MinSetup v4 — Pure Rust GPUI Split-Hero SFX Installer & Clean Uninstaller (Zero WebView2, Zero UAC)"
 build = "build.rs"
 
@@ -18,7 +18,6 @@ embedded-payload = []
 
 [dependencies]
 minstudio-gpui = { path = "../../vendor/mindesign/crates/minstudio-gpui" }
-minstudio-tokens = { path = "../../vendor/mindesign/crates/minstudio-tokens" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 futures-util = "0.3"

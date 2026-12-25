@@ -155,11 +155,16 @@ impl MinPlayerSetupView {
                     };
                 } else if ev.done {
                     finished = true;
-                    self.step = if self.step.is_uninstall_flow() {
-                        SetupWizardStep::UninstallComplete
+                    if self.step.is_uninstall_flow() {
+                        self.step = SetupWizardStep::UninstallComplete;
                     } else {
-                        SetupWizardStep::Complete
-                    };
+                        self.step = SetupWizardStep::Complete;
+                        if self.launch_after_install
+                            && let Err(e) = launch_installed_app(&self.install_dir)
+                        {
+                            self.error_message = Some(e);
+                        }
+                    }
                 }
             }
         }
@@ -193,9 +198,10 @@ impl MinPlayerSetupView {
             language: if self.english { "en".into() } else { "vi".into() },
             initial_folder: None,
         };
+        let english = self.english;
         self.rt.spawn(async move {
             let tx_err = tx.clone();
-            if let Err(err) = execute_full_install(tx, opts).await {
+            if let Err(err) = execute_full_install(tx, opts, english).await {
                 let _ = tx_err.send(ProgressUpdate {
                     percent: 0.0,
                     message: err.clone(),
@@ -222,9 +228,10 @@ impl MinPlayerSetupView {
         self.rx = Some(rx);
         let dir = self.install_dir.clone();
         let wipe_data = self.remove_user_data;
+        let english = self.english;
         self.rt.spawn(async move {
             let tx_err = tx.clone();
-            if let Err(err) = execute_clean_uninstall(tx, dir, wipe_data).await {
+            if let Err(err) = execute_clean_uninstall(tx, dir, wipe_data, english).await {
                 let _ = tx_err.send(ProgressUpdate {
                     percent: 0.0,
                     message: err.clone(),
@@ -652,7 +659,19 @@ impl Render for MinPlayerSetupView {
                                     if en { "Installed to" } else { "Đã cài đặt tại" },
                                     self.install_dir
                                 )),
-                        ),
+                        )
+                        .children(self.error_message.clone().map(|err| {
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded(px(8.0))
+                                .bg(t.danger_bg)
+                                .border_1()
+                                .border_color(t.danger)
+                                .text_xs()
+                                .text_color(t.danger)
+                                .child(err)
+                        })),
                 )
                 .child(
                     div()
@@ -736,7 +755,19 @@ impl Render for MinPlayerSetupView {
                             },
                             |this, _| this.remove_user_data = !this.remove_user_data,
                             cx,
-                        )),
+                        ))
+                        .children(self.error_message.clone().map(|err| {
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded(px(8.0))
+                                .bg(t.danger_bg)
+                                .border_1()
+                                .border_color(t.danger)
+                                .text_xs()
+                                .text_color(t.danger)
+                                .child(err)
+                        })),
                 )
                 .child(
                     div()

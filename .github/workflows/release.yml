@@ -52,8 +52,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          $gpuiCargo = [System.IO.File]::ReadAllText("./crates/minplayer-gpui/Cargo.toml")
-          $ver = [regex]::Match($gpuiCargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          $rootCargo = [System.IO.File]::ReadAllText("./Cargo.toml")
+          $ver = [regex]::Match($rootCargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          if (-not $ver) { throw "Unable to read workspace version from Cargo.toml" }
           $setup = "./dist-release/MinPlayer_${ver}_x64-setup.exe"
           if (-not (Test-Path $setup)) { throw "Missing native setup: $setup" }
 
@@ -71,7 +72,7 @@ jobs:
             }
             $manifest = @{
               version = $ver
-              notes = "MinPlayer v${ver} — Pure Rust GPUI 0.3 DirectX 11 (MinDesign v4 Aether Studio Pro · Borealis Emerald), MinLogo v2.0, Aurora Visualizer v3 Shader/VJ (12 styles x 8 HDR palettes, Real-Time WASAPI FFT 2048), 10-Band EQ & Ed25519 Auto-Updater"
+              notes = "MinPlayer v${ver} — Pure Rust GPUI 0.3 DirectX 11: Native WASAPI Render & 0ms Realtime 10-Band Biquad EQ, Direct Engine FFT Aurora Visualizer v3, In-App Cinema Pro GPUI Video Canvas + Keyframe Storyboard + Glass Subtitles + A-B Loop, Windows 11 SMTC, Smart Playlists + Custom Rule Builder, TMDB Posters, Folder Watcher, Drag & Drop & Ed25519 Auto-Updater"
               pub_date = $pubDate
               platforms = @{
                 "windows-x86_64" = $entry
@@ -99,14 +100,14 @@ jobs:
         with:
           name: "MinPlayer ${{ github.ref_name }}"
           body: |
-            ## MinPlayer ${{ github.ref_name }} — Pure Rust GPUI 0.3 · MinDesign v4 (`Aether Studio Pro`) · `MinLogo v2.0`
+            ## MinPlayer ${{ github.ref_name }} — Pure Rust Native Audio/Video Engine · GPUI 0.3 · MinDesign v4 (`Aether Studio Pro`)
 
-            ### Điểm nổi bật
-            - **100% Pure Rust Native GPUI 0.3 DirectX 11 (`crates/minplayer-gpui` + `minplayer-core`)**: 120 FPS phần cứng trực tiếp, không WebView2, không Electron — giữ trọn đủ 7 không gian, **EQ 10-Band Hi-Fi**, **Cinema Pro** đa rãnh âm thanh & phụ đề SRT/ASS, **LRCLIB Karaoke**, **M3U Streams**, và **Mini-Player** nổi.
-            - **Aurora Visualizer v3 — Shader/VJ HDR Edition**: Thu âm thanh thực **Windows WASAPI Loopback + FFT 2048 điểm** + phát hiện nhịp Beat & đỉnh rơi trọng lực; bộ vẽ HDR Bloom + Hậu ảnh (Feedback Trails) + ACES Filmic Tone-Mapping với **12 kiểu sóng nhạc** (gồm *Đĩa Than Bìa Nhạc xoay*, *Đường Hầm 3D*, *Ngọn Lửa Plasma*, *Lưới Địa Hình 3D Synthwave*), **8 bảng màu HDR** (trích xuất màu bìa nhạc thật), **Bảng Chọn Kiểu trực quan** có xem trước mini, **Chế độ Full Stage Đắm chìm** (kèm lời Karaoke nổi), và lưu cấu hình tự động xuống SQLite.
-            - **MinDesign v4 (`Aether Studio Pro` · Borealis Emerald) + `MinLogo v2.0`**: Bộ nút kính satin tinh tế `24px`, 5 `ThemeMode` chuẩn WCAG AA, kính mờ Windows 11 thật (`Acrylic` / `Mica` / `ClearGlass`), và biểu tượng `.ico` chính thức `MinLogo v2.0`.
-            - **Bộ cài Pure Rust GPUI `MinSetup v4` (`MinPlayer-MinSetup-v*.exe`)**: 100% Pure Rust không cần WebView2, cài đặt Per-User không hỏi UAC, tự động đăng ký Windows Open With cho 12 định dạng âm thanh/video và tích hợp Gỡ cài đặt sạch.
-            - **Tự động cập nhật ký số Ed25519 (`latest.json`)**: Tương thích ngược nâng cấp 1 chạm từ các bản phát hành trước.
+            ### Điểm nổi bật trong bản phát hành này
+            - **Native WASAPI Render & Realtime 10-Band Biquad EQ (0ms):** Thay thế hoàn toàn tiến trình ngoài `ffplay` bằng Audio Engine thuần Rust chạy trực tiếp trên **Windows WASAPI `IAudioRenderClient`**, xử lý **Equalizer 10 băng tần RBJ Biquad + Preamp + Soft Limiter** theo thời gian thực không ngắt nhạc (kèm chế độ `Custom EQ`), âm lượng/tắt tiếng mượt không click/pop, tự phục hồi khi đổi thiết bị âm thanh và tự nối lại HTTP(S) cho kênh M3U.
+            - **Native In-App Cinema Pro GPUI Video Canvas:** Render khung hình video trực tiếp trong cửa sổ ứng dụng (chuẩn 30 FPS CFR chống trôi VFR, đồng bộ **0ms** với WASAPI Audio Master Clock, hỗ trợ cả video không có âm thanh, giải phóng VRAM DirectX 11 chuẩn `window.drop_image()`), chọn chất lượng **720p Mượt / 1080p Siêu nét**, **Toàn khung Phim (`F` / `Esc`)**, **Storyboard khung hình thật** bấm để tua tức thì, **A-B Loop**, đa rãnh tiếng, phụ đề nhúng & ngoài `.srt`/`.vtt`/`.ass` (UTF-8/UTF-16 BOM, chỉnh độ trễ `±100ms`, tùy biến **cỡ chữ / nền kính / màu / vị trí**) và tải **Poster TMDB**.
+            - **Aurora Visualizer v3 — Direct Engine FFT (60 FPS):** Nhận stereo PCM trực tiếp từ Audio Engine nội bộ (tự fallback Windows WASAPI Loopback), **FFT 2048 điểm**, phát hiện nhịp Beat & đỉnh rơi trọng lực với **12 kiểu sóng nhạc × 8 bảng màu HDR** (trích xuất màu bìa nhạc thật), chế độ **Full Stage Đắm chìm** kèm lời **LRCLIB Karaoke** đồng bộ.
+            - **Windows 11 SMTC, Smart Playlists, Auto-Watch & Kéo-Thả:** Điều khiển bằng phím media phần cứng & **Windows 11 Media Flyout** kèm ảnh bìa tải bất đồng bộ MTA; **Smart Playlists** (4 preset 1 chạm + bộ tạo quy tắc tùy chỉnh & tóm tắt tiêu chí); **Tự động theo dõi thư mục (`notify` v9)** có debounce 1.4s; **Kéo-thả trực tiếp** nhạc/phim/phụ đề/M3U/thư mục vào cửa sổ; **Mini-Player** nâng cấp (ảnh bìa + Mute/Âm lượng + A-B); **Command Palette `Ctrl+K`** & tìm kiếm toàn văn **SQLite FTS5**; tách riêng dữ liệu người dùng (`%APPDATA%\MinPlayer`) có tự di chuyển an toàn.
+            - **Bộ cài Pure Rust GPUI `MinSetup v4` (`MinPlayer-MinSetup-v*.exe`) & Cập nhật Ed25519:** Cài đặt Per-User không hỏi UAC, tự đăng ký **Windows Open With (12 định dạng)**, gỡ cài đặt sạch giữ nguyên dữ liệu người dùng trừ khi chọn xóa, và tự động cập nhật ký số **Ed25519 (`latest.json`)**.
           files: |
             dist-release/MinPlayer-MinSetup-v*.exe
             dist-release/MinPlayer_*_x64-setup.exe

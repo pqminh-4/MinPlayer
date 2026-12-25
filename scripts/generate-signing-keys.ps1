@@ -1,13 +1,14 @@
 <#
 .SYNOPSIS
-  Generate a new Tauri v2 Ed25519 (Minisign) signing keypair safely OUTSIDE the Git repository.
+  Generate an Ed25519 (Minisign) signing keypair for MinPlayer Pure Rust Auto-Updater safely OUTSIDE Git.
   Never commit the private key (.key) into Git!
 #>
 param(
-  [string]$KeyPath = "$env:USERPROFILE\.tauri\minplayer.key",
+  [string]$KeyPath = "$env:USERPROFILE\.minplayer\minplayer.key",
   [switch]$Force
 )
 
+$ErrorActionPreference = "Stop"
 $dir = Split-Path -Parent $KeyPath
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
@@ -17,16 +18,18 @@ if ((Test-Path $KeyPath) -and -not $Force) {
   exit 1
 }
 
-$argsList = @("tauri", "signer", "generate", "-w", $KeyPath)
+$argsList = @("-y", "@tauri-apps/cli@2", "signer", "generate", "-w", $KeyPath)
 if ($Force) { $argsList += "--force" }
 
-& pnpm @argsList
+& npx @argsList
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $pubPath = "$KeyPath.pub"
 if (Test-Path $pubPath) {
   Write-Host ""
-  Write-Host "=== PUBLIC KEY (copy into src-tauri/tauri.conf.json -> plugins.updater.pubkey) ===" -ForegroundColor Cyan
+  Write-Host "=== PUBLIC KEY (sync into MINPLAYER_UPDATER_PUBKEY_B64 & MINISIGN_PUBKEY_B64) ===" -ForegroundColor Cyan
+  Write-Host "1. crates/minplayer-core/src/updater.rs  -> MINPLAYER_UPDATER_PUBKEY_B64" -ForegroundColor DarkCyan
+  Write-Host "2. crates/minplayer-setup/src/installer.rs -> MINISIGN_PUBKEY_B64" -ForegroundColor DarkCyan
   Get-Content $pubPath
   Write-Host ""
   Write-Host "=== NEXT STEP FOR GITHUB ACTIONS (pqminh-4/MinPlayer) ===" -ForegroundColor Green

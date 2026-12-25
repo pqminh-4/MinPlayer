@@ -1,9 +1,9 @@
 [package]
 name = "minplayer-gpui"
-version = "4.0.0"
-edition = "2024"
-authors = ["Quốc Minh <MinStudio>"]
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
 description = "MinPlayer v4 — Pure Rust GPUI 120 FPS Music Pro & Cinema Pro Suite (Aether Studio Pro · Borealis Emerald)"
 build = "build.rs"
 
@@ -22,9 +22,15 @@ uuid = { version = "1", features = ["v4"] }
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+raw-window-handle = "0.6"
+notify = "9"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = [
+    "Foundation",
+    "Media",
+    "Storage",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_Media_KernelStreaming",
@@ -32,6 +38,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    "Win32_System_WinRT",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]

@@ -30,7 +30,7 @@ Unicode True
 
 !define APP_NAME "MinPlayer"
 !ifndef APP_VERSION
-  !define APP_VERSION "4.0.0"
+  !define APP_VERSION "4.1.0"
 !endif
 !define APP_PUBLISHER "Phan Quốc Minh · MinStudio"
 !define APP_EXE "MinPlayer.exe"
@@ -154,4 +154,21 @@ Section "Uninstall"
 
     DeleteRegKey HKCU "${UNINST_KEY}"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
+
+    ; Clean Windows Open With per-user media file associations (12 formats)
+    DeleteRegKey HKCU "Software\Classes\Applications\${APP_EXE}"
+    DeleteRegKey HKCU "Software\Classes\MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.mp3\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.flac\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.wav\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.ogg\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.opus\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.m4a\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.aac\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.mp4\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.mkv\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.webm\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.avi\OpenWithProgids" "MinPlayer.MediaFile"
+    DeleteRegValue HKCU "Software\Classes\.mov\OpenWithProgids" "MinPlayer.MediaFile"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd

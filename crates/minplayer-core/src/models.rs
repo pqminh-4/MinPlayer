@@ -139,16 +139,6 @@ pub struct InsightsData {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct MediaServerInfo {
-    pub base_url: String,
-    pub token: String,
-    pub ffmpeg_available: bool,
-    pub ffmpeg_version: Option<String>,
-    pub hw_encoder: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ScanProgressEvent {
     pub folder: String,
     pub scanned_files: usize,

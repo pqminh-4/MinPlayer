@@ -2,8 +2,6 @@
 //! for **MinPlayer MinSetup v4** (zero WebView2 / zero Tauri).
 
 #[cfg(not(feature = "embedded-payload"))]
-use base64::Engine;
-#[cfg(not(feature = "embedded-payload"))]
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -212,18 +210,35 @@ pub fn decode_embedded_public_key() -> Result<minisign_verify::PublicKey, String
         .map_err(|e| format!("Invalid minisign pubkey: {e}"))
 }
 
-#[cfg(not(feature = "embedded-payload"))]
-fn verify_ed25519_signature(payload: &[u8], signature_b64: &str) -> Result<(), String> {
-    let pk = decode_embedded_public_key()?;
+pub fn validate_https_url(url: &str) -> Result<(), String> {
+    if !url.trim().to_ascii_lowercase().starts_with("https://") {
+        return Err("Refusing non-HTTPS installer download URL".into());
+    }
+    Ok(())
+}
+
+pub fn decode_signature_payload(signature_field: &str) -> Result<minisign_verify::Signature, String> {
+    let trimmed = signature_field.trim();
+    if trimmed.starts_with("untrusted comment:") {
+        return minisign_verify::Signature::decode(trimmed)
+            .map_err(|e| format!("Invalid minisign signature: {e:?}"));
+    }
+    use base64::Engine as _;
     let sig_decoded = base64::engine::general_purpose::STANDARD
-        .decode(signature_b64.trim())
+        .decode(trimmed)
         .map_err(|e| format!("Decode signature failed: {e}"))?;
     let sig_str = String::from_utf8(sig_decoded).map_err(|e| e.to_string())?;
-    let sig = minisign_verify::Signature::decode(&sig_str)
-        .map_err(|e| format!("Invalid minisign signature: {e}"))?;
+    minisign_verify::Signature::decode(&sig_str)
+        .map_err(|e| format!("Invalid minisign signature: {e:?}"))
+}
+
+#[cfg(not(feature = "embedded-payload"))]
+fn verify_ed25519_signature(payload: &[u8], signature_field: &str) -> Result<(), String> {
+    let pk = decode_embedded_public_key()?;
+    let sig = decode_signature_payload(signature_field)?;
 
     pk.verify(payload, &sig, false)
-        .map_err(|e| format!("Xác thực chữ ký số Ed25519 thất bại: {e}"))?;
+        .map_err(|e| format!("Ed25519 signature verification failed: {e}"))?;
     Ok(())
 }
 
@@ -236,23 +251,49 @@ fn emit(tx: &Sender<ProgressUpdate>, percent: f32, msg: impl Into<String>) {
     });
 }
 
-async fn resolve_nsis_payload(tx: &Sender<ProgressUpdate>, tmp_dir: &Path) -> Result<PathBuf, String> {
+async fn resolve_nsis_payload(
+    tx: &Sender<ProgressUpdate>,
+    tmp_dir: &Path,
+    english: bool,
+) -> Result<PathBuf, String> {
     let out_exe = tmp_dir.join("MinPlayer-inner-setup.exe");
 
     #[cfg(feature = "embedded-payload")]
     {
-        emit(tx, 0.18, "Đang giải nén bộ cài Offline MinPlayer v4 (SFX)...");
+        emit(
+            tx,
+            0.18,
+            if english {
+                "Extracting embedded MinPlayer v4 Offline SFX payload..."
+            } else {
+                "Đang giải nén bộ cài Offline MinPlayer v4 (SFX)..."
+            },
+        );
         tokio::fs::write(&out_exe, EMBEDDED_NSIS_BYTES)
             .await
-            .map_err(|e| format!("Không thể giải nén gói cài đặt: {e}"))?;
+            .map_err(|e| {
+                if english {
+                    format!("Failed to extract installer payload: {e}")
+                } else {
+                    format!("Không thể giải nén gói cài đặt: {e}")
+                }
+            })?;
         return Ok(out_exe);
     }
 
     #[cfg(not(feature = "embedded-payload"))]
     {
-        emit(tx, 0.08, "Đang kết nối GitHub Releases (pqminh-4/MinPlayer)...");
+        emit(
+            tx,
+            0.08,
+            if english {
+                "Connecting to GitHub Releases (pqminh-4/MinPlayer)..."
+            } else {
+                "Đang kết nối GitHub Releases (pqminh-4/MinPlayer)..."
+            },
+        );
         let client = reqwest::Client::builder()
-            .user_agent("MinPlayer-MinSetup/4.0")
+            .user_agent(format!("MinPlayer-MinSetup/{APP_VERSION}"))
             .build()
             .map_err(|e| e.to_string())?;
 
@@ -260,26 +301,64 @@ async fn resolve_nsis_payload(tx: &Sender<ProgressUpdate>, tmp_dir: &Path) -> Re
             .get(LATEST_MANIFEST_URL)
             .send()
             .await
-            .map_err(|e| format!("Không thể tải latest.json từ GitHub: {e}"))?
+            .map_err(|e| {
+                if english {
+                    format!("Unable to fetch latest.json from GitHub: {e}")
+                } else {
+                    format!("Không thể tải latest.json từ GitHub: {e}")
+                }
+            })?
             .error_for_status()
-            .map_err(|e| format!("Chưa có bản phát hành trên GitHub Releases: {e}"))?
+            .map_err(|e| {
+                if english {
+                    format!("GitHub Releases manifest unavailable: {e}")
+                } else {
+                    format!("Chưa có bản phát hành trên GitHub Releases: {e}")
+                }
+            })?
             .json()
             .await
-            .map_err(|e| format!("Định dạng latest.json không hợp lệ: {e}"))?;
+            .map_err(|e| {
+                if english {
+                    format!("Invalid latest.json format: {e}")
+                } else {
+                    format!("Định dạng latest.json không hợp lệ: {e}")
+                }
+            })?;
 
         let asset = manifest
             .platforms
             .get("windows-x86_64")
             .or_else(|| manifest.platforms.get("windows-x86_64-nsis"))
-            .ok_or_else(|| "Không tìm thấy gói Windows x64 trong latest.json".to_string())?;
+            .ok_or_else(|| {
+                if english {
+                    "No Windows x64 package found in latest.json".to_string()
+                } else {
+                    "Không tìm thấy gói Windows x64 trong latest.json".to_string()
+                }
+            })?;
+
+        validate_https_url(&asset.url)?;
 
         let resp = client
             .get(&asset.url)
             .send()
             .await
-            .map_err(|e| format!("Tải bộ cài thất bại: {e}"))?
+            .map_err(|e| {
+                if english {
+                    format!("Installer download failed: {e}")
+                } else {
+                    format!("Tải bộ cài thất bại: {e}")
+                }
+            })?
             .error_for_status()
-            .map_err(|e| format!("Lỗi HTTP khi tải bộ cài: {e}"))?;
+            .map_err(|e| {
+                if english {
+                    format!("Installer HTTP error: {e}")
+                } else {
+                    format!("Lỗi HTTP khi tải bộ cài: {e}")
+                }
+            })?;
 
         let total = resp.content_length().unwrap_or(0);
         let mut bytes_buf = Vec::with_capacity(total as usize);
@@ -292,16 +371,32 @@ async fn resolve_nsis_payload(tx: &Sender<ProgressUpdate>, tmp_dir: &Path) -> Re
                 emit(
                     tx,
                     0.10 + ratio * 0.25,
-                    format!(
-                        "Đang tải MinPlayer ({:.1} / {:.1} MB)...",
-                        bytes_buf.len() as f64 / 1_048_576.0,
-                        total as f64 / 1_048_576.0
-                    ),
+                    if english {
+                        format!(
+                            "Downloading MinPlayer ({:.1} / {:.1} MB)...",
+                            bytes_buf.len() as f64 / 1_048_576.0,
+                            total as f64 / 1_048_576.0
+                        )
+                    } else {
+                        format!(
+                            "Đang tải MinPlayer ({:.1} / {:.1} MB)...",
+                            bytes_buf.len() as f64 / 1_048_576.0,
+                            total as f64 / 1_048_576.0
+                        )
+                    },
                 );
             }
         }
 
-        emit(tx, 0.36, "Đang xác thực chữ ký số Ed25519...");
+        emit(
+            tx,
+            0.36,
+            if english {
+                "Verifying Ed25519 digital signature..."
+            } else {
+                "Đang xác thực chữ ký số Ed25519..."
+            },
+        );
         verify_ed25519_signature(&bytes_buf, &asset.signature)?;
 
         tokio::fs::write(&out_exe, &bytes_buf)
@@ -406,9 +501,9 @@ fn apply_windows_personalization(opts: &InstallOptions) -> Result<(), String> {
         }
     }
 
-    // 4. First-Run Personalization Seed
+    // 4. First-Run Personalization Seed (canonical %APPDATA%\MinPlayer)
     if let Some(roaming) = dirs::config_dir() {
-        let app_data_dir = roaming.join("com.minplayer.aurora");
+        let app_data_dir = roaming.join("MinPlayer");
         let _ = write_setup_seed_to_dir(&app_data_dir, opts);
     }
 
@@ -420,9 +515,51 @@ fn apply_windows_personalization(_opts: &InstallOptions) -> Result<(), String> {
     Ok(())
 }
 
+pub fn remove_installed_binaries_safely(target_dir: &Path) {
+    for fname in ["MinPlayer.exe", "minplayer.exe", "Uninstall.exe"] {
+        let p = target_dir.join(fname);
+        if p.is_file() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(target_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.ends_with(".dll") || name.contains(".old.") {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    // Remove install directory only if now empty (never deletes user DB/cache if co-located)
+    let _ = std::fs::remove_dir(target_dir);
+}
+
+pub fn remove_user_data_dirs(roaming_base: Option<&Path>, local_base: Option<&Path>, install_dir: &Path) {
+    if let Some(roaming) = roaming_base {
+        let _ = std::fs::remove_dir_all(roaming.join("MinPlayer"));
+        let _ = std::fs::remove_dir_all(roaming.join("com.minplayer.aurora"));
+    }
+    if let Some(local) = local_base {
+        let _ = std::fs::remove_dir_all(local.join("MinPlayer").join("cache"));
+        for fname in ["minplayer.db", "minplayer.db-wal", "minplayer.db-shm"] {
+            let _ = std::fs::remove_file(local.join("MinPlayer").join(fname));
+        }
+    }
+    for fname in ["minplayer.db", "minplayer.db-wal", "minplayer.db-shm"] {
+        let _ = std::fs::remove_file(install_dir.join(fname));
+    }
+    let _ = std::fs::remove_dir_all(install_dir.join("cache"));
+    let _ = std::fs::remove_dir(install_dir);
+}
+
 pub async fn execute_full_install(
     tx: Sender<ProgressUpdate>,
     mut opts: InstallOptions,
+    english: bool,
 ) -> Result<(), String> {
     let normalized_dir = validate_and_normalize_install_dir(&opts.install_dir)?;
     opts.install_dir = normalized_dir;
@@ -431,12 +568,16 @@ pub async fn execute_full_install(
     std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
     let _tmp_guard = TempDirGuard(tmp_dir.clone());
 
-    let payload_exe = resolve_nsis_payload(&tx, &tmp_dir).await?;
+    let payload_exe = resolve_nsis_payload(&tx, &tmp_dir, english).await?;
 
     emit(
         &tx,
         0.50,
-        format!("Đang cài đặt MinPlayer v4 vào {}...", opts.install_dir),
+        if english {
+            format!("Installing MinPlayer v{APP_VERSION} to {}...", opts.install_dir)
+        } else {
+            format!("Đang cài đặt MinPlayer v{APP_VERSION} vào {}...", opts.install_dir)
+        },
     );
 
     let raw_args = build_nsis_raw_args(&opts.install_dir)?;
@@ -454,16 +595,30 @@ pub async fn execute_full_install(
     })
     .await
     .map_err(|e| e.to_string())?
-    .map_err(|e| format!("Không thể chạy trình cài đặt NSIS: {e}"))?;
+    .map_err(|e| {
+        if english {
+            format!("Failed to run NSIS installer: {e}")
+        } else {
+            format!("Không thể chạy trình cài đặt NSIS: {e}")
+        }
+    })?;
 
     if !status.success() {
-        return Err(format!("Bộ cài NSIS kết thúc với mã lỗi: {:?}", status.code()));
+        return Err(if english {
+            format!("NSIS installer exited with code: {:?}", status.code())
+        } else {
+            format!("Bộ cài NSIS kết thúc với mã lỗi: {:?}", status.code())
+        });
     }
 
     emit(
         &tx,
         0.84,
-        "Đang tạo Shortcut, đăng ký Windows Open With (12 định dạng) & lưu cấu hình...",
+        if english {
+            "Creating shortcuts, registering Windows Open With (12 formats) & saving preferences..."
+        } else {
+            "Đang tạo Shortcut, đăng ký Windows Open With (12 định dạng) & lưu cấu hình..."
+        },
     );
 
     let opts_clone = opts.clone();
@@ -473,7 +628,11 @@ pub async fn execute_full_install(
 
     let _ = tx.send(ProgressUpdate {
         percent: 1.0,
-        message: "Cài đặt MinPlayer v4 hoàn tất!".into(),
+        message: if english {
+            format!("MinPlayer v{APP_VERSION} installation complete!")
+        } else {
+            format!("Cài đặt MinPlayer v{APP_VERSION} hoàn tất!")
+        },
         done: true,
         error: None,
     });
@@ -484,8 +643,17 @@ pub async fn execute_clean_uninstall(
     tx: Sender<ProgressUpdate>,
     install_dir: String,
     remove_user_data: bool,
+    english: bool,
 ) -> Result<(), String> {
-    emit(&tx, 0.20, "Đang dừng tiến trình MinPlayer nếu đang chạy...");
+    emit(
+        &tx,
+        0.20,
+        if english {
+            "Stopping running MinPlayer processes..."
+        } else {
+            "Đang dừng tiến trình MinPlayer nếu đang chạy..."
+        },
+    );
     let dir_clone = install_dir.clone();
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         #[cfg(target_os = "windows")]
@@ -504,7 +672,7 @@ pub async fn execute_clean_uninstall(
             cmd.creation_flags(CREATE_NO_WINDOW);
             let _ = cmd.status();
         } else if target.exists() {
-            let _ = std::fs::remove_dir_all(&target);
+            remove_installed_binaries_safely(&target);
         }
 
         #[cfg(target_os = "windows")]
@@ -530,10 +698,23 @@ pub async fn execute_clean_uninstall(
             if let Some(desktop) = dirs::desktop_dir() {
                 let _ = std::fs::remove_file(desktop.join("MinPlayer.lnk"));
             }
+            use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+            unsafe {
+                SHChangeNotify(
+                    SHCNE_ASSOCCHANGED as i32,
+                    SHCNF_IDLIST,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                );
+            }
         }
 
-        if remove_user_data && let Some(roaming) = dirs::config_dir() {
-            let _ = std::fs::remove_dir_all(roaming.join("com.minplayer.aurora"));
+        if remove_user_data {
+            remove_user_data_dirs(
+                dirs::config_dir().as_deref(),
+                dirs::data_local_dir().as_deref(),
+                &target,
+            );
         }
         Ok(())
     })
@@ -542,7 +723,11 @@ pub async fn execute_clean_uninstall(
 
     let _ = tx.send(ProgressUpdate {
         percent: 1.0,
-        message: "Đã gỡ cài đặt sạch MinPlayer và dọn sạch Registry / Open With!".into(),
+        message: if english {
+            "MinPlayer cleanly uninstalled and Windows Open With registry keys removed!".into()
+        } else {
+            "Đã gỡ cài đặt sạch MinPlayer và dọn sạch Registry / Open With!".into()
+        },
         done: true,
         error: None,
     });
@@ -628,5 +813,40 @@ mod tests {
         assert!(MEDIA_EXTENSIONS.contains(&".mkv"));
         assert!(decode_embedded_public_key().is_ok());
         assert!(get_free_disk_bytes(r"C:\") > 0);
+        assert!(validate_https_url("https://github.com/pqminh-4/MinPlayer/releases").is_ok());
+        assert!(validate_https_url("http://insecure.example.com/setup.exe").is_err());
+    }
+
+    #[test]
+    fn test_safe_binary_removal_preserves_user_db_until_explicit_wipe() {
+        let tmp = std::env::temp_dir().join(format!(
+            "minplayer_uninst_test_{}",
+            std::process::id()
+        ));
+        let install_dir = tmp.join("local").join("MinPlayer");
+        let roaming = tmp.join("roaming");
+        let roaming_data = roaming.join("MinPlayer");
+        std::fs::create_dir_all(install_dir.join("cache")).unwrap();
+        std::fs::create_dir_all(&roaming_data).unwrap();
+
+        std::fs::write(install_dir.join("MinPlayer.exe"), b"bin").unwrap();
+        std::fs::write(install_dir.join("vcruntime140.dll"), b"dll").unwrap();
+        std::fs::write(install_dir.join("minplayer.db"), b"db").unwrap();
+        std::fs::write(roaming_data.join("minplayer.db"), b"roaming_db").unwrap();
+
+        // Removing binaries without remove_user_data must NOT delete minplayer.db
+        remove_installed_binaries_safely(&install_dir);
+        assert!(!install_dir.join("MinPlayer.exe").exists());
+        assert!(!install_dir.join("vcruntime140.dll").exists());
+        assert!(install_dir.join("minplayer.db").is_file());
+        assert!(roaming_data.join("minplayer.db").is_file());
+
+        // Explicit remove_user_data wipes roaming, cache, and legacy co-located DB
+        remove_user_data_dirs(Some(&roaming), Some(&tmp.join("local")), &install_dir);
+        assert!(!roaming_data.exists());
+        assert!(!install_dir.join("minplayer.db").exists());
+        assert!(!install_dir.join("cache").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

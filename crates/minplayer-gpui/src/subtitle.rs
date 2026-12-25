@@ -140,4 +140,18 @@ mod tests {
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].text, "Dòng 1\nDòng 2");
     }
+
+    #[test]
+    fn decodes_utf16_le_bom_srt_cleanly() {
+        let raw = "1\r\n00:00:02,000 --> 00:00:04,500\r\nPhụ đề UTF-16 Tiếng Việt\r\n";
+        let mut bytes = vec![0xFFu8, 0xFEu8];
+        for u in raw.encode_utf16() {
+            bytes.extend_from_slice(&u.to_le_bytes());
+        }
+        let decoded = minplayer_core::media::decode_text_bytes(&bytes);
+        let cues = parse_subtitles(&decoded);
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "Phụ đề UTF-16 Tiếng Việt");
+        assert_eq!(active_subtitle(&cues, 3000, 0), Some("Phụ đề UTF-16 Tiếng Việt"));
+    }
 }

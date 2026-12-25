@@ -10,9 +10,9 @@ use minstudio_gpui::button::{Button, ButtonVariants};
 use minstudio_gpui::{
     fonts::{FONT_DISPLAY, FONT_MONO},
     gpui_kit::{
-        App, Bounds, Entity, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder,
-        StatefulInteractiveElement, Styled, canvas, div, fill, linear_color_stop, linear_gradient,
-        point, px, relative, size,
+        App, Bounds, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+        PathBuilder, StatefulInteractiveElement, Styled, canvas, div, fill, linear_color_stop,
+        linear_gradient, point, px, relative, size,
         component::StyledExt,
     },
     theme::hex_hsla,
@@ -43,7 +43,7 @@ pub fn render_visualizer_toolbar(
 
     let tap_status = s.dsp.snapshot.tap_status;
     let has_live = s.dsp.snapshot.has_live_audio;
-    let status_dot = if has_live {
+    let status_dot = if has_live || tap_status == TapStatus::DirectEngine {
         hex_hsla(0x10B981, 1.0)
     } else if tap_status == TapStatus::Reconnecting {
         hex_hsla(0xF59E0B, 1.0)
@@ -51,15 +51,19 @@ pub fn render_visualizer_toolbar(
         hex_hsla(0x64748B, 0.9)
     };
     let status_text = if !style.is_active() {
-        if vi { "Đã tắt sóng" } else { "Visualizer Off" }
+        if vi {
+            "Đã tắt sóng".to_string()
+        } else {
+            "Visualizer Off".to_string()
+        }
     } else if has_live {
-        if vi { "WASAPI FFT · 60 FPS" } else { "Live FFT · 60 FPS" }
+        format!("{} · 60 FPS", tap_status.label(vi))
     } else if s.is_playing {
-        tap_status.label(vi)
+        tap_status.label(vi).to_string()
     } else if vi {
-        "Thở tĩnh · 60 FPS"
+        "Thở tĩnh · 60 FPS".to_string()
     } else {
-        "Ambient Idle"
+        "Ambient Idle".to_string()
     };
 
     let st_prev = store_entity.clone();
@@ -411,8 +415,9 @@ pub fn render_visualizer_picker_overlay(
                 .flex_col()
                 .gap_3()
                 .overflow_hidden()
-                // Stop clicks inside panel from closing the modal
-                .on_click(|_, _, _| {})
+                // Stop clicks inside panel from propagating to backdrop and closing the modal
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
                 // Header Row: Title + Segmented Tabs + Off/Auto + Close
                 .child(
                     div()
