@@ -599,11 +599,12 @@ pub fn set_window_vibrancy(
     state.window_vibrancy.store(enabled, Ordering::Relaxed);
     #[cfg(target_os = "windows")]
     {
-        for (label, tint) in [("main", (8, 12, 22, 185)), ("mini", (8, 12, 24, 210))] {
+        for label in ["main", "mini"] {
             if let Some(win) = app.get_webview_window(label) {
                 if enabled {
-                    let _ = window_vibrancy::apply_acrylic(&win, Some(tint));
+                    let _ = window_vibrancy::apply_mica(&win, None);
                 } else {
+                    let _ = window_vibrancy::clear_mica(&win);
                     let _ = window_vibrancy::clear_acrylic(&win);
                 }
             }
@@ -684,9 +685,9 @@ pub async fn toggle_mini_player(
 
     #[cfg(target_os = "windows")]
     if vibrancy_enabled {
-        let win_for_acrylic = win.clone();
+        let win_for_mica = win.clone();
         let _ = app.run_on_main_thread(move || {
-            let _ = window_vibrancy::apply_acrylic(&win_for_acrylic, Some((8, 12, 24, 210)));
+            let _ = window_vibrancy::apply_mica(&win_for_mica, None);
         });
     }
     #[cfg(not(target_os = "windows"))]

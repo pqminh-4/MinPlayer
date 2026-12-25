@@ -5,10 +5,12 @@ import {
   FolderPlus,
   Maximize2,
   Minus,
-  Palette,
+  Monitor,
+  Moon,
   PictureInPicture2,
   Pin,
   Search,
+  Sun,
   Upload,
   X,
 } from 'lucide-react';
@@ -19,7 +21,7 @@ import { useLibraryStore } from '@/store/useLibraryStore';
 import { useUpdaterStore } from '@/store/useUpdaterStore';
 import { tauriApi } from '@/lib/tauri';
 import { getTranslations } from '@/i18n/translations';
-import { AURORA_THEMES } from '@/styles/themes';
+import { STUDIO_THEMES } from '@/styles/themes';
 import { formatTime } from '@/lib/format';
 import { normalizeVersion } from '@/lib/updaterUtils';
 
@@ -67,13 +69,10 @@ export function Titlebar() {
   }, [sleepTimer]);
 
   const cycleTheme = () => {
-    const idx = AURORA_THEMES.findIndex((x) => x.id === theme);
-    const next = AURORA_THEMES[(idx + 1) % AURORA_THEMES.length];
+    const idx = STUDIO_THEMES.findIndex((x) => x.id === theme);
+    const next = STUDIO_THEMES[(idx + 1) % STUDIO_THEMES.length];
     setTheme(next.id);
-    showToast(
-      `Aurora Theme: ${language === 'vi' ? next.nameVi : next.nameEn}`,
-      'info',
-    );
+    showToast(language === 'vi' ? next.nameVi : next.nameEn, 'info');
   };
 
   const handleAddFolder = async () => {
@@ -112,68 +111,71 @@ export function Titlebar() {
     }
   };
 
+  const ThemeIcon = theme === 'light' ? Sun : theme === 'system' ? Monitor : Moon;
+
   return (
     <header
       data-tauri-drag-region
-      className="aurora-shell relative z-30 flex h-12 shrink-0 items-center justify-between border-b px-3.5"
+      className="studio-chrome relative z-30 flex h-11 shrink-0 items-center justify-between border-b px-3"
     >
-      {/* Left: Brand & Quick Media Import */}
-      <div className="flex items-center gap-3" data-tauri-drag-region>
-        <div className="flex items-center gap-2.5" data-tauri-drag-region>
-          <BrandLogo size={28} glow />
-          <div className="leading-tight" data-tauri-drag-region>
-            <span className="font-display text-sm font-bold tracking-wide text-white">
-              Min<span className="aurora-accent-text">Player</span>
-            </span>
-          </div>
+      {/* Left: Brand & Quiet Import Actions */}
+      <div className="flex items-center gap-2.5" data-tauri-drag-region>
+        <div className="flex items-center gap-2" data-tauri-drag-region>
+          <BrandLogo size={22} />
+          <span
+            className="font-display text-[13px] font-semibold tracking-tight text-[var(--text-primary)]"
+            data-tauri-drag-region
+          >
+            MinPlayer
+          </span>
         </div>
 
-        <div className="no-drag ml-1 hidden items-center gap-1.5 sm:flex">
+        <div className="mx-1 hidden h-3.5 w-px bg-[var(--border-subtle)] sm:block" />
+
+        <div className="no-drag hidden items-center gap-1 sm:flex">
           <button
             onClick={handleOpenFiles}
             title={t.titlebar.openFile}
-            className="aurora-pill flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs text-slate-200 hover:text-white"
+            className="studio-btn-ghost flex h-7 items-center gap-1.5 rounded-md px-2 text-xs"
           >
-            <Upload size={13} />
+            <Upload size={13} strokeWidth={1.75} />
             <span className="hidden lg:inline">{t.titlebar.openFile}</span>
           </button>
           <button
             onClick={handleAddFolder}
             title={t.titlebar.addFolder}
-            className="aurora-pill flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs text-slate-200 hover:text-white"
+            className="studio-btn-ghost flex h-7 items-center gap-1.5 rounded-md px-2 text-xs"
           >
-            <FolderPlus size={13} />
+            <FolderPlus size={13} strokeWidth={1.75} />
             <span className="hidden lg:inline">{t.titlebar.addFolder}</span>
           </button>
         </div>
       </div>
 
-      {/* Center: Command Palette Search Trigger */}
+      {/* Center: Calm Command Search Trigger */}
       <button
         onClick={() => setCommandPaletteOpen(true)}
-        className="no-drag aurora-pill group flex h-8 w-full max-w-md items-center justify-between rounded-xl px-3 text-xs text-slate-300/90 hover:text-white"
+        className="no-drag studio-input group flex h-7 w-full max-w-sm items-center justify-between rounded-lg px-2.5 text-xs text-[var(--text-muted)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-secondary)]"
       >
         <span className="flex items-center gap-2 truncate">
-          <Search size={13} className="text-slate-400 group-hover:text-white" />
+          <Search size={13} className="shrink-0 opacity-75" />
           <span className="truncate">{t.titlebar.searchPlaceholder}</span>
         </span>
-        <kbd className="font-mono-num ml-2 rounded-md border border-white/15 bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-300">
-          Ctrl K
-        </kbd>
+        <kbd className="studio-kbd ml-2 rounded px-1.5 py-0.5 text-[10px]">Ctrl K</kbd>
       </button>
 
-      {/* Right: Quick Aurora Tools & Window Controls */}
-      <div className="no-drag flex items-center gap-1">
+      {/* Right: Mode, Utilities & Native Window Controls */}
+      <div className="no-drag flex items-center gap-0.5">
         {(updateStatus === 'available' ||
           updateStatus === 'downloading' ||
           updateStatus === 'installing') &&
           availableUpdate && (
             <button
               onClick={() => setUpdateModalOpen(true)}
-              className="aurora-active-nav mr-1 flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white transition hover:brightness-110"
+              className="studio-active-pill mr-1 flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px]"
               title={t.titlebar.openUpdateDetails}
             >
-              <ArrowDownToLine size={12} className="text-[rgb(var(--aurora-1))]" />
+              <ArrowDownToLine size={12} />
               <span className="font-mono-num">
                 {updateStatus === 'downloading'
                   ? `${updateProgress.percent}%`
@@ -185,7 +187,7 @@ export function Titlebar() {
         {sleepRemaining && (
           <button
             onClick={() => setSleepTimerOpen(true)}
-            className="mr-1 flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-200"
+            className="mr-1 flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--warning-soft)] px-2 text-[11px] font-medium text-[var(--warning)]"
           >
             <Clock size={12} />
             <span className="font-mono-num">{sleepRemaining}</span>
@@ -195,63 +197,67 @@ export function Titlebar() {
         <button
           onClick={cycleTheme}
           title={t.titlebar.switchTheme}
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white"
+          className="studio-btn-ghost flex h-7 w-7 items-center justify-center rounded-md"
         >
-          <Palette size={15} />
+          <ThemeIcon size={14} strokeWidth={1.75} />
         </button>
 
         <button
           onClick={() => setSleepTimerOpen(true)}
           title={t.titlebar.sleepTimer}
-          className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-white/10 ${
-            sleepTimer.active ? 'text-amber-300' : 'text-slate-300 hover:text-white'
+          className={`studio-btn-ghost flex h-7 w-7 items-center justify-center rounded-md ${
+            sleepTimer.active ? 'text-[var(--warning)]' : ''
           }`}
         >
-          <Clock size={15} />
+          <Clock size={14} strokeWidth={1.75} />
         </button>
 
         <button
           onClick={handleToggleMini}
           title={t.titlebar.miniPlayer}
-          className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-white/10 ${
-            miniPlayerOpen ? 'bg-white/10 text-cyan-300' : 'text-slate-300 hover:text-white'
+          className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
+            miniPlayerOpen
+              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'studio-btn-ghost'
           }`}
         >
-          <PictureInPicture2 size={15} />
+          <PictureInPicture2 size={14} strokeWidth={1.75} />
         </button>
 
         <button
           onClick={toggleAlwaysOnTop}
           title={t.titlebar.pinTop}
-          className={`flex h-8 w-8 items-center justify-center rounded-lg transition hover:bg-white/10 ${
-            alwaysOnTop ? 'bg-white/10 text-cyan-300' : 'text-slate-300 hover:text-white'
+          className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
+            alwaysOnTop
+              ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+              : 'studio-btn-ghost'
           }`}
         >
-          <Pin size={14} />
+          <Pin size={13} strokeWidth={1.75} />
         </button>
 
-        <div className="mx-1.5 h-4 w-px bg-white/12" />
+        <div className="mx-1.5 h-3.5 w-px bg-[var(--border-subtle)]" />
 
         <button
           onClick={() => tauriApi.windowControls.minimize()}
           aria-label="Minimize"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white"
+          className="studio-btn-ghost flex h-7 w-8 items-center justify-center rounded-md"
         >
-          <Minus size={15} />
+          <Minus size={14} strokeWidth={1.75} />
         </button>
         <button
           onClick={() => tauriApi.windowControls.toggleMaximize()}
           aria-label="Maximize"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-white/10 hover:text-white"
+          className="studio-btn-ghost flex h-7 w-8 items-center justify-center rounded-md"
         >
-          <Maximize2 size={13} />
+          <Maximize2 size={12} strokeWidth={1.75} />
         </button>
         <button
           onClick={() => tauriApi.windowControls.close()}
           aria-label="Close"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 transition hover:bg-rose-500/80 hover:text-white"
+          className="flex h-7 w-8 items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-red-500/90 hover:text-white"
         >
-          <X size={15} />
+          <X size={14} strokeWidth={1.75} />
         </button>
       </div>
     </header>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { AudioWaveform, Power, RotateCcw, Sparkles } from 'lucide-react';
+import { AudioWaveform, Power, RotateCcw } from 'lucide-react';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUIStore } from '@/store/useUIStore';
 import {
@@ -16,9 +16,6 @@ interface VisualizerModeIconProps {
   className?: string;
 }
 
-/**
- * Crisp bespoke miniature vector silhouettes for each visualizer style.
- */
 export function VisualizerModeIcon({ mode, className = 'h-6 w-9' }: VisualizerModeIconProps) {
   switch (mode) {
     case 'prism_bars':
@@ -32,8 +29,6 @@ export function VisualizerModeIcon({ mode, className = 'h-6 w-9' }: VisualizerMo
           <rect x="27" y="9" width="3.2" height="8" rx="1.5" fill="currentColor" opacity="0.8" />
           <rect x="32" y="12" width="2.8" height="5" rx="1.4" fill="currentColor" opacity="0.6" />
           <line x1="1" y1="18.2" x2="35" y2="18.2" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1" />
-          <rect x="12" y="19" width="3.2" height="2.4" rx="1" fill="currentColor" opacity="0.32" />
-          <rect x="22" y="19" width="3.2" height="2" rx="1" fill="currentColor" opacity="0.28" />
         </svg>
       );
     case 'mirror_pulse':
@@ -52,26 +47,8 @@ export function VisualizerModeIcon({ mode, className = 'h-6 w-9' }: VisualizerMo
     case 'aurora_silk':
       return (
         <svg viewBox="0 0 36 22" fill="none" className={className} aria-hidden="true">
-          <path
-            d="M1 15C6 6 11 17 17 9C23 2 28 14 35 8"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-          />
-          <path
-            d="M1 17C8 11 13 6 20 13C26 19 30 11 35 13"
-            stroke="currentColor"
-            strokeOpacity="0.55"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-          />
-          <path
-            d="M2 19C9 15 16 14 23 17C28 19 32 16 35 16"
-            stroke="currentColor"
-            strokeOpacity="0.3"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-          />
+          <path d="M1 15C6 6 11 17 17 9C23 2 28 14 35 8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+          <path d="M1 17C8 11 13 6 20 13C26 19 30 11 35 13" stroke="currentColor" strokeOpacity="0.55" strokeWidth="1.6" strokeLinecap="round" />
         </svg>
       );
     case 'solar_halo':
@@ -98,40 +75,13 @@ export function VisualizerModeIcon({ mode, className = 'h-6 w-9' }: VisualizerMo
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-          <path
-            d="M1 11.5L6 11.5L9 7.5L13 15L17 6.5L21 15.5L25 8.5L29 13.5L35 11.5"
-            stroke="currentColor"
-            strokeOpacity="0.4"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
         </svg>
       );
     case 'orbital_rings':
       return (
         <svg viewBox="0 0 36 22" fill="none" className={className} aria-hidden="true">
           <ellipse cx="18" cy="11" rx="11" ry="6.2" stroke="currentColor" strokeWidth="1.6" />
-          <ellipse
-            cx="18"
-            cy="11"
-            rx="10.2"
-            ry="5.5"
-            transform="rotate(28 18 11)"
-            stroke="currentColor"
-            strokeOpacity="0.6"
-            strokeWidth="1.3"
-          />
-          <ellipse
-            cx="18"
-            cy="11"
-            rx="10.2"
-            ry="5.5"
-            transform="rotate(-28 18 11)"
-            stroke="currentColor"
-            strokeOpacity="0.45"
-            strokeWidth="1.3"
-          />
+          <ellipse cx="18" cy="11" rx="10.2" ry="5.5" transform="rotate(28 18 11)" stroke="currentColor" strokeOpacity="0.55" strokeWidth="1.3" />
           <circle cx="28.5" cy="11" r="1.5" fill="currentColor" />
         </svg>
       );
@@ -140,14 +90,10 @@ export function VisualizerModeIcon({ mode, className = 'h-6 w-9' }: VisualizerMo
         <svg viewBox="0 0 36 22" fill="none" className={className} aria-hidden="true">
           <line x1="8" y1="6" x2="17" y2="10" stroke="currentColor" strokeOpacity="0.35" strokeWidth="0.9" />
           <line x1="17" y1="10" x2="27" y2="6" stroke="currentColor" strokeOpacity="0.35" strokeWidth="0.9" />
-          <line x1="17" y1="10" x2="22" y2="16.5" stroke="currentColor" strokeOpacity="0.35" strokeWidth="0.9" />
           <circle cx="8" cy="6" r="1.8" fill="currentColor" opacity="0.8" />
-          <circle cx="17" cy="10" r="2.4" fill="currentColor" />
+          <circle cx="17" cy="10" r="2.3" fill="currentColor" />
           <circle cx="27" cy="6" r="1.7" fill="currentColor" opacity="0.85" />
-          <circle cx="22" cy="16.5" r="1.9" fill="currentColor" opacity="0.9" />
-          <circle cx="11" cy="16" r="1.2" fill="currentColor" opacity="0.55" />
-          <circle cx="31" cy="14" r="1.3" fill="currentColor" opacity="0.65" />
-          <circle cx="4" cy="12" r="1" fill="currentColor" opacity="0.45" />
+          <circle cx="22" cy="16.5" r="1.8" fill="currentColor" opacity="0.9" />
         </svg>
       );
     case 'led_matrix':
@@ -186,9 +132,7 @@ export function VisualizerModeIcon({ mode, className = 'h-6 w-9' }: VisualizerMo
 interface VisualizerPickerProps {
   open: boolean;
   onClose: () => void;
-  /** Optional trigger button ref so clicking the trigger cleanly toggles instead of close+reopen */
   triggerRef?: RefObject<HTMLElement | null>;
-  /** 'top' opens upward (for FloatingDock), 'bottom' opens downward (for NowPlaying top bar) */
   anchor?: 'top' | 'bottom';
   align?: 'left' | 'right';
 }
@@ -217,15 +161,11 @@ export function VisualizerPicker({
     lastActiveModeRef.current = visualizerMode;
   }
 
-  // Dismiss on outside click or Escape
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (
-        containerRef.current?.contains(target) ||
-        triggerRef?.current?.contains(target)
-      ) {
+      if (containerRef.current?.contains(target) || triggerRef?.current?.contains(target)) {
         return;
       }
       onClose();
@@ -253,8 +193,8 @@ export function VisualizerPicker({
         ? 'bottom-full right-0 mb-3'
         : 'bottom-full left-0 mb-3'
       : align === 'right'
-        ? 'top-full right-0 mt-2.5'
-        : 'top-full left-0 mt-2.5';
+        ? 'top-full right-0 mt-2'
+        : 'top-full left-0 mt-2';
 
   const isOff = visualizerMode === 'off';
 
@@ -263,23 +203,21 @@ export function VisualizerPicker({
       {open && (
         <motion.div
           ref={containerRef}
-          initial={{ opacity: 0, y: anchor === 'top' ? 10 : -10, scale: 0.96 }}
+          initial={{ opacity: 0, y: anchor === 'top' ? 8 : -8, scale: 0.98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: anchor === 'top' ? 8 : -8, scale: 0.96 }}
-          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-          className={`aurora-popover absolute z-50 w-[434px] max-w-[calc(100vw-24px)] overflow-hidden rounded-2xl p-4 shadow-2xl ${positionCls}`}
+          exit={{ opacity: 0, y: anchor === 'top' ? 6 : -6, scale: 0.98 }}
+          transition={{ duration: 0.14, ease: [0.2, 0, 0, 1] }}
+          className={`studio-popover absolute z-50 w-[420px] max-w-[calc(100vw-24px)] overflow-hidden rounded-xl p-4 ${positionCls}`}
         >
           {/* Header */}
-          <div className="mb-3 flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+          <div className="mb-3 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
             <div className="flex items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-white/10 text-[rgb(var(--aurora-1))]">
-                <Sparkles size={14} />
-              </div>
+              <AudioWaveform size={15} className="text-[var(--accent)]" />
               <div>
-                <h3 className="text-xs font-bold tracking-wide text-white">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
                   {t.player.visualizer}
                 </h3>
-                <p className="text-[10px] text-slate-400">
+                <p className="text-[10px] text-[var(--text-muted)]">
                   {t.player.visualizerStyles} (8)
                 </p>
               </div>
@@ -288,30 +226,28 @@ export function VisualizerPicker({
             <div className="flex items-center gap-1.5">
               <button
                 onClick={resetVisualizerSettings}
-                className="aurora-pill flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] text-slate-300 hover:text-white"
+                className="studio-btn-secondary flex h-6 items-center gap-1 rounded-md px-2 text-[10px]"
                 title={t.player.visualizerReset}
               >
-                <RotateCcw size={11} />
+                <RotateCcw size={10} />
                 {t.player.visualizerReset}
               </button>
               <button
-                onClick={() =>
-                  setVisualizerMode(isOff ? lastActiveModeRef.current : 'off')
-                }
-                className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                onClick={() => setVisualizerMode(isOff ? lastActiveModeRef.current : 'off')}
+                className={`flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] font-semibold transition ${
                   isOff
-                    ? 'border-white/12 bg-white/5 text-slate-400 hover:text-white'
-                    : 'border-emerald-400/35 bg-emerald-400/15 text-emerald-200 hover:bg-emerald-400/25'
+                    ? 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)]'
+                    : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
                 }`}
               >
-                <Power size={11} />
+                <Power size={10} />
                 {isOff ? t.player.visualizerTurnOff : t.player.visualizerTurnOn}
               </button>
             </div>
           </div>
 
-          {/* 8 Styles 2x4 Grid */}
-          <div className="grid grid-cols-2 gap-2">
+          {/* 8 Styles Grid */}
+          <div className="grid grid-cols-2 gap-1.5">
             {VISUALIZER_STYLES.map((style) => {
               const active = visualizerMode === style.id;
               return (
@@ -319,26 +255,26 @@ export function VisualizerPicker({
                   key={style.id}
                   onClick={() => setVisualizerMode(style.id)}
                   title={language === 'vi' ? style.descVi : style.descEn}
-                  className={`group flex items-center gap-2 rounded-xl border p-2 text-left transition ${
+                  className={`group flex items-center gap-2 rounded-lg border p-2 text-left transition ${
                     active
-                      ? 'aurora-active-nav text-white'
-                      : 'border-white/8 bg-white/[0.03] text-slate-300 hover:border-white/18 hover:bg-white/[0.08] hover:text-white'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   <div
-                    className={`flex h-8 w-10 shrink-0 items-center justify-center rounded-lg border transition ${
+                    className={`flex h-7 w-9 shrink-0 items-center justify-center rounded-md border ${
                       active
-                        ? 'border-[rgb(var(--aurora-1))/0.4] bg-white/12 text-[rgb(var(--aurora-1))]'
-                        : 'border-white/8 bg-slate-950/60 text-slate-400 group-hover:text-[rgb(var(--aurora-2))]'
+                        ? 'border-[var(--accent-border)] bg-[var(--bg-surface)] text-[var(--accent)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]'
                     }`}
                   >
-                    <VisualizerModeIcon mode={style.id} className="h-4.5 w-7" />
+                    <VisualizerModeIcon mode={style.id} className="h-4 w-6" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[11.5px] font-semibold leading-tight">
+                    <div className="truncate text-[11px] font-medium leading-tight">
                       {language === 'vi' ? style.nameVi : style.nameEn}
                     </div>
-                    <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                    <div className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">
                       {language === 'vi' ? style.tagVi : style.tagEn}
                     </div>
                   </div>
@@ -347,11 +283,13 @@ export function VisualizerPicker({
             })}
           </div>
 
-          {/* 6 Color Palettes */}
-          <div className="mt-3.5 border-t border-white/10 pt-3">
-            <div className="mb-2 flex items-center justify-between text-[11px]">
-              <span className="font-medium text-slate-300">{t.player.visualizerPalette}</span>
-              <span className="text-[10px] text-cyan-200/90">
+          {/* 6 Palettes */}
+          <div className="mt-3 border-t border-[var(--border-subtle)] pt-3">
+            <div className="mb-1.5 flex items-center justify-between text-[11px]">
+              <span className="font-medium text-[var(--text-secondary)]">
+                {t.player.visualizerPalette}
+              </span>
+              <span className="text-[10px] text-[var(--accent)]">
                 {(() => {
                   const p = VISUALIZER_PALETTES.find(
                     (x) => x.id === visualizerSettings.colorScheme,
@@ -367,14 +305,14 @@ export function VisualizerPicker({
                   <button
                     key={pal.id}
                     onClick={() => updateVisualizerSettings({ colorScheme: pal.id })}
-                    className={`flex items-center gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[11px] transition ${
+                    className={`flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[11px] transition ${
                       active
-                        ? 'aurora-active-nav font-semibold text-white'
-                        : 'border-white/8 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     <span
-                      className="h-3.5 w-3.5 shrink-0 rounded-full ring-1 ring-white/30"
+                      className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/15"
                       style={{ background: pal.previewGradient }}
                     />
                     <span className="truncate">
@@ -386,12 +324,12 @@ export function VisualizerPicker({
             </div>
           </div>
 
-          {/* Sensitivity & Smoothing Sliders */}
-          <div className="mt-3.5 grid grid-cols-2 gap-3 border-t border-white/10 pt-3">
+          {/* Sensitivity & Smoothing */}
+          <div className="mt-3 grid grid-cols-2 gap-3 border-t border-[var(--border-subtle)] pt-3">
             <div>
               <div className="mb-1 flex items-center justify-between text-[11px]">
-                <span className="text-slate-300">{t.player.visualizerSensitivity}</span>
-                <span className="font-mono-num text-[10px] text-cyan-200">
+                <span className="text-[var(--text-secondary)]">{t.player.visualizerSensitivity}</span>
+                <span className="font-mono-num text-[10px] text-[var(--accent)]">
                   {Math.round(visualizerSettings.sensitivity * 100)}%
                 </span>
               </div>
@@ -404,14 +342,14 @@ export function VisualizerPicker({
                 onChange={(e) =>
                   updateVisualizerSettings({ sensitivity: parseFloat(e.target.value) })
                 }
-                className="aurora-slider w-full"
+                className="studio-slider w-full"
               />
             </div>
 
             <div>
               <div className="mb-1 flex items-center justify-between text-[11px]">
-                <span className="text-slate-300">{t.player.visualizerSmoothing}</span>
-                <span className="font-mono-num text-[10px] text-cyan-200">
+                <span className="text-[var(--text-secondary)]">{t.player.visualizerSmoothing}</span>
+                <span className="font-mono-num text-[10px] text-[var(--accent)]">
                   {Math.round(visualizerSettings.smoothing * 100)}%
                 </span>
               </div>
@@ -424,7 +362,7 @@ export function VisualizerPicker({
                 onChange={(e) =>
                   updateVisualizerSettings({ smoothing: parseFloat(e.target.value) })
                 }
-                className="aurora-slider w-full"
+                className="studio-slider w-full"
               />
             </div>
           </div>

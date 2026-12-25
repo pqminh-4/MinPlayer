@@ -12,7 +12,6 @@ export function UpdateBanner() {
   const { cinemaOpen, language } = useUIStore();
   const t = getTranslations(language);
 
-  // Never interrupt fullscreen Cinema Stage; reappear cleanly when user exits Cinema
   const visible =
     status === 'available' &&
     Boolean(availableUpdate) &&
@@ -24,39 +23,31 @@ export function UpdateBanner() {
     <AnimatePresence>
       {visible && availableUpdate && (
         <motion.div
-          initial={{ opacity: 0, y: 24, scale: 0.95 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: 20, scale: 0.95 }}
-          transition={{ type: 'spring', stiffness: 320, damping: 26 }}
-          className="aurora-floating fixed right-4 bottom-24 z-45 w-[360px] max-w-[calc(100vw-32px)] overflow-hidden rounded-2xl p-4"
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 12 }}
+          transition={{ duration: 0.18 }}
+          className="studio-floating fixed right-4 bottom-24 z-45 w-[348px] max-w-[calc(100vw-32px)] overflow-hidden rounded-xl p-4"
         >
-          <div
-            className="pointer-events-none absolute -top-10 -right-10 h-28 w-28 rounded-full blur-[45px]"
-            style={{
-              background:
-                'radial-gradient(circle, rgba(var(--aurora-1) / 0.5), rgba(var(--aurora-3) / 0.25), transparent 72%)',
-            }}
-          />
-
-          <div className="relative z-10 flex items-start gap-3">
-            <BrandLogo size={42} glow />
+          <div className="flex items-start gap-3">
+            <BrandLogo size={36} />
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-white">
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
                   {t.updater.availableTitle}
                 </span>
                 <button
                   onClick={dismissBanner}
-                  className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                  className="studio-btn-ghost rounded p-1"
                   aria-label="Close update banner"
                 >
                   <X size={13} />
                 </button>
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-300">
+              <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
                 MinPlayer{' '}
-                <span className="font-mono-num font-semibold text-[rgb(var(--aurora-1))]">
+                <span className="font-mono-num font-semibold text-[var(--accent)]">
                   v{normalizeVersion(availableUpdate.version)}
                 </span>{' '}
                 {t.updater.readyToInstallText}
@@ -65,14 +56,14 @@ export function UpdateBanner() {
               <div className="mt-3 flex items-center gap-2">
                 <button
                   onClick={() => setModalOpen(true)}
-                  className="aurora-btn-primary flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs"
+                  className="studio-btn-primary flex h-7 items-center gap-1.5 rounded-md px-3 text-xs"
                 >
-                  <ArrowDownToLine size={13} />
+                  <ArrowDownToLine size={12} />
                   {t.updater.bannerCta}
                 </button>
                 <button
                   onClick={dismissBanner}
-                  className="aurora-pill rounded-xl px-3 py-1.5 text-xs text-slate-300 hover:text-white"
+                  className="studio-btn-secondary h-7 rounded-md px-2.5 text-xs"
                 >
                   {t.updater.remindLater}
                 </button>

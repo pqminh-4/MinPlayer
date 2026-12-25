@@ -34,36 +34,37 @@ export function SleepTimerModal() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={() => setSleepTimerOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 px-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4 backdrop-blur-[2px]"
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.94 }}
+            initial={{ opacity: 0, scale: 0.97 }}
             animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.94 }}
+            exit={{ opacity: 0, scale: 0.97 }}
+            transition={{ duration: 0.14 }}
             onClick={(e) => e.stopPropagation()}
-            className="aurora-floating w-full max-w-md rounded-3xl p-6"
+            className="studio-floating w-full max-w-md rounded-2xl p-5"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-400/15 text-amber-300">
-                  <Moon size={18} />
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--warning)]">
+                  <Moon size={16} />
                 </div>
                 <div>
-                  <h3 className="font-display text-base font-bold text-white">{t.sleep.title}</h3>
-                  <p className="text-[11px] text-slate-400">
-                    {t.sleep.subtitle}
-                  </p>
+                  <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+                    {t.sleep.title}
+                  </h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">{t.sleep.subtitle}</p>
                 </div>
               </div>
               <button
                 onClick={() => setSleepTimerOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+                className="studio-btn-ghost flex h-7 w-7 items-center justify-center rounded-md"
               >
-                <X size={16} />
+                <X size={15} />
               </button>
             </div>
 
-            <div className="mt-5 grid grid-cols-3 gap-2">
+            <div className="mt-4 grid grid-cols-3 gap-2">
               {PRESET_MINUTES.map((m) => (
                 <button
                   key={m}
@@ -72,10 +73,10 @@ export function SleepTimerModal() {
                     setSleepTimerOpen(false);
                     showToast(`${t.sleep.setMinutesToast} ${m} ${t.sleep.minutes}`, 'success');
                   }}
-                  className="aurora-pill flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-medium text-white"
+                  className="studio-btn-secondary flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs"
                 >
-                  <Clock size={13} className="text-[rgb(var(--aurora-1))]" />
-                  {m} {t.sleep.minutes}
+                  <Clock size={12} className="text-[var(--text-muted)]" />
+                  <span className="font-mono-num">{m}</span> {t.sleep.minutes}
                 </button>
               ))}
             </div>
@@ -86,7 +87,7 @@ export function SleepTimerModal() {
                 setSleepTimerOpen(false);
                 showToast(t.sleep.setEndOfTrackToast, 'success');
               }}
-              className="aurora-pill mt-3 w-full rounded-xl py-2.5 text-xs font-medium text-cyan-200"
+              className="studio-btn-secondary mt-2.5 w-full rounded-lg py-2 text-xs"
             >
               {t.sleep.endOfTrack}
             </button>
@@ -101,7 +102,7 @@ export function SleepTimerModal() {
                   showToast(`${t.sleep.setMinutesToast} ${val} ${t.sleep.minutes}`, 'success');
                 }
               }}
-              className="mt-3 flex gap-2"
+              className="mt-2.5 flex gap-2"
             >
               <input
                 type="number"
@@ -109,10 +110,10 @@ export function SleepTimerModal() {
                 max={600}
                 value={customMin}
                 onChange={(e) => setCustomMin(e.target.value)}
-                className="flex-1 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-xs text-white outline-none focus:border-cyan-400/50"
+                className="studio-input h-8 flex-1 rounded-lg px-3 text-xs"
                 placeholder={t.sleep.customPlaceholder}
               />
-              <button type="submit" className="aurora-btn-primary rounded-xl px-4 py-2 text-xs">
+              <button type="submit" className="studio-btn-primary h-8 rounded-lg px-4 text-xs">
                 {t.common.set}
               </button>
             </form>
@@ -124,7 +125,7 @@ export function SleepTimerModal() {
                   setSleepTimerOpen(false);
                   showToast(t.sleep.cancelledToast, 'info');
                 }}
-                className="mt-4 w-full rounded-xl border border-rose-400/35 bg-rose-500/15 py-2 text-xs font-medium text-rose-200 hover:bg-rose-500/25"
+                className="mt-3 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--danger-soft)] py-2 text-xs font-medium text-[var(--danger)] transition hover:opacity-90"
               >
                 {t.sleep.cancelTimer}
               </button>

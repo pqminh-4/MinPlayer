@@ -18,7 +18,7 @@ import { useUIStore } from '@/store/useUIStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUpdaterStore } from '@/store/useUpdaterStore';
-import { AURORA_THEMES } from '@/styles/themes';
+import { STUDIO_THEMES } from '@/styles/themes';
 import { tauriApi } from '@/lib/tauri';
 import { getTranslations } from '@/i18n/translations';
 import { GITHUB_REPO_SLUG, normalizeVersion } from '@/lib/updaterUtils';
@@ -32,14 +32,12 @@ export function SettingsPage() {
     setTheme,
     language,
     setLanguage,
-    glassBlur,
-    setGlassBlur,
-    auroraIntensity,
-    setAuroraIntensity,
     audioReactiveAurora,
     setAudioReactiveAurora,
     windowVibrancy,
     setWindowVibrancy,
+    lowSpec,
+    setLowSpec,
     minimizeToTray,
     setMinimizeToTray,
     tmdbApiKey,
@@ -78,7 +76,6 @@ export function SettingsPage() {
   const [localFfmpeg, setLocalFfmpeg] = useState(ffmpegPath);
   const locale = language === 'vi' ? 'vi-VN' : 'en-US';
 
-  // Keep local form inputs in sync when settings finish hydrating asynchronously
   useEffect(() => {
     setLocalTmdb(tmdbApiKey);
   }, [tmdbApiKey]);
@@ -123,51 +120,61 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="h-full space-y-6 overflow-y-auto px-6 pt-6 pb-32">
-      <div className="flex items-center gap-3.5">
-        <BrandLogo size={46} glow />
+    <div className="mx-auto h-full max-w-4xl space-y-6 overflow-y-auto px-7 pt-6 pb-32">
+      {/* Header */}
+      <div className="flex items-center gap-3.5 border-b border-[var(--border-subtle)] pb-5">
+        <BrandLogo size={40} />
         <div>
-          <h1 className="font-display text-2xl font-bold text-white">{t.settings.title}</h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            MinPlayer v{normalizeVersion(currentVersion)} • Tauri v2 + Rust Media Server + Aurora Frosted Glass
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            {t.settings.title}
+          </h1>
+          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+            MinPlayer <span className="font-mono-num">v{normalizeVersion(currentVersion)}</span> · Tauri v2 & Rust Media Engine
           </p>
         </div>
       </div>
 
-      {/* 1. Aurora Frosted Glass Appearance */}
-      <section className="aurora-card space-y-5 rounded-3xl p-6">
-        <div className="flex items-center gap-2.5">
-          <Palette size={18} className="text-[rgb(var(--aurora-1))]" />
-          <h2 className="font-display text-base font-bold text-white">{t.settings.appearance}</h2>
+      {/* 1. Appearance & Material */}
+      <section className="studio-card space-y-5 rounded-xl p-5">
+        <div className="flex items-center gap-2">
+          <Palette size={16} className="text-[var(--accent)]" />
+          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+            {t.settings.appearance}
+          </h2>
         </div>
 
-        {/* 6 Curated Themes */}
+        {/* Light / Dark / System Cards */}
         <div>
-          <label className="mb-2.5 block text-xs font-medium text-slate-300">
+          <label className="mb-2 block text-xs font-medium text-[var(--text-secondary)]">
             {t.settings.themeSelect}
           </label>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {AURORA_THEMES.map((th) => {
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {STUDIO_THEMES.map((th) => {
               const active = theme === th.id;
               return (
                 <button
                   key={th.id}
                   onClick={() => setTheme(th.id)}
-                  className={`flex items-center gap-3 rounded-2xl border p-3 text-left transition ${
+                  className={`flex items-center gap-3 rounded-xl border p-3 text-left transition ${
                     active
-                      ? 'aurora-active-nav'
-                      : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.07]'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
                   }`}
                 >
                   <div
-                    className="h-11 w-11 shrink-0 rounded-xl shadow-lg ring-1 ring-white/25"
-                    style={{ background: th.previewGradient }}
-                  />
+                    className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-black/15"
+                    style={{ background: th.swatchBg }}
+                  >
+                    <span
+                      className="absolute right-1.5 bottom-1.5 h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: th.swatchAccent }}
+                    />
+                  </div>
                   <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-white">
+                    <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
                       {language === 'vi' ? th.nameVi : th.nameEn}
                     </div>
-                    <div className="mt-0.5 line-clamp-2 text-[11px] text-slate-400">
+                    <div className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">
                       {language === 'vi' ? th.descriptionVi : th.descriptionEn}
                     </div>
                   </div>
@@ -177,84 +184,62 @@ export function SettingsPage() {
           </div>
         </div>
 
-        {/* Sliders & Toggles */}
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-          <div>
-            <div className="mb-1.5 flex justify-between text-xs">
-              <span className="text-slate-300">{t.settings.blurStrength}</span>
-              <span className="font-mono-num text-cyan-200">{glassBlur}px</span>
-            </div>
-            <input
-              type="range"
-              min={14}
-              max={44}
-              value={glassBlur}
-              onChange={(e) => setGlassBlur(parseInt(e.target.value, 10))}
-              className="aurora-slider w-full"
-            />
-          </div>
-
-          <div>
-            <div className="mb-1.5 flex justify-between text-xs">
-              <span className="text-slate-300">{t.settings.auroraGlow}</span>
-              <span className="font-mono-num text-cyan-200">
-                {Math.round(auroraIntensity * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0.3}
-              max={1.4}
-              step={0.05}
-              value={auroraIntensity}
-              onChange={(e) => setAuroraIntensity(parseFloat(e.target.value))}
-              className="aurora-slider w-full"
-            />
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <label className="flex cursor-pointer items-center justify-between rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs text-slate-200">
-            <span>{t.settings.audioReactive}</span>
-            <input
-              type="checkbox"
-              checked={audioReactiveAurora}
-              onChange={(e) => setAudioReactiveAurora(e.target.checked)}
-              className="h-4 w-4 accent-cyan-400"
-            />
-          </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs text-slate-200">
+        {/* Grouped Preference Toggles */}
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+          <label className="flex cursor-pointer items-center justify-between px-4 py-3 text-xs text-[var(--text-primary)]">
             <span>{t.settings.windowVibrancy}</span>
             <input
               type="checkbox"
               checked={windowVibrancy}
               onChange={(e) => setWindowVibrancy(e.target.checked)}
-              className="h-4 w-4 accent-cyan-400"
+              className="h-4 w-4 accent-[var(--accent-solid)]"
             />
           </label>
-          <label className="flex cursor-pointer items-center justify-between rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs text-slate-200">
+          <label className="flex cursor-pointer items-center justify-between px-4 py-3 text-xs text-[var(--text-primary)]">
+            <span>
+              {language === 'vi'
+                ? 'Chế độ máy yếu / Giảm hiệu ứng chuyển động & Mica'
+                : 'Low-Spec Mode / Reduce motion & Mica effects'}
+            </span>
+            <input
+              type="checkbox"
+              checked={lowSpec}
+              onChange={(e) => setLowSpec(e.target.checked)}
+              className="h-4 w-4 accent-[var(--accent-solid)]"
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between px-4 py-3 text-xs text-[var(--text-primary)]">
+            <span>{t.settings.audioReactive}</span>
+            <input
+              type="checkbox"
+              checked={audioReactiveAurora}
+              onChange={(e) => setAudioReactiveAurora(e.target.checked)}
+              className="h-4 w-4 accent-[var(--accent-solid)]"
+            />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between px-4 py-3 text-xs text-[var(--text-primary)]">
             <span>{t.settings.systemTray}</span>
             <input
               type="checkbox"
               checked={minimizeToTray}
               onChange={(e) => setMinimizeToTray(e.target.checked)}
-              className="h-4 w-4 accent-cyan-400"
+              className="h-4 w-4 accent-[var(--accent-solid)]"
             />
           </label>
-          <div className="flex items-center justify-between rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs text-slate-200">
+          <div className="flex items-center justify-between px-4 py-2.5 text-xs text-[var(--text-primary)]">
             <span className="flex items-center gap-2">
-              <Globe size={14} className="text-cyan-300" />
+              <Globe size={14} className="text-[var(--text-muted)]" />
               {t.settings.language}
             </span>
-            <div className="flex gap-1">
+            <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
               {(['vi', 'en'] as const).map((code) => (
                 <button
                   key={code}
                   onClick={() => setLanguage(code)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold uppercase ${
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold uppercase transition ${
                     language === code
-                      ? 'aurora-active-nav text-white'
-                      : 'bg-white/5 text-slate-400 hover:text-white'
+                      ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                   }`}
                 >
                   {code}
@@ -264,16 +249,16 @@ export function SettingsPage() {
           </div>
         </div>
 
-        {/* Aurora Visualizer Defaults */}
-        <div className="space-y-3.5 border-t border-white/10 pt-5">
+        {/* Visualizer Defaults */}
+        <div className="space-y-3.5 border-t border-[var(--border-subtle)] pt-4">
           <div>
-            <div className="mb-2.5 flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-300">
+            <div className="mb-2 flex items-center justify-between text-xs">
+              <span className="font-medium text-[var(--text-secondary)]">
                 {t.settings.visualizerDefaultStyle}
               </span>
               <button
                 onClick={() => setVisualizerMode(visualizerMode === 'off' ? 'aurora_silk' : 'off')}
-                className="text-[11px] text-cyan-200 hover:underline"
+                className="text-[11px] font-medium text-[var(--accent)] hover:underline"
               >
                 {visualizerMode === 'off' ? t.player.visualizerTurnOn : t.player.visualizerTurnOff}
               </button>
@@ -285,23 +270,23 @@ export function SettingsPage() {
                   <button
                     key={style.id}
                     onClick={() => setVisualizerMode(style.id)}
-                    className={`flex items-center gap-2.5 rounded-2xl border p-2.5 text-left transition ${
+                    className={`flex items-center gap-2 rounded-lg border p-2 text-left transition ${
                       active
-                        ? 'aurora-active-nav text-white'
-                        : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07] hover:text-white'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     <VisualizerModeIcon
                       mode={style.id}
-                      className={`h-5 w-7 shrink-0 ${
-                        active ? 'text-[rgb(var(--aurora-1))]' : 'text-slate-400'
+                      className={`h-4 w-6 shrink-0 ${
+                        active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
                       }`}
                     />
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-semibold">
+                      <div className="truncate text-[11.5px] font-medium">
                         {language === 'vi' ? style.nameVi : style.nameEn}
                       </div>
-                      <div className="truncate text-[10px] text-slate-400">
+                      <div className="truncate text-[10px] text-[var(--text-muted)]">
                         {language === 'vi' ? style.tagVi : style.tagEn}
                       </div>
                     </div>
@@ -312,24 +297,24 @@ export function SettingsPage() {
           </div>
 
           <div>
-            <label className="mb-2 block text-xs font-medium text-slate-300">
+            <label className="mb-2 block text-xs font-medium text-[var(--text-secondary)]">
               {t.settings.visualizerDefaultPalette}
             </label>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5">
               {VISUALIZER_PALETTES.map((pal) => {
                 const active = visualizerSettings.colorScheme === pal.id;
                 return (
                   <button
                     key={pal.id}
                     onClick={() => updateVisualizerSettings({ colorScheme: pal.id })}
-                    className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition ${
+                    className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition ${
                       active
-                        ? 'aurora-active-nav font-semibold text-white'
-                        : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     <span
-                      className="h-3.5 w-3.5 rounded-full ring-1 ring-white/30"
+                      className="h-3 w-3 rounded-full ring-1 ring-black/15"
                       style={{ background: pal.previewGradient }}
                     />
                     {language === 'vi' ? pal.nameVi : pal.nameEn}
@@ -342,17 +327,17 @@ export function SettingsPage() {
       </section>
 
       {/* 2. Local Library Folders */}
-      <section className="aurora-card space-y-4 rounded-3xl p-6">
+      <section className="studio-card space-y-4 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="font-display text-base font-bold text-white">
+          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
             {t.settings.libraryFolders}
           </h2>
           <div className="flex flex-wrap gap-2">
             <button
               onClick={() => void handleAddFolder('mixed')}
-              className="aurora-btn-primary flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs"
+              className="studio-btn-primary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs"
             >
-              <FolderPlus size={14} />
+              <FolderPlus size={13} />
               {t.settings.addFolderBtn}
             </button>
             <button
@@ -363,30 +348,30 @@ export function SettingsPage() {
                   )
                   .catch((e) => showToast(String(e), 'error'))
               }
-              className="aurora-pill flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs text-slate-200"
+              className="studio-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs"
             >
-              <RefreshCw size={14} />
+              <RefreshCw size={13} />
               {t.settings.rescanAll}
             </button>
           </div>
         </div>
 
         {folders.length === 0 ? (
-          <p className="text-xs text-slate-400">{t.settings.noFoldersLinked}</p>
+          <p className="text-xs text-[var(--text-muted)]">{t.settings.noFoldersLinked}</p>
         ) : (
-          <div className="space-y-2">
+          <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
             {folders.map((f) => (
               <div
                 key={f.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] px-4 py-2.5 text-xs"
+                className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs"
               >
                 <div className="min-w-0">
-                  <div className="truncate font-medium text-white">{f.path}</div>
-                  <div className="text-[11px] text-slate-400 uppercase">{f.kind}</div>
+                  <div className="truncate font-medium text-[var(--text-primary)]">{f.path}</div>
+                  <div className="text-[10px] text-[var(--text-muted)] uppercase">{f.kind}</div>
                 </div>
                 <button
                   onClick={() => void handleRemoveFolder(f.id)}
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                  className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                   title={t.settings.removeFolder}
                 >
                   <Trash2 size={14} />
@@ -398,36 +383,38 @@ export function SettingsPage() {
       </section>
 
       {/* 3. Playback Engine, FFmpeg & TMDB */}
-      <section className="aurora-card space-y-4 rounded-3xl p-6">
-        <div className="flex items-center gap-2.5">
-          <Cpu size={18} className="text-[rgb(var(--aurora-2))]" />
-          <h2 className="font-display text-base font-bold text-white">
+      <section className="studio-card space-y-4 rounded-xl p-5">
+        <div className="flex items-center gap-2">
+          <Cpu size={16} className="text-[var(--accent)]" />
+          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
             {t.settings.playbackEngine}
           </h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3 text-xs">
           {serverInfo?.ffmpegAvailable ? (
-            <CheckCircle2 size={16} className="text-emerald-400" />
+            <CheckCircle2 size={15} className="text-[var(--accent)]" />
           ) : (
-            <XCircle size={16} className="text-rose-400" />
+            <XCircle size={15} className="text-[var(--danger)]" />
           )}
           <div className="min-w-0 flex-1">
-            <div className="font-medium text-white">
+            <div className="font-medium text-[var(--text-primary)]">
               {serverInfo?.ffmpegAvailable
                 ? serverInfo.ffmpegVersion || 'FFmpeg Ready'
                 : t.settings.ffmpegNotFound}
             </div>
-            <div className="text-[11px] text-slate-400">
-              {t.settings.hwAccel}: {serverInfo?.hwEncoder || t.settings.swFallback} • Local Media Engine:{' '}
-              <span className="font-mono-num text-cyan-200">{serverInfo?.baseUrl || 'Preview'}</span>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              {t.settings.hwAccel}: {serverInfo?.hwEncoder || t.settings.swFallback} · Local Engine:{' '}
+              <span className="font-mono-num text-[var(--text-secondary)]">
+                {serverInfo?.baseUrl || 'Preview'}
+              </span>
             </div>
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
-            <label className="mb-1.5 block text-xs text-slate-300">
+            <label className="mb-1.5 block text-xs text-[var(--text-secondary)]">
               {t.settings.ffmpegCustomPathLabel}
             </label>
             <div className="flex gap-2">
@@ -435,11 +422,11 @@ export function SettingsPage() {
                 value={localFfmpeg}
                 onChange={(e) => setLocalFfmpeg(e.target.value)}
                 placeholder="C:\ffmpeg\bin\ffmpeg.exe"
-                className="min-w-0 flex-1 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-xs text-white outline-none focus:border-cyan-400/50"
+                className="studio-input h-8 min-w-0 flex-1 rounded-lg px-2.5 text-xs"
               />
               <button
                 onClick={() => void handleSaveFfmpeg()}
-                className="aurora-pill rounded-xl px-3.5 py-2 text-xs text-cyan-200"
+                className="studio-btn-secondary h-8 rounded-lg px-3 text-xs"
               >
                 {t.common.apply}
               </button>
@@ -447,21 +434,23 @@ export function SettingsPage() {
           </div>
 
           <div>
-            <label className="mb-1.5 block text-xs text-slate-300">{t.settings.tmdbLabel}</label>
+            <label className="mb-1.5 block text-xs text-[var(--text-secondary)]">
+              {t.settings.tmdbLabel}
+            </label>
             <div className="flex gap-2">
               <input
                 type="password"
                 value={localTmdb}
                 onChange={(e) => setLocalTmdb(e.target.value)}
                 placeholder={t.settings.tmdbPlaceholder}
-                className="min-w-0 flex-1 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-xs text-white outline-none focus:border-cyan-400/50"
+                className="studio-input h-8 min-w-0 flex-1 rounded-lg px-2.5 text-xs"
               />
               <button
                 onClick={() => {
                   setTmdbApiKey(localTmdb.trim());
                   showToast(t.settings.tmdbSaved, 'success');
                 }}
-                className="aurora-pill rounded-xl px-3.5 py-2 text-xs text-cyan-200"
+                className="studio-btn-secondary h-8 rounded-lg px-3 text-xs"
               >
                 {t.common.save}
               </button>
@@ -471,8 +460,8 @@ export function SettingsPage() {
 
         <div>
           <div className="mb-1.5 flex justify-between text-xs">
-            <span className="text-slate-300">{t.settings.crossfadeLabel}</span>
-            <span className="font-mono-num text-cyan-200">{crossfadeSeconds}s</span>
+            <span className="text-[var(--text-secondary)]">{t.settings.crossfadeLabel}</span>
+            <span className="font-mono-num font-medium text-[var(--accent)]">{crossfadeSeconds}s</span>
           </div>
           <input
             type="range"
@@ -480,50 +469,50 @@ export function SettingsPage() {
             max={12}
             value={crossfadeSeconds}
             onChange={(e) => setCrossfadeSeconds(parseInt(e.target.value, 10))}
-            className="aurora-slider w-full max-w-md"
+            className="studio-slider w-full max-w-md"
           />
         </div>
       </section>
 
-      {/* 4. Application Auto-Update (GitHub Releases + Ed25519) */}
-      <section className="aurora-card space-y-4 rounded-3xl p-6">
+      {/* 4. Auto-Update */}
+      <section className="studio-card space-y-4 rounded-xl p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <ArrowDownToLine size={18} className="text-[rgb(var(--aurora-1))]" />
-            <h2 className="font-display text-base font-bold text-white">
+          <div className="flex items-center gap-2">
+            <ArrowDownToLine size={16} className="text-[var(--accent)]" />
+            <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
               {t.updater.sectionTitle}
             </h2>
           </div>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] text-emerald-200">
+          <span className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]">
             <ShieldCheck size={12} />
             {t.updater.verifiedBadge}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3 text-xs">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-slate-400">{t.updater.currentVersion}:</span>
-              <span className="font-mono-num rounded-md bg-white/10 px-2 py-0.5 font-semibold text-white">
+              <span className="text-[var(--text-muted)]">{t.updater.currentVersion}:</span>
+              <span className="font-mono-num rounded bg-[var(--bg-subtle)] px-2 py-0.5 font-semibold text-[var(--text-primary)]">
                 v{normalizeVersion(currentVersion)}
               </span>
               {updaterStatus === 'available' && availableUpdate ? (
                 <button
                   onClick={() => setUpdateModalOpen(true)}
-                  className="aurora-active-nav font-mono-num rounded-full px-2.5 py-0.5 text-[11px] font-semibold text-cyan-200"
+                  className="studio-active-pill font-mono-num rounded-md px-2 py-0.5 text-[11px]"
                 >
                   {t.updater.newVersionPill} v{normalizeVersion(availableUpdate.version)} →
                 </button>
               ) : updaterStatus === 'up_to_date' ? (
-                <span className="text-emerald-300">• {t.updater.upToDate}</span>
+                <span className="text-[var(--accent)]">· {t.updater.upToDate}</span>
               ) : null}
             </div>
-            <div className="text-[11px] text-slate-400">
+            <div className="text-[11px] text-[var(--text-muted)]">
               {t.updater.sourceLabel}:{' '}
-              <span className="font-mono-num text-cyan-200">
+              <span className="font-mono-num text-[var(--text-secondary)]">
                 github.com/{GITHUB_REPO_SLUG}
               </span>{' '}
-              • {t.updater.lastChecked}:{' '}
+              · {t.updater.lastChecked}:{' '}
               {lastCheckedAt ? new Date(lastCheckedAt).toLocaleString(locale) : t.updater.neverChecked}
             </div>
           </div>
@@ -532,12 +521,12 @@ export function SettingsPage() {
             <button
               onClick={() => void checkForUpdates({ silent: false })}
               disabled={updaterStatus === 'checking'}
-              className="aurora-btn-primary flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-xs disabled:opacity-50"
+              className="studio-btn-primary flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 text-xs disabled:opacity-50"
             >
               {updaterStatus === 'checking' ? (
-                <Loader2 size={14} className="animate-spin" />
+                <Loader2 size={13} className="animate-spin" />
               ) : (
-                <RefreshCw size={14} />
+                <RefreshCw size={13} />
               )}
               {updaterStatus === 'checking' ? t.updater.checking : t.updater.checkNow}
             </button>
@@ -545,7 +534,7 @@ export function SettingsPage() {
             {import.meta.env.DEV && (
               <button
                 onClick={triggerSimulatedUpdate}
-                className="aurora-pill flex items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs text-amber-200 hover:text-white"
+                className="studio-btn-secondary flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs"
               >
                 <FlaskConical size={13} />
                 {t.updater.simulateDev}
@@ -555,20 +544,20 @@ export function SettingsPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <label className="flex flex-1 cursor-pointer items-center justify-between rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 text-xs text-slate-200">
+          <label className="flex flex-1 cursor-pointer items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3 text-xs text-[var(--text-primary)]">
             <span>{t.updater.autoCheckLabel}</span>
             <input
               type="checkbox"
               checked={autoCheckEnabled}
               onChange={(e) => setAutoCheckEnabled(e.target.checked)}
-              className="ml-3 h-4 w-4 accent-cyan-400"
+              className="ml-3 h-4 w-4 accent-[var(--accent-solid)]"
             />
           </label>
 
           {skippedVersion && (
             <button
               onClick={clearSkippedVersion}
-              className="aurora-pill whitespace-nowrap rounded-xl px-3.5 py-2.5 text-xs text-slate-300 hover:text-white"
+              className="studio-btn-secondary h-9 whitespace-nowrap rounded-lg px-3 text-xs"
             >
               {t.updater.clearSkipped} (v{normalizeVersion(skippedVersion)})
             </button>
@@ -576,11 +565,11 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* 5. Keyboard Shortcuts Reference */}
-      <section className="aurora-card rounded-3xl p-6">
-        <div className="mb-4 flex items-center gap-2">
-          <Keyboard size={17} className="text-[rgb(var(--aurora-3))]" />
-          <h2 className="font-display text-base font-bold text-white">
+      {/* 5. Keyboard Shortcuts */}
+      <section className="studio-card rounded-xl p-5">
+        <div className="mb-3.5 flex items-center gap-2">
+          <Keyboard size={16} className="text-[var(--text-muted)]" />
+          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
             {t.settings.shortcutsTitle}
           </h2>
         </div>
@@ -602,12 +591,10 @@ export function SettingsPage() {
           ].map(([key, desc]) => (
             <div
               key={key}
-              className="flex items-center justify-between rounded-xl border border-white/8 bg-white/[0.03] px-3 py-2"
+              className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2"
             >
-              <span className="text-slate-300">{desc}</span>
-              <kbd className="font-mono-num rounded-md border border-white/15 bg-white/8 px-2 py-0.5 text-[10px] text-cyan-200">
-                {key}
-              </kbd>
+              <span className="text-[var(--text-secondary)]">{desc}</span>
+              <kbd className="studio-kbd rounded px-1.5 py-0.5 text-[10px]">{key}</kbd>
             </div>
           ))}
         </div>

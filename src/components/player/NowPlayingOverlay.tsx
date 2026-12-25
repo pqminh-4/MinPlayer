@@ -14,7 +14,6 @@ import {
   SkipBack,
   SkipForward,
   Sliders,
-  Sparkles,
 } from 'lucide-react';
 import { useUIStore } from '@/store/useUIStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
@@ -31,7 +30,7 @@ import { formatTime, isLosslessTrack } from '@/lib/format';
 import { getTranslations } from '@/i18n/translations';
 
 export function NowPlayingOverlay() {
-  const { nowPlayingOpen, setNowPlayingOpen, setEqOpen, commandPaletteOpen, language } =
+  const { nowPlayingOpen, setNowPlayingOpen, setEqOpen, commandPaletteOpen, language, lowSpec } =
     useUIStore();
   const t = getTranslations(language);
   const {
@@ -72,12 +71,10 @@ export function NowPlayingOverlay() {
       : activeStyleMeta.nameEn
     : t.player.visualizerTurnOff;
 
-  // Close picker whenever overlay closes
   useEffect(() => {
     if (!nowPlayingOpen) setPickerOpen(false);
   }, [nowPlayingOpen]);
 
-  // Now Playing keyboard shortcuts: V = toggle Stage layout, B = cycle visualizer style
   useEffect(() => {
     if (!nowPlayingOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -104,35 +101,33 @@ export function NowPlayingOverlay() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [nowPlayingOpen, commandPaletteOpen, updateVisualizerSettings, cycleVisualizerMode]);
 
-  // Zero-rerender bass-reactive breathing pulse on the album artwork / vinyl disc
-  const handleEnergyFrame = useCallback((bass: number, beat: number) => {
-    const el = artworkPulseRef.current;
-    if (!el) return;
-    if (bass < 0.005 && beat < 0.005) {
-      el.style.transform = 'scale(1)';
-      return;
-    }
-    const scale = 1 + bass * 0.028 + beat * 0.026;
-    el.style.transform = `scale(${scale.toFixed(4)})`;
-  }, []);
+  const handleEnergyFrame = useCallback(
+    (bass: number, beat: number) => {
+      const el = artworkPulseRef.current;
+      if (!el) return;
+      if (lowSpec || (bass < 0.005 && beat < 0.005)) {
+        el.style.transform = 'scale(1)';
+        return;
+      }
+      const scale = 1 + bass * 0.018 + beat * 0.016;
+      el.style.transform = `scale(${scale.toFixed(4)})`;
+    },
+    [lowSpec],
+  );
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
   const renderTransport = (compactWidth = false) => (
     <div className={`w-full space-y-3 ${compactWidth ? 'max-w-md' : 'max-w-2xl'}`}>
       <div className="flex items-center gap-3">
-        <span className="font-mono-num w-11 text-right text-xs text-slate-300">
+        <span className="font-mono-num w-11 text-right text-xs text-[var(--text-muted)]">
           {formatTime(currentTime)}
         </span>
         <div className="relative flex flex-1 items-center">
-          <div className="pointer-events-none absolute inset-x-0 h-[5px] overflow-hidden rounded-full bg-white/14">
+          <div className="pointer-events-none absolute inset-x-0 h-[4px] overflow-hidden rounded-full bg-[var(--border-strong)]">
             <div
-              className="h-full rounded-full transition-[width] duration-100"
-              style={{
-                width: `${progressPct}%`,
-                background:
-                  'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
-              }}
+              className="h-full rounded-full bg-[var(--accent-solid)] transition-[width] duration-100"
+              style={{ width: `${progressPct}%` }}
             />
           </div>
           <input
@@ -142,10 +137,10 @@ export function NowPlayingOverlay() {
             step={0.1}
             value={Math.min(duration || 1, currentTime)}
             onChange={(e) => seek(parseFloat(e.target.value))}
-            className="aurora-slider relative z-10 w-full"
+            className="studio-slider relative z-10 w-full"
           />
         </div>
-        <span className="font-mono-num w-11 text-xs text-slate-400">
+        <span className="font-mono-num w-11 text-xs text-[var(--text-muted)]">
           {duration > 0 ? formatTime(duration) : 'LIVE'}
         </span>
       </div>
@@ -153,66 +148,74 @@ export function NowPlayingOverlay() {
       <div className="flex items-center justify-center gap-5">
         <button
           onClick={toggleShuffle}
-          className={shuffle ? 'text-[rgb(var(--aurora-1))]' : 'text-slate-400 hover:text-white'}
+          className={
+            shuffle
+              ? 'text-[var(--accent)]'
+              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+          }
           title={t.player.shuffleTooltip}
         >
-          <Shuffle size={18} />
+          <Shuffle size={17} />
         </button>
         <button
           onClick={() => void playPrev()}
-          className="rounded-full p-2 text-white transition hover:bg-white/10"
+          className="studio-btn-ghost rounded-full p-2"
           title={t.player.prevTooltip}
         >
-          <SkipBack size={22} fill="currentColor" />
+          <SkipBack size={20} fill="currentColor" />
         </button>
         <button
           onClick={() => void togglePlay()}
-          className="aurora-btn-primary flex h-13 w-13 items-center justify-center rounded-full"
+          className="studio-btn-primary flex h-12 w-12 items-center justify-center rounded-full"
           title={t.player.playPauseTooltip}
         >
           {isPlaying ? (
-            <Pause size={24} fill="currentColor" />
+            <Pause size={21} fill="currentColor" />
           ) : (
-            <Play size={24} fill="currentColor" className="ml-0.5" />
+            <Play size={21} fill="currentColor" className="ml-0.5" />
           )}
         </button>
         <button
           onClick={() => void playNext(false)}
-          className="rounded-full p-2 text-white transition hover:bg-white/10"
+          className="studio-btn-ghost rounded-full p-2"
           title={t.player.nextTooltip}
         >
-          <SkipForward size={22} fill="currentColor" />
+          <SkipForward size={20} fill="currentColor" />
         </button>
         <button
           onClick={cycleRepeat}
-          className={repeat !== 'off' ? 'text-[rgb(var(--aurora-1))]' : 'text-slate-400 hover:text-white'}
+          className={
+            repeat !== 'off'
+              ? 'text-[var(--accent)]'
+              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+          }
           title={`${t.player.repeatTooltip}: ${repeat}`}
         >
-          {repeat === 'one' ? <Repeat1 size={18} /> : <Repeat size={18} />}
+          {repeat === 'one' ? <Repeat1 size={17} /> : <Repeat size={17} />}
         </button>
       </div>
     </div>
   );
 
-  const renderSpecsPills = (item: NonNullable<typeof liveItem>) => (
+  const renderSpecs = (item: NonNullable<typeof liveItem>) => (
     <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
       {item.audioCodec && (
-        <span className="aurora-pill font-mono-num rounded-full px-2.5 py-0.5 text-cyan-200 uppercase">
+        <span className="font-mono-num rounded border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[var(--text-secondary)] uppercase">
           {item.audioCodec}
         </span>
       )}
       {isLosslessTrack(item) && (
-        <span className="rounded-full border border-cyan-400/40 bg-cyan-400/15 px-2.5 py-0.5 font-semibold text-cyan-200">
+        <span className="rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 font-medium text-[var(--accent)]">
           Lossless Hi-Res
         </span>
       )}
       {item.sampleRate && (
-        <span className="aurora-pill font-mono-num rounded-full px-2.5 py-0.5 text-slate-300">
+        <span className="font-mono-num rounded border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[var(--text-muted)]">
           {(item.sampleRate / 1000).toFixed(1)} kHz
         </span>
       )}
       {item.bitrate && (
-        <span className="aurora-pill font-mono-num rounded-full px-2.5 py-0.5 text-slate-300">
+        <span className="font-mono-num rounded border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2 py-0.5 text-[var(--text-muted)]">
           {item.bitrate} kbps
         </span>
       )}
@@ -223,15 +226,14 @@ export function NowPlayingOverlay() {
     <AnimatePresence>
       {nowPlayingOpen && liveItem && (
         <motion.div
-          initial={{ opacity: 0, y: 40 }}
+          initial={{ opacity: 0, y: 24 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: 40 }}
-          transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
-          className="fixed inset-x-0 top-12 bottom-0 z-35 flex flex-col overflow-hidden bg-[#050814]/84 backdrop-blur-3xl"
+          exit={{ opacity: 0, y: 24 }}
+          transition={{ duration: 0.22, ease: [0.2, 0, 0, 1] }}
+          className="fixed inset-x-0 top-11 bottom-0 z-35 flex flex-col overflow-hidden bg-[var(--bg-canvas)]"
         >
-          {/* Full-bleed Ambient Cosmic Visualizer layer when Nebula Field is selected */}
-          {isAmbient && (
-            <div className="pointer-events-none absolute inset-0 z-0">
+          {isAmbient && !lowSpec && (
+            <div className="pointer-events-none absolute inset-0 z-0 opacity-65">
               <AudioVisualizer
                 mode="nebula_particles"
                 isPlaying={isPlaying}
@@ -246,24 +248,23 @@ export function NowPlayingOverlay() {
           )}
 
           {/* Top Bar */}
-          <div className="relative z-20 flex items-center justify-between gap-3 px-6 py-3.5 sm:px-8">
+          <div className="relative z-20 flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-6 py-3 sm:px-8">
             <button
               onClick={() => setNowPlayingOpen(false)}
-              className="aurora-pill flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-medium text-slate-200 hover:text-white"
+              className="studio-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs"
             >
-              <ChevronDown size={16} />
+              <ChevronDown size={15} />
               {t.common.collapse}
             </button>
 
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {/* Split Lyrics vs Full Visualizer Stage Toggle */}
-              <div className="aurora-pill flex items-center rounded-xl p-0.5 text-xs">
+              <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5 text-xs">
                 <button
                   onClick={() => updateVisualizerSettings({ stageLayout: 'split' })}
-                  className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition ${
+                  className={`flex h-7 items-center gap-1.5 rounded-md px-2.5 transition ${
                     !isStage
-                      ? 'aurora-active-nav font-semibold text-white'
-                      : 'text-slate-400 hover:text-white'
+                      ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                   title={t.player.visualizerSplit}
                 >
@@ -272,10 +273,10 @@ export function NowPlayingOverlay() {
                 </button>
                 <button
                   onClick={() => updateVisualizerSettings({ stageLayout: 'stage' })}
-                  className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition ${
+                  className={`flex h-7 items-center gap-1.5 rounded-md px-2.5 transition ${
                     isStage
-                      ? 'aurora-active-nav font-semibold text-white'
-                      : 'text-slate-400 hover:text-white'
+                      ? 'bg-[var(--bg-surface)] font-medium text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                   title={t.player.visualizerStageTooltip}
                 >
@@ -284,25 +285,21 @@ export function NowPlayingOverlay() {
                 </button>
               </div>
 
-              {/* Visualizer Style Picker Trigger */}
               <div className="relative">
                 <button
                   ref={pickerBtnRef}
                   onClick={() => setPickerOpen((v) => !v)}
-                  className={`flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                  className={`flex h-8 items-center gap-2 rounded-lg border px-2.5 text-xs font-medium transition ${
                     pickerOpen || visualizerMode !== 'off'
-                      ? 'aurora-active-nav text-white'
-                      : 'border-white/12 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
+                      : 'studio-btn-secondary'
                   }`}
                   title={t.player.visualizerModeTooltip}
                 >
-                  <VisualizerModeIcon
-                    mode={visualizerMode}
-                    className="h-4 w-6 text-[rgb(var(--aurora-1))]"
-                  />
-                  <span className="max-w-[130px] truncate">{activeStyleLabel}</span>
+                  <VisualizerModeIcon mode={visualizerMode} className="h-4 w-5 text-[var(--accent)]" />
+                  <span className="max-w-[125px] truncate">{activeStyleLabel}</span>
                   <ChevronDown
-                    size={13}
+                    size={12}
                     className={`opacity-70 transition-transform ${pickerOpen ? 'rotate-180' : ''}`}
                   />
                 </button>
@@ -316,28 +313,23 @@ export function NowPlayingOverlay() {
                 />
               </div>
 
-              {/* EQ Drawer Trigger */}
               <button
                 onClick={() => setEqOpen(true)}
-                className="aurora-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs text-slate-200 hover:text-white"
+                className="studio-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs"
               >
-                <Sliders size={14} />
+                <Sliders size={13} />
                 EQ
               </button>
             </div>
           </div>
 
-          {/* Main Stage Body */}
+          {/* Main Stage */}
           {isStage ? (
-            /* =========================================================
-               FULL VISUALIZER STAGE MODE
-               ========================================================= */
-            <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-between px-6 pb-6 sm:px-12">
+            <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-between px-6 py-6 sm:px-12">
               {isRadial ? (
-                /* Full Stage: Radial Disc Showcase */
                 <>
                   <div className="flex min-h-0 flex-1 flex-col items-center justify-center">
-                    <div className="relative flex h-[min(52vh,460px)] w-[min(52vh,460px)] items-center justify-center">
+                    <div className="relative flex h-[min(50vh,440px)] w-[min(50vh,440px)] items-center justify-center">
                       <AudioVisualizer
                         mode={visualizerMode}
                         isPlaying={isPlaying}
@@ -352,143 +344,109 @@ export function NowPlayingOverlay() {
                       <div
                         ref={artworkPulseRef}
                         className="relative z-10 will-change-transform"
-                        style={{
-                          width: '47%',
-                          height: '47%',
-                        }}
+                        style={{ width: '47%', height: '47%' }}
                       >
                         <div
-                          className="vinyl-disc-spin relative h-full w-full overflow-hidden rounded-full shadow-[0_24px_80px_rgba(0,0,0,0.8)] ring-2 ring-white/25"
-                          style={{
-                            animationPlayState: isPlaying ? 'running' : 'paused',
-                          }}
+                          className="vinyl-disc-spin relative h-full w-full overflow-hidden rounded-full border border-[var(--border-strong)] shadow-[var(--shadow-lg)]"
+                          style={{ animationPlayState: isPlaying ? 'running' : 'paused' }}
                         >
                           <ArtworkThumb
                             item={liveItem}
                             className="h-full w-full"
-                            iconSize={56}
+                            iconSize={52}
                             rounded="rounded-full"
                           />
-                          {/* Subtle frosted vinyl center hub (only over real cover art so fallback icon stays unobstructed) */}
                           {liveItem.artworkPath && (
                             <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                              <div className="h-7 w-7 rounded-full border border-white/35 bg-slate-950/70 shadow-inner backdrop-blur-md" />
+                              <div className="h-6 w-6 rounded-full border border-white/25 bg-[var(--bg-canvas)]/80" />
                             </div>
                           )}
                         </div>
                       </div>
                     </div>
 
-                    <div className="mt-1 max-w-xl text-center">
-                      <div className="flex items-center justify-center gap-2.5">
-                        <h2 className="font-display truncate text-2xl font-bold text-white sm:text-3xl">
+                    <div className="mt-2 max-w-xl text-center">
+                      <div className="flex items-center justify-center gap-2">
+                        <h2 className="font-display truncate text-2xl font-semibold text-[var(--text-primary)]">
                           {liveItem.title}
                         </h2>
                         <button
                           onClick={() => void toggleFavorite(liveItem.id)}
                           className={
                             liveItem.isFavorite
-                              ? 'text-rose-400'
-                              : 'text-slate-400 hover:text-white'
+                              ? 'text-rose-500'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                           }
                         >
-                          <Heart
-                            size={20}
-                            fill={liveItem.isFavorite ? 'currentColor' : 'none'}
-                          />
+                          <Heart size={18} fill={liveItem.isFavorite ? 'currentColor' : 'none'} />
                         </button>
                       </div>
-                      <p className="mt-1 text-sm text-slate-300/85">
+                      <p className="mt-1 text-sm text-[var(--text-secondary)]">
                         {liveItem.artist || t.music.unknownArtist}
-                        {liveItem.album ? ` • ${liveItem.album}` : ''}
+                        {liveItem.album ? ` · ${liveItem.album}` : ''}
                       </p>
-                      {renderSpecsPills(liveItem)}
+                      {renderSpecs(liveItem)}
                     </div>
                   </div>
-
-                  <div className="mt-3 flex w-full justify-center">
-                    {renderTransport(false)}
-                  </div>
+                  <div className="mt-3 flex w-full justify-center">{renderTransport(false)}</div>
                 </>
               ) : (
-                /* Full Stage: Widescreen Linear or Ambient Cosmic Showcase */
                 <>
-                  {/* Upper Frosted Track Showcase Card */}
-                  <div className="mt-2 flex w-full max-w-3xl items-center justify-center gap-5 rounded-3xl border border-white/10 bg-slate-950/42 px-6 py-4 backdrop-blur-2xl">
+                  <div className="studio-card flex w-full max-w-3xl items-center gap-5 rounded-2xl px-5 py-4">
                     <div
                       ref={artworkPulseRef}
-                      className="h-20 w-20 shrink-0 overflow-hidden rounded-2xl shadow-[0_14px_40px_rgba(0,0,0,0.65)] ring-1 ring-white/20 will-change-transform sm:h-24 sm:w-24"
+                      className="h-20 w-20 shrink-0 overflow-hidden rounded-xl shadow-[var(--shadow-md)] will-change-transform"
                     >
-                      <ArtworkThumb
-                        item={liveItem}
-                        className="h-full w-full"
-                        iconSize={36}
-                        rounded="rounded-2xl"
-                      />
+                      <ArtworkThumb item={liveItem} className="h-full w-full" iconSize={32} rounded="rounded-xl" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2.5">
-                        <h2 className="font-display truncate text-xl font-bold text-white sm:text-2xl">
+                      <div className="flex items-center gap-2">
+                        <h2 className="font-display truncate text-xl font-semibold text-[var(--text-primary)]">
                           {liveItem.title}
                         </h2>
                         <button
                           onClick={() => void toggleFavorite(liveItem.id)}
                           className={
                             liveItem.isFavorite
-                              ? 'shrink-0 text-rose-400'
-                              : 'shrink-0 text-slate-400 hover:text-white'
+                              ? 'shrink-0 text-rose-500'
+                              : 'shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                           }
                         >
-                          <Heart
-                            size={19}
-                            fill={liveItem.isFavorite ? 'currentColor' : 'none'}
-                          />
+                          <Heart size={17} fill={liveItem.isFavorite ? 'currentColor' : 'none'} />
                         </button>
                       </div>
-                      <p className="mt-0.5 truncate text-sm text-slate-300/85">
+                      <p className="mt-0.5 truncate text-sm text-[var(--text-secondary)]">
                         {liveItem.artist || t.music.unknownArtist}
-                        {liveItem.album ? ` • ${liveItem.album}` : ''}
+                        {liveItem.album ? ` · ${liveItem.album}` : ''}
                       </p>
                       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
                         {liveItem.audioCodec && (
-                          <span className="aurora-pill font-mono-num rounded-full px-2.5 py-0.5 text-cyan-200 uppercase">
+                          <span className="font-mono-num rounded bg-[var(--bg-subtle)] px-2 py-0.5 text-[var(--text-secondary)] uppercase">
                             {liveItem.audioCodec}
                           </span>
                         )}
                         {isLosslessTrack(liveItem) && (
-                          <span className="rounded-full border border-cyan-400/40 bg-cyan-400/15 px-2.5 py-0.5 font-semibold text-cyan-200">
+                          <span className="rounded bg-[var(--accent-soft)] px-2 py-0.5 font-medium text-[var(--accent)]">
                             Lossless Hi-Res
-                          </span>
-                        )}
-                        {liveItem.sampleRate && (
-                          <span className="aurora-pill font-mono-num rounded-full px-2.5 py-0.5 text-slate-300">
-                            {(liveItem.sampleRate / 1000).toFixed(1)} kHz
-                          </span>
-                        )}
-                        {liveItem.bitrate && (
-                          <span className="aurora-pill font-mono-num rounded-full px-2.5 py-0.5 text-slate-300">
-                            {liveItem.bitrate} kbps
                           </span>
                         )}
                       </div>
                     </div>
                   </div>
 
-                  {/* Center Full-Width Visualizer Canvas */}
-                  <div className="my-4 flex min-h-0 w-full max-w-6xl flex-1 items-center justify-center">
+                  <div className="my-4 flex min-h-0 w-full max-w-5xl flex-1 items-center justify-center">
                     {visualizerMode === 'off' ? (
                       <button
                         onClick={() => setPickerOpen(true)}
-                        className="aurora-pill flex items-center gap-2.5 rounded-2xl px-5 py-3 text-sm font-medium text-slate-200 hover:text-white"
+                        className="studio-btn-secondary flex items-center gap-2 rounded-lg px-4 py-2.5 text-xs"
                       >
-                        <Sparkles size={16} className="text-[rgb(var(--aurora-1))]" />
+                        <AudioWaveform size={15} className="text-[var(--accent)]" />
                         {t.player.visualizerOff} — {t.player.visualizerStyles}
                       </button>
                     ) : isAmbient ? (
-                      /* Nebula Field renders full-bleed across the backdrop; keep stage open & unobstructed */
                       <div className="pointer-events-none flex-1" />
                     ) : (
-                      <div className="visualizer-edge-fade h-full max-h-[380px] min-h-[210px] w-full">
+                      <div className="visualizer-edge-fade h-full max-h-[360px] min-h-[200px] w-full">
                         <AudioVisualizer
                           mode={visualizerMode}
                           isPlaying={isPlaying}
@@ -503,23 +461,17 @@ export function NowPlayingOverlay() {
                     )}
                   </div>
 
-                  {/* Bottom Floating Transport */}
-                  <div className="flex w-full justify-center rounded-2xl border border-white/10 bg-slate-950/45 px-6 py-4 backdrop-blur-2xl sm:max-w-2xl">
+                  <div className="studio-card flex w-full justify-center rounded-xl px-6 py-4 sm:max-w-2xl">
                     {renderTransport(false)}
                   </div>
                 </>
               )}
             </div>
           ) : (
-            /* =========================================================
-               SPLIT VIEW (ARTWORK + VISUALIZER | SYNCED LYRICS)
-               ========================================================= */
-            <div className="relative z-10 grid min-h-0 flex-1 grid-cols-1 gap-8 overflow-hidden px-8 pb-6 lg:grid-cols-2 lg:px-10">
-              {/* Left Column: Floating Cover / Spinning Disc & Visualizer */}
+            <div className="relative z-10 grid min-h-0 flex-1 grid-cols-1 gap-8 overflow-hidden px-8 py-6 lg:grid-cols-2 lg:px-10">
               <div className="flex min-h-0 flex-col items-center justify-center">
                 {isRadial ? (
-                  /* Properly proportioned circular disc + outside halo (zero occlusion!) */
-                  <div className="relative flex h-[340px] w-[340px] shrink-0 items-center justify-center sm:h-[390px] sm:w-[390px]">
+                  <div className="relative flex h-[330px] w-[330px] shrink-0 items-center justify-center sm:h-[370px] sm:w-[370px]">
                     <AudioVisualizer
                       mode={visualizerMode}
                       isPlaying={isPlaying}
@@ -533,76 +485,50 @@ export function NowPlayingOverlay() {
                     />
                     <div
                       ref={artworkPulseRef}
-                      className="relative z-10 h-[176px] w-[176px] will-change-transform sm:h-[198px] sm:w-[198px]"
+                      className="relative z-10 h-[170px] w-[170px] will-change-transform sm:h-[190px] sm:w-[190px]"
                     >
                       <div
-                        className="vinyl-disc-spin relative h-full w-full overflow-hidden rounded-full shadow-[0_24px_75px_rgba(0,0,0,0.78)] ring-2 ring-white/25"
-                        style={{
-                          animationPlayState: isPlaying ? 'running' : 'paused',
-                        }}
+                        className="vinyl-disc-spin relative h-full w-full overflow-hidden rounded-full border border-[var(--border-strong)] shadow-[var(--shadow-lg)]"
+                        style={{ animationPlayState: isPlaying ? 'running' : 'paused' }}
                       >
-                        <ArtworkThumb
-                          item={liveItem}
-                          className="h-full w-full"
-                          iconSize={52}
-                          rounded="rounded-full"
-                        />
-                        {liveItem.artworkPath && (
-                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                            <div className="h-6 w-6 rounded-full border border-white/35 bg-slate-950/70 shadow-inner backdrop-blur-md" />
-                          </div>
-                        )}
+                        <ArtworkThumb item={liveItem} className="h-full w-full" iconSize={48} rounded="rounded-full" />
                       </div>
                     </div>
                   </div>
                 ) : (
-                  /* Crisp Aurora rounded cover for linear / cosmic / off modes */
-                  <div className="relative flex items-center justify-center py-2">
-                    <motion.div
-                      animate={{ scale: isPlaying ? 1 : 0.95 }}
-                      transition={{ type: 'spring', stiffness: 200, damping: 20 }}
-                    >
-                      <div
-                        ref={artworkPulseRef}
-                        className="relative z-10 h-52 w-52 overflow-hidden rounded-3xl shadow-[0_24px_80px_rgba(0,0,0,0.75)] ring-1 ring-white/20 will-change-transform sm:h-60 sm:w-60"
-                      >
-                        <ArtworkThumb
-                          item={liveItem}
-                          className="h-full w-full"
-                          iconSize={56}
-                          rounded="rounded-3xl"
-                        />
-                      </div>
-                    </motion.div>
+                  <div
+                    ref={artworkPulseRef}
+                    className="relative z-10 h-56 w-56 overflow-hidden rounded-2xl shadow-[var(--shadow-lg)] will-change-transform sm:h-64 sm:w-64"
+                  >
+                    <ArtworkThumb item={liveItem} className="h-full w-full" iconSize={52} rounded="rounded-2xl" />
                   </div>
                 )}
 
-                <div className="mt-2 max-w-md text-center">
+                <div className="mt-4 max-w-md text-center">
                   <div className="flex items-center justify-center gap-2">
-                    <h2 className="font-display truncate text-2xl font-bold text-white">
+                    <h2 className="font-display truncate text-2xl font-semibold text-[var(--text-primary)]">
                       {liveItem.title}
                     </h2>
                     <button
                       onClick={() => void toggleFavorite(liveItem.id)}
                       className={
                         liveItem.isFavorite
-                          ? 'text-rose-400'
-                          : 'text-slate-400 hover:text-white'
+                          ? 'text-rose-500'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                       }
                     >
-                      <Heart size={20} fill={liveItem.isFavorite ? 'currentColor' : 'none'} />
+                      <Heart size={18} fill={liveItem.isFavorite ? 'currentColor' : 'none'} />
                     </button>
                   </div>
-                  <p className="mt-1 text-sm text-slate-300/85">
+                  <p className="mt-1 text-sm text-[var(--text-secondary)]">
                     {liveItem.artist || t.music.unknownArtist}
-                    {liveItem.album ? ` • ${liveItem.album}` : ''}
+                    {liveItem.album ? ` · ${liveItem.album}` : ''}
                   </p>
-                  {renderSpecsPills(liveItem)}
+                  {renderSpecs(liveItem)}
                 </div>
 
-                {/* Spacious Frosted Linear Visualizer Stage */}
                 {!isRadial && !isAmbient && visualizerMode !== 'off' && (
-                  <div className="visualizer-edge-fade mt-4 h-30 w-full max-w-lg sm:h-34">
+                  <div className="visualizer-edge-fade mt-4 h-24 w-full max-w-lg sm:h-28">
                     <AudioVisualizer
                       mode={visualizerMode}
                       isPlaying={isPlaying}
@@ -616,19 +542,17 @@ export function NowPlayingOverlay() {
                   </div>
                 )}
 
-                {/* Immersive Transport */}
-                <div className="mt-4 flex w-full justify-center">{renderTransport(true)}</div>
+                <div className="mt-5 flex w-full justify-center">{renderTransport(true)}</div>
               </div>
 
-              {/* Right Column: Frosted Glass Synced Lyrics Stage */}
-              <div className="aurora-card flex h-full min-h-0 flex-col overflow-hidden rounded-3xl p-6">
+              <div className="studio-card flex h-full min-h-0 flex-col overflow-hidden rounded-2xl p-6">
                 <SyncedLyricsPanel />
               </div>
             </div>
           )}
 
           {visualizerMode === 'off' && !isStage && (
-            <div className="pointer-events-none absolute right-8 bottom-4 z-20 flex items-center gap-1.5 text-[11px] text-slate-500">
+            <div className="pointer-events-none absolute right-8 bottom-4 z-20 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
               <AudioWaveform size={12} /> {t.player.visualizerOff}
             </div>
           )}

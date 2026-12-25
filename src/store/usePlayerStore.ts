@@ -814,6 +814,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       language: ui.language,
       glassBlur: ui.glassBlur,
       auroraIntensity: ui.auroraIntensity,
+      lowSpec: ui.lowSpec,
       adaptiveColors: ui.adaptiveColors,
       artworkUrl: buildArtworkUrl(s.currentItem, server),
       bassEnergy: s.isPlaying ? audioEngine.getBassEnergy() : 0,

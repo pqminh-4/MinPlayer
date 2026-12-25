@@ -8,7 +8,6 @@ import {
   ListMusic,
   Play,
   Plus,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { useLibraryStore } from '@/store/useLibraryStore';
@@ -37,14 +36,12 @@ export function PlaylistsPage() {
         id: 'smart:favorites',
         name: t.playlists.favorites,
         icon: Heart,
-        color: 'text-rose-400',
         items: items.filter((i) => i.isFavorite),
       },
       {
         id: 'smart:most_played',
         name: t.playlists.mostPlayed,
         icon: Flame,
-        color: 'text-amber-300',
         items: [...items]
           .filter((i) => i.playCount > 0)
           .sort((a, b) => b.playCount - a.playCount)
@@ -54,21 +51,18 @@ export function PlaylistsPage() {
         id: 'smart:recent',
         name: t.playlists.recentlyAdded,
         icon: Clock,
-        color: 'text-cyan-300',
         items: [...items].sort((a, b) => b.addedAt - a.addedAt).slice(0, 50),
       },
       {
         id: 'smart:lossless',
         name: t.playlists.losslessAudio,
         icon: Disc3,
-        color: 'text-teal-300',
         items: items.filter((i) => i.mediaType === 'audio' && isLosslessTrack(i)),
       },
       {
         id: 'smart:unwatched',
         name: t.playlists.unwatchedMovies,
         icon: Film,
-        color: 'text-indigo-300',
         items: items.filter((i) => i.mediaType === 'video' && !i.completed),
       },
     ],
@@ -109,63 +103,67 @@ export function PlaylistsPage() {
   };
 
   return (
-    <div className="grid h-full grid-cols-1 gap-6 overflow-hidden px-6 pt-6 pb-28 lg:grid-cols-[290px_1fr]">
-      {/* Left: Smart & User Playlist Sidebar */}
-      <div className="aurora-card flex flex-col gap-4 overflow-y-auto rounded-2xl p-4">
+    <div className="grid h-full grid-cols-1 gap-5 overflow-hidden px-7 pt-6 pb-28 lg:grid-cols-[270px_1fr]">
+      {/* Left: Smart & Custom Playlist List */}
+      <div className="studio-card flex flex-col gap-4 overflow-y-auto rounded-xl p-3.5">
         <form onSubmit={(e) => void handleCreate(e)} className="flex gap-1.5">
           <input
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder={t.playlists.namePlaceholder}
-            className="min-w-0 flex-1 rounded-xl border border-white/12 bg-white/[0.05] px-3 py-2 text-xs text-white placeholder-slate-400 outline-none focus:border-cyan-400/50"
+            className="studio-input h-8 min-w-0 flex-1 rounded-lg px-2.5 text-xs"
           />
           <button
             type="submit"
-            className="aurora-btn-primary flex items-center justify-center rounded-xl px-3 py-2 text-xs"
+            className="studio-btn-primary flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
           >
-            <Plus size={15} />
+            <Plus size={14} />
           </button>
         </form>
 
         <div>
-          <div className="mb-2 flex items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
-            <Sparkles size={12} className="text-[rgb(var(--aurora-1))]" />
+          <div className="mb-1.5 px-2 text-[11px] font-medium text-[var(--text-muted)]">
             {t.playlists.smartSection}
           </div>
-          <div className="space-y-1">
-            {smartCollections.map((sc) => (
-              <button
-                key={sc.id}
-                onClick={() => setSelectedId(sc.id)}
-                className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition ${
-                  selectedId === sc.id
-                    ? 'aurora-active-nav text-white'
-                    : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
-                }`}
-              >
-                <span className="flex items-center gap-2 truncate">
-                  <sc.icon size={14} className={sc.color} />
-                  <span className="truncate">{sc.name}</span>
-                </span>
-                <span className="font-mono-num text-[11px] text-slate-400">{sc.items.length}</span>
-              </button>
-            ))}
+          <div className="space-y-0.5">
+            {smartCollections.map((sc) => {
+              const active = selectedId === sc.id;
+              return (
+                <button
+                  key={sc.id}
+                  onClick={() => setSelectedId(sc.id)}
+                  className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-xs transition ${
+                    active
+                      ? 'studio-active-nav'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <sc.icon size={14} className={active ? 'text-[var(--accent)]' : 'opacity-75'} />
+                    <span className="truncate">{sc.name}</span>
+                  </span>
+                  <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+                    {sc.items.length}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <div>
-          <div className="mb-2 flex items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+        <div className="border-t border-[var(--border-subtle)] pt-3">
+          <div className="mb-1.5 flex items-center gap-1.5 px-2 text-[11px] font-medium text-[var(--text-muted)]">
             <ListMusic size={12} />
             {t.playlists.userSection}
           </div>
-          <div className="space-y-1">
+          <div className="space-y-0.5">
             {playlists.map((pl) => (
               <div
                 key={pl.id}
-                className={`group flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition ${
+                className={`group flex h-8 items-center justify-between rounded-lg px-2.5 text-xs transition ${
                   selectedId === pl.id
-                    ? 'aurora-active-nav text-white'
-                    : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                    ? 'studio-active-nav'
+                    : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 <button
@@ -174,7 +172,7 @@ export function PlaylistsPage() {
                 >
                   {pl.name}
                 </button>
-                <span className="font-mono-num mr-1.5 text-[11px] text-slate-400">
+                <span className="font-mono-num mr-1 text-[11px] text-[var(--text-muted)]">
                   {pl.itemIds.length}
                 </span>
                 <button
@@ -187,78 +185,78 @@ export function PlaylistsPage() {
                       })
                       .catch((e) => showToast(String(e), 'error'));
                   }}
-                  className="rounded p-1 text-slate-500 opacity-0 group-hover:opacity-100 hover:text-rose-300"
+                  className="rounded p-1 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--danger)]"
                 >
                   <Trash2 size={12} />
                 </button>
               </div>
             ))}
             {playlists.length === 0 && (
-              <p className="px-2 text-[11px] text-slate-500">{t.playlists.noUserPlaylists}</p>
+              <p className="px-2 text-[11px] text-[var(--text-muted)]">{t.playlists.noUserPlaylists}</p>
             )}
           </div>
         </div>
       </div>
 
       {/* Right: Selected Playlist Contents */}
-      <div className="aurora-card flex flex-col overflow-hidden rounded-2xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-4">
+      <div className="studio-card flex flex-col overflow-hidden rounded-xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
           <div>
-            <h2 className="font-display text-2xl font-bold text-white">{activeSelection.title}</h2>
-            <p className="text-xs text-slate-400">
-              {activeSelection.tracks.length} {t.common.items}
+            <h2 className="font-display text-xl font-semibold text-[var(--text-primary)]">
+              {activeSelection.title}
+            </h2>
+            <p className="text-xs text-[var(--text-muted)]">
+              <span className="font-mono-num">{activeSelection.tracks.length}</span> {t.common.items}
             </p>
           </div>
           <button
             disabled={activeSelection.tracks.length === 0}
-            onClick={() =>
-              void playMedia(activeSelection.tracks[0], activeSelection.tracks)
-            }
-            className="aurora-btn-primary flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs disabled:opacity-40"
+            onClick={() => void playMedia(activeSelection.tracks[0], activeSelection.tracks)}
+            className="studio-btn-primary flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs disabled:opacity-40"
           >
-            <Play size={14} fill="currentColor" />
+            <Play size={13} fill="currentColor" />
             {t.playlists.playList}
           </button>
         </div>
 
         <div className="mt-3 flex-1 overflow-y-auto">
           {activeSelection.tracks.length === 0 ? (
-            <div className="flex h-full flex-col items-center justify-center text-xs text-slate-400">
+            <div className="flex h-full flex-col items-center justify-center text-xs text-[var(--text-muted)]">
               {t.playlists.empty}
             </div>
           ) : (
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               {activeSelection.tracks.map((item, idx) => (
                 <div
                   key={item.id}
-                  className="group flex items-center gap-3 rounded-xl px-3 py-2 transition hover:bg-white/[0.06]"
+                  className="group flex items-center gap-3 rounded-lg px-2.5 py-2 transition hover:bg-[var(--bg-subtle)]"
                 >
-                  <span className="font-mono-num w-6 text-center text-xs text-slate-500">
+                  <span className="font-mono-num w-6 text-center text-xs text-[var(--text-muted)]">
                     {idx + 1}
                   </span>
                   <button
                     onClick={() => void playMedia(item, activeSelection.tracks)}
                     className="flex min-w-0 flex-1 items-center gap-3 text-left"
                   >
-                    <ArtworkThumb item={item} className="h-10 w-10 shrink-0" iconSize={16} rounded="rounded-lg" />
+                    <ArtworkThumb item={item} className="h-9 w-9 shrink-0" iconSize={15} rounded="rounded-md" />
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-white">{item.title}</div>
-                      <div className="truncate text-xs text-slate-400">
+                      <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                        {item.title}
+                      </div>
+                      <div className="truncate text-xs text-[var(--text-secondary)]">
                         {item.artist || item.seriesName || item.mediaType}
                       </div>
                     </div>
                   </button>
-                  <span className="font-mono-num text-xs text-slate-400">
+                  <span className="font-mono-num text-xs text-[var(--text-muted)]">
                     {formatMs(item.durationMs)}
                   </span>
                   {!activeSelection.isSmart && activeSelection.playlistId && (
                     <button
-                      onClick={() =>
-                        void removeFromPlaylist(activeSelection.playlistId!, item.id)
-                      }
-                      className="rounded-lg p-1.5 text-slate-500 opacity-0 group-hover:opacity-100 hover:bg-white/10 hover:text-rose-300"
+                      onClick={() => void removeFromPlaylist(activeSelection.playlistId!, item.id)}
+                      className="rounded-md p-1.5 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--danger)]"
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={13} />
                     </button>
                   )}
                 </div>

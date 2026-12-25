@@ -195,7 +195,7 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             if window_vibrancy.load(Ordering::Relaxed) {
                 if let Some(main_win) = app.get_webview_window("main") {
-                    let _ = window_vibrancy::apply_acrylic(&main_win, Some((8, 12, 22, 185)));
+                    let _ = window_vibrancy::apply_mica(&main_win, None);
                 }
             }
 
@@ -203,7 +203,7 @@ pub fn run() {
             let tray_menu = build_localized_tray_menu(app.handle(), &initial_lang)?;
             let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&tray_menu)
-                .tooltip("MinPlayer — Aurora Glass Media Suite")
+                .tooltip("MinPlayer")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(w) = app.get_webview_window("main") {

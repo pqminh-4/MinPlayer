@@ -36,7 +36,6 @@ export function MusicPage() {
 
   const listParentRef = useRef<HTMLDivElement>(null);
 
-  // Close playlist dropdown when clicking outside or pressing Escape
   useEffect(() => {
     if (!playlistMenuFor) return;
     const onOutside = () => setPlaylistMenuFor(null);
@@ -104,7 +103,7 @@ export function MusicPage() {
   const rowVirtualizer = useVirtualizer({
     count: filteredTracks.length,
     getScrollElement: () => listParentRef.current,
-    estimateSize: () => 60,
+    estimateSize: () => 56,
     overscan: 8,
   });
 
@@ -123,7 +122,6 @@ export function MusicPage() {
     if (filteredTracks.length === 0) return;
     const list = [...filteredTracks];
     if (shuffleFirst) {
-      // Unbiased Fisher-Yates shuffle
       for (let i = list.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [list[i], list[j]] = [list[j], list[i]];
@@ -135,70 +133,71 @@ export function MusicPage() {
   const showTrackTable = tab === 'tracks' || selectedGroup !== null;
 
   return (
-    <div className="flex h-full flex-col gap-5 overflow-hidden px-6 pt-6 pb-28">
+    <div className="flex h-full flex-col gap-5 overflow-hidden px-7 pt-6 pb-28">
       {/* Header & Controls */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-white">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
             {selectedGroup ? (
               <span className="flex items-center gap-2">
                 <button
                   onClick={() => setSelectedGroup(null)}
-                  className="text-slate-400 hover:text-white"
+                  className="text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
                 >
                   {t.nav.music} /
                 </button>
-                <span className="aurora-accent-text">{selectedGroup}</span>
+                <span>{selectedGroup}</span>
               </span>
             ) : (
               t.nav.music
             )}
           </h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            {filteredTracks.length} {t.music.songsCount} • 10-Band EQ & Hi-Res Audio Engine
+          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+            <span className="font-mono-num">{filteredTracks.length}</span> {t.music.songsCount}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="aurora-pill flex items-center gap-2 rounded-xl px-3 py-1.5">
-            <Search size={14} className="text-slate-400" />
+          <div className="studio-input flex h-8 items-center gap-2 rounded-lg px-2.5">
+            <Search size={13} className="text-[var(--text-muted)]" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t.music.filterPlaceholder}
-              className="w-44 bg-transparent text-xs text-white placeholder-slate-400 outline-none sm:w-56"
+              className="w-44 bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none sm:w-52"
             />
           </div>
 
           <button
             onClick={() => handlePlayAll(false)}
             disabled={filteredTracks.length === 0}
-            className="aurora-btn-primary flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs disabled:opacity-40"
+            className="studio-btn-primary flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs disabled:opacity-40"
           >
-            <Play size={14} fill="currentColor" />
+            <Play size={13} fill="currentColor" />
             {t.music.playAll}
           </button>
 
           <button
             onClick={() => handlePlayAll(true)}
             disabled={filteredTracks.length === 0}
-            className="aurora-pill flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-slate-100 disabled:opacity-40"
+            className="studio-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs disabled:opacity-40"
           >
-            <Shuffle size={14} />
+            <Shuffle size={13} />
             {t.music.shufflePlay}
           </button>
 
           <button
             onClick={handleAddMusicFolder}
-            className="aurora-pill flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs text-slate-200"
+            title={t.music.addMusicFolder}
+            className="studio-btn-secondary flex h-8 w-8 items-center justify-center rounded-lg"
           >
             <FolderPlus size={14} />
           </button>
         </div>
       </div>
 
-      {/* Category Tabs */}
-      <div className="flex items-center gap-2">
+      {/* Segmented Category Tabs */}
+      <div className="inline-flex w-fit items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
         {(
           [
             ['tracks', t.music.allTracks],
@@ -213,10 +212,10 @@ export function MusicPage() {
               setTab(id);
               setSelectedGroup(null);
             }}
-            className={`rounded-xl px-4 py-1.5 text-xs font-medium transition ${
+            className={`rounded-md px-3 py-1 text-xs font-medium transition ${
               tab === id
-                ? 'aurora-active-nav text-white'
-                : 'bg-white/[0.04] text-slate-400 hover:bg-white/[0.08] hover:text-white'
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             {label}
@@ -226,26 +225,24 @@ export function MusicPage() {
 
       {/* Content */}
       {audioItems.length === 0 ? (
-        <div className="aurora-card flex flex-1 flex-col items-center justify-center rounded-3xl p-10 text-center">
-          <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-white/8 text-[rgb(var(--aurora-1))]">
-            <Music2 size={32} />
+        <div className="studio-card flex flex-1 flex-col items-center justify-center rounded-2xl p-10 text-center">
+          <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+            <Music2 size={24} strokeWidth={1.6} />
           </div>
-          <h3 className="text-lg font-semibold text-white">{t.music.noMusic}</h3>
-          <p className="mt-1 max-w-md text-xs text-slate-400">
-            {t.music.noMusicDesc}
-          </p>
+          <h3 className="text-base font-semibold text-[var(--text-primary)]">{t.music.noMusic}</h3>
+          <p className="mt-1 max-w-md text-xs text-[var(--text-secondary)]">{t.music.noMusicDesc}</p>
           <button
             onClick={handleAddMusicFolder}
-            className="aurora-btn-primary mt-5 flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs"
+            className="studio-btn-primary mt-5 flex h-9 items-center gap-1.5 rounded-lg px-4 text-xs"
           >
-            <FolderPlus size={15} />
+            <FolderPlus size={14} />
             {t.music.addMusicFolder}
           </button>
         </div>
       ) : showTrackTable ? (
-        <div className="aurora-card flex flex-1 flex-col overflow-hidden rounded-2xl">
+        <div className="studio-card flex flex-1 flex-col overflow-hidden rounded-xl">
           {/* Table Header */}
-          <div className="grid grid-cols-[44px_1fr_24%_110px_72px_96px] items-center gap-3 border-b border-white/10 px-4 py-2.5 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+          <div className="grid grid-cols-[40px_1fr_24%_110px_68px_92px] items-center gap-3 border-b border-[var(--border-subtle)] px-3.5 py-2 text-[11px] font-medium text-[var(--text-muted)]">
             <span className="text-center">#</span>
             <span>{t.music.colTrack}</span>
             <span className="hidden md:block">{t.music.colAlbum}</span>
@@ -255,7 +252,7 @@ export function MusicPage() {
           </div>
 
           {/* Virtualized Rows */}
-          <div ref={listParentRef} className="flex-1 overflow-y-auto px-2 py-1">
+          <div ref={listParentRef} className="flex-1 overflow-y-auto px-1.5 py-1">
             <div
               style={{
                 height: `${rowVirtualizer.getTotalSize()}px`,
@@ -283,22 +280,22 @@ export function MusicPage() {
                     className="py-0.5"
                   >
                     <div
-                      className={`group grid h-full grid-cols-[44px_1fr_24%_110px_72px_96px] items-center gap-3 rounded-xl px-2 transition ${
+                      className={`group grid h-full grid-cols-[40px_1fr_24%_110px_68px_92px] items-center gap-3 rounded-lg px-2 transition ${
                         isActive
-                          ? 'aurora-active-nav'
-                          : 'hover:bg-white/[0.06]'
+                          ? 'bg-[var(--accent-soft)]'
+                          : 'hover:bg-[var(--bg-subtle)]'
                       }`}
                     >
                       <button
                         onClick={() => void playMedia(track, filteredTracks)}
-                        className="font-mono-num flex items-center justify-center text-xs text-slate-400 group-hover:text-white"
+                        className="font-mono-num flex items-center justify-center text-xs text-[var(--text-muted)] group-hover:text-[var(--text-primary)]"
                       >
                         {isActive && isPlaying ? (
-                          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-[rgb(var(--aurora-1))]" />
+                          <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
                         ) : (
                           <>
                             <span className="group-hover:hidden">{vRow.index + 1}</span>
-                            <Play size={14} fill="currentColor" className="hidden group-hover:block" />
+                            <Play size={13} fill="currentColor" className="hidden group-hover:block" />
                           </>
                         )}
                       </button>
@@ -307,54 +304,56 @@ export function MusicPage() {
                         onClick={() => void playMedia(track, filteredTracks)}
                         className="flex min-w-0 cursor-pointer items-center gap-3"
                       >
-                        <ArtworkThumb item={track} className="h-10 w-10 shrink-0" iconSize={16} rounded="rounded-lg" />
+                        <ArtworkThumb item={track} className="h-9 w-9 shrink-0" iconSize={15} rounded="rounded-md" />
                         <div className="min-w-0">
                           <div
-                            className={`truncate text-sm font-medium ${
-                              isActive ? 'text-[rgb(var(--aurora-1))]' : 'text-white'
+                            className={`truncate text-[13px] font-medium ${
+                              isActive ? 'text-[var(--accent)]' : 'text-[var(--text-primary)]'
                             }`}
                           >
                             {track.title}
                           </div>
-                          <div className="truncate text-xs text-slate-400">
+                          <div className="truncate text-xs text-[var(--text-secondary)]">
                             {track.artist || t.music.unknownArtist}
                           </div>
                         </div>
                       </div>
 
-                      <div className="hidden truncate text-xs text-slate-300/80 md:block">
+                      <div className="hidden truncate text-xs text-[var(--text-secondary)] md:block">
                         {track.album || t.music.unknownAlbum}
                       </div>
 
-                      <div className="hidden items-center gap-1 sm:flex">
+                      <div className="hidden items-center gap-1.5 sm:flex">
                         <span
-                          className={`font-mono-num rounded-md px-1.5 py-0.5 text-[10px] uppercase ${
+                          className={`font-mono-num rounded px-1.5 py-0.5 text-[10px] uppercase ${
                             lossless
-                              ? 'border border-cyan-400/35 bg-cyan-400/15 font-semibold text-cyan-200'
-                              : 'bg-white/8 text-slate-300'
+                              ? 'border border-[var(--accent-border)] bg-[var(--accent-soft)] font-semibold text-[var(--accent)]'
+                              : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]'
                           }`}
                         >
                           {track.audioCodec || track.container || 'audio'}
                         </span>
                         {track.bitrate && (
-                          <span className="font-mono-num text-[10px] text-slate-500">
+                          <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
                             {track.bitrate}k
                           </span>
                         )}
                       </div>
 
-                      <div className="font-mono-num text-right text-xs text-slate-400">
+                      <div className="font-mono-num text-right text-xs text-[var(--text-muted)]">
                         {formatMs(track.durationMs)}
                       </div>
 
-                      <div className="relative flex items-center justify-end gap-1">
+                      <div className="relative flex items-center justify-end gap-0.5">
                         <button
                           onClick={() => void toggleFavorite(track.id)}
-                          className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
-                            track.isFavorite ? 'text-rose-400' : 'text-slate-400 hover:text-white'
+                          className={`rounded-md p-1.5 transition hover:bg-[var(--bg-subtle-hover)] ${
+                            track.isFavorite
+                              ? 'text-rose-500'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                           }`}
                         >
-                          <Heart size={14} fill={track.isFavorite ? 'currentColor' : 'none'} />
+                          <Heart size={13} fill={track.isFavorite ? 'currentColor' : 'none'} />
                         </button>
                         <button
                           onClick={() => {
@@ -362,9 +361,9 @@ export function MusicPage() {
                             showToast(`${t.music.addedToQueue}: "${track.title}"`, 'info');
                           }}
                           title={t.music.addToQueue}
-                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+                          className="studio-btn-ghost rounded-md p-1.5"
                         >
-                          <ListPlus size={14} />
+                          <ListPlus size={13} />
                         </button>
                         {playlists.length > 0 && (
                           <button
@@ -373,20 +372,20 @@ export function MusicPage() {
                               setPlaylistMenuFor(playlistMenuFor === track.id ? null : track.id);
                             }}
                             title={t.music.addToPlaylist}
-                            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+                            className="studio-btn-ghost rounded-md p-1.5"
                           >
-                            <Plus size={14} />
+                            <Plus size={13} />
                           </button>
                         )}
 
                         {playlistMenuFor === track.id && (
                           <div
                             onClick={(e) => e.stopPropagation()}
-                            className={`aurora-floating absolute right-0 z-30 w-44 rounded-xl p-1.5 text-left ${
-                              flipMenuUp ? 'bottom-9' : 'top-9'
+                            className={`studio-popover absolute right-0 z-30 w-44 rounded-lg p-1 text-left ${
+                              flipMenuUp ? 'bottom-8' : 'top-8'
                             }`}
                           >
-                            <div className="px-2 py-1 text-[10px] font-semibold text-slate-400 uppercase">
+                            <div className="px-2 py-1 text-[10px] font-medium text-[var(--text-muted)]">
                               {t.music.addToPlaylist}
                             </div>
                             {playlists.map((pl) => (
@@ -397,7 +396,7 @@ export function MusicPage() {
                                   setPlaylistMenuFor(null);
                                   showToast(`${t.music.addedToPlaylist} "${pl.name}"`, 'success');
                                 }}
-                                className="block w-full truncate rounded-lg px-2 py-1.5 text-xs text-slate-200 hover:bg-white/10 hover:text-white"
+                                className="block w-full truncate rounded-md px-2 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-subtle-hover)]"
                               >
                                 {pl.name}
                               </button>
@@ -413,42 +412,43 @@ export function MusicPage() {
           </div>
         </div>
       ) : (
-        /* Albums / Artists / Genres Glass Grid */
         <div className="grid flex-1 grid-cols-2 gap-4 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
           {groupedCollections.map((col) => (
             <div
               key={col.name}
               onClick={() => setSelectedGroup(col.name)}
-              className="aurora-card aurora-card-interactive group flex cursor-pointer flex-col rounded-2xl p-3.5"
+              className="studio-card studio-card-interactive group flex cursor-pointer flex-col rounded-xl p-2.5"
             >
-              <div className="relative aspect-square w-full overflow-hidden rounded-xl">
+              <div className="relative aspect-square w-full overflow-hidden rounded-lg">
                 <ArtworkThumb
                   item={col.sample}
                   className="h-full w-full"
-                  iconSize={36}
-                  rounded="rounded-xl"
+                  iconSize={32}
+                  rounded="rounded-lg"
                 />
                 <button
                   onClick={(e) => {
                     e.stopPropagation();
                     void playMedia(col.tracks[0], col.tracks);
                   }}
-                  className="aurora-btn-primary absolute right-2.5 bottom-2.5 flex h-10 w-10 translate-y-2 items-center justify-center rounded-full opacity-0 transition group-hover:translate-y-0 group-hover:opacity-100"
+                  className="studio-btn-primary absolute right-2 bottom-2 flex h-9 w-9 translate-y-1 items-center justify-center rounded-full opacity-0 transition group-hover:translate-y-0 group-hover:opacity-100"
                 >
-                  <Play size={16} fill="currentColor" className="ml-0.5" />
+                  <Play size={14} fill="currentColor" className="ml-0.5" />
                 </button>
               </div>
-              <div className="mt-3 flex items-center gap-1.5">
+              <div className="mt-2.5 flex items-center gap-1.5">
                 {tab === 'artists' ? (
-                  <User2 size={13} className="shrink-0 text-[rgb(var(--aurora-1))]" />
+                  <User2 size={12} className="shrink-0 text-[var(--text-muted)]" />
                 ) : (
-                  <Disc3 size={13} className="shrink-0 text-[rgb(var(--aurora-2))]" />
+                  <Disc3 size={12} className="shrink-0 text-[var(--text-muted)]" />
                 )}
-                <h3 className="truncate text-sm font-semibold text-white">{col.name}</h3>
+                <h3 className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                  {col.name}
+                </h3>
               </div>
-              <p className="mt-0.5 truncate text-xs text-slate-400">
-                {col.tracks.length} {t.music.songsCount}
-                {col.subtitle ? ` • ${col.subtitle}` : ''}
+              <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
+                <span className="font-mono-num">{col.tracks.length}</span> {t.music.songsCount}
+                {col.subtitle ? ` · ${col.subtitle}` : ''}
               </p>
             </div>
           ))}

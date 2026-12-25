@@ -35,9 +35,13 @@ function formatGb(bytes: number): string {
 
 function applySetupTheme(choice: ThemeChoice) {
   const root = document.documentElement;
-  root.style.setProperty('--aurora-1', choice.c1);
-  root.style.setProperty('--aurora-2', choice.c2);
-  root.style.setProperty('--aurora-3', choice.c3);
+  const resolved =
+    choice.id === 'system'
+      ? window.matchMedia('(prefers-color-scheme: light)').matches
+        ? 'light'
+        : 'dark'
+      : choice.id;
+  root.setAttribute('data-mode', resolved);
 }
 
 export default function App() {
@@ -53,7 +57,7 @@ export default function App() {
   const [startWithWindows, setStartWithWindows] = useState(false);
   const [registerOpenWith, setRegisterOpenWith] = useState(true);
   const [launchAfter, setLaunchAfter] = useState(true);
-  const [selectedTheme, setSelectedTheme] = useState<ThemeChoice['id']>('borealis');
+  const [selectedTheme, setSelectedTheme] = useState<ThemeChoice['id']>('dark');
   const [initialFolder, setInitialFolder] = useState<string | null>(null);
 
   const [progress, setProgress] = useState<InstallProgressEvent>({
@@ -194,44 +198,26 @@ export default function App() {
   );
 
   return (
-    <div className="setup-frame relative flex h-screen w-screen flex-col overflow-hidden rounded-2xl">
-      {/* Living Borealis Obsidian Backdrop */}
-      <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-        <div
-          className="animate-setup-aurora absolute -top-24 -left-16 h-80 w-96 rounded-full blur-[95px] transition-colors duration-700"
-          style={{
-            background:
-              'radial-gradient(circle, rgba(var(--aurora-1) / 0.36), rgba(var(--aurora-2) / 0.14), transparent 72%)',
-          }}
-        />
-        <div
-          className="animate-setup-aurora absolute -right-16 -bottom-24 h-80 w-96 rounded-full blur-[100px] transition-colors duration-700"
-          style={{
-            background:
-              'radial-gradient(circle, rgba(var(--aurora-3) / 0.34), rgba(var(--aurora-2) / 0.16), transparent 74%)',
-          }}
-        />
-      </div>
-
-      {/* Custom Frameless Aurora Setup Titlebar */}
+    <div className="setup-frame relative flex h-screen w-screen flex-col overflow-hidden rounded-xl">
+      {/* Custom Frameless Setup Titlebar */}
       <header
         data-tauri-drag-region
-        className="flex h-11 shrink-0 items-center justify-between border-b border-white/10 bg-slate-950/45 px-4 backdrop-blur-xl"
+        className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-chrome)] px-3.5"
       >
         <div className="flex items-center gap-2" data-tauri-drag-region>
           <img
             src="/app-icon.png"
             alt="MinPlayer"
-            width={24}
-            height={24}
+            width={20}
+            height={20}
             draggable={false}
-            className="h-6 w-6 shrink-0 object-contain drop-shadow-[0_0_10px_rgba(var(--aurora-1)/0.45)]"
+            className="h-5 w-5 shrink-0 rounded-[22%] object-contain"
           />
-          <span className="font-display text-xs font-bold tracking-wide text-white">
-            Min<span className="setup-accent-text">Player</span> Setup
+          <span className="font-display text-xs font-semibold text-[var(--text-primary)]">
+            MinPlayer Setup
           </span>
-          <span className="font-mono-num rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-slate-300">
-            v{ctx?.version || '1.1.2'}
+          <span className="font-mono-num rounded bg-black/15 px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+            v{ctx?.version || '1.2.1'}
           </span>
         </div>
 
@@ -240,12 +226,12 @@ export default function App() {
           {[0, 1, 2, 3].map((i) => (
             <div
               key={i}
-              className={`h-1.5 rounded-full transition-all duration-300 ${
+              className={`h-1.5 rounded-full transition-all duration-200 ${
                 i === stepIndex
-                  ? 'w-6 bg-[rgb(var(--aurora-1))]'
+                  ? 'w-5 bg-[var(--accent-solid)]'
                   : i < stepIndex
-                    ? 'w-2 bg-[rgb(var(--aurora-2))]/70'
-                    : 'w-2 bg-white/15'
+                    ? 'w-2 bg-[var(--accent)]/60'
+                    : 'w-2 bg-[var(--border-strong)]'
               }`}
             />
           ))}
@@ -298,52 +284,36 @@ export default function App() {
               className="flex h-full flex-col justify-between"
             >
               <div className="flex flex-1 flex-col items-center justify-center text-center">
-                <div className="relative mb-4 flex h-24 w-24 items-center justify-center">
-                  <div
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -inset-3 rounded-full opacity-65 blur-2xl transition-colors duration-700"
-                    style={{
-                      background:
-                        'radial-gradient(circle, rgba(var(--aurora-1) / 0.55), rgba(var(--aurora-3) / 0.4), transparent 72%)',
-                    }}
-                  />
-                  <img
-                    src="/app-icon.png"
-                    alt="MinPlayer"
-                    width={88}
-                    height={88}
-                    draggable={false}
-                    className="relative z-10 h-[88px] w-[88px] object-contain drop-shadow-[0_14px_32px_rgba(0,0,0,0.65)]"
-                  />
-                </div>
+                <img
+                  src="/app-icon.png"
+                  alt="MinPlayer"
+                  width={72}
+                  height={72}
+                  draggable={false}
+                  className="mb-4 h-[72px] w-[72px] rounded-2xl object-contain"
+                />
 
-                <span className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-3 py-1 text-[11px] font-medium text-cyan-200">
-                  <Sparkles size={12} />
-                  {t.setupBadge}
-                </span>
-
-                <h1 className="font-display text-4xl font-extrabold tracking-tight text-white">
-                  Min<span className="setup-accent-text">Player</span>
+                <h1 className="font-display text-3xl font-bold tracking-tight text-[var(--text-primary)]">
+                  MinPlayer
                 </h1>
-                <p className="mt-1 text-xs font-medium text-slate-300">{t.authorLine}</p>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">{t.authorLine}</p>
 
-                <p className="mt-3 max-w-lg text-xs leading-relaxed text-slate-300/85">
+                <p className="mt-3 max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">
                   {t.welcomeDesc}
                 </p>
 
                 {ctx?.existingVersion && (
-                  <div className="mt-3 rounded-xl border border-amber-400/35 bg-amber-500/12 px-3.5 py-1.5 text-[11px] text-amber-200">
+                  <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-300">
                     {t.existingDetected} (v{ctx.existingVersion})
                   </div>
                 )}
 
-                {/* Trust & Mode Badges */}
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2 text-[11px]">
-                  <span className="setup-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-emerald-200">
+                  <span className="setup-pill inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-[var(--accent)]">
                     <ShieldCheck size={12} />
                     {ctx?.hasEmbeddedPayload ? t.offlineBadge : t.onlineBadge}
                   </span>
-                  <span className="setup-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-cyan-200">
+                  <span className="setup-pill inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-[var(--text-secondary)]">
                     <Check size={12} />
                     {t.noUacBadge}
                   </span>
@@ -459,22 +429,22 @@ export default function App() {
                         <Palette size={13} className="text-[rgb(var(--aurora-1))]" />
                         {t.themePickerLabel}
                       </div>
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-2">
                         {SETUP_THEMES.map((th) => {
                           const active = selectedTheme === th.id;
                           return (
                             <button
                               key={th.id}
                               onClick={() => setSelectedTheme(th.id)}
-                              className={`flex items-center gap-2 rounded-xl border p-2 text-left transition ${
+                              className={`flex w-full items-center gap-2.5 rounded-lg border p-2 text-left transition ${
                                 active
-                                  ? 'setup-active text-white'
-                                  : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.07]'
+                                  ? 'setup-active'
+                                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
                               }`}
                             >
                               <span
-                                className="h-6 w-6 shrink-0 rounded-lg ring-1 ring-white/25"
-                                style={{ background: th.gradient }}
+                                className="h-5 w-5 shrink-0 rounded-md border border-black/20"
+                                style={{ background: th.swatch }}
                               />
                               <span className="truncate text-[11px] font-medium">
                                 {lang === 'vi' ? th.nameVi : th.nameEn}
@@ -575,14 +545,11 @@ export default function App() {
                         {progress.percent}%
                       </span>
                     </div>
-                    <div className="h-3 w-full overflow-hidden rounded-full bg-white/10">
+                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--border-subtle)]">
                       <div
-                        className="h-full rounded-full transition-[width] duration-300"
+                        className="h-full rounded-full bg-[var(--accent-solid)] transition-[width] duration-300"
                         style={{
                           width: `${Math.max(5, progress.percent)}%`,
-                          background:
-                            'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
-                          boxShadow: '0 0 20px rgba(var(--aurora-1) / 0.75)',
                         }}
                       />
                     </div>
@@ -635,14 +602,8 @@ export default function App() {
               className="flex h-full flex-col justify-between"
             >
               <div className="flex flex-1 flex-col items-center justify-center text-center">
-                <div
-                  className="mb-4 flex h-18 w-18 items-center justify-center rounded-full text-slate-950 shadow-[0_0_55px_rgba(var(--aurora-1)/0.65)]"
-                  style={{
-                    background:
-                      'linear-gradient(135deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)))',
-                  }}
-                >
-                  <Check size={34} strokeWidth={3} />
+                <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent-solid)] text-[var(--accent-fg)]">
+                  <Check size={28} strokeWidth={2.5} />
                 </div>
 
                 <h2 className="font-display text-3xl font-extrabold text-white">{t.finishTitle}</h2>

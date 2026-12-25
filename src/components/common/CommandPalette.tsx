@@ -9,9 +9,9 @@ import {
   Palette,
   PictureInPicture2,
   Play,
+  Radio,
   Search,
   Sliders,
-  Sparkles,
 } from 'lucide-react';
 import { useUIStore } from '@/store/useUIStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
@@ -19,7 +19,7 @@ import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUpdaterStore } from '@/store/useUpdaterStore';
 import { ArtworkThumb } from './ArtworkThumb';
 import { tauriApi } from '@/lib/tauri';
-import { AURORA_THEMES } from '@/styles/themes';
+import { STUDIO_THEMES } from '@/styles/themes';
 import { VISUALIZER_STYLES } from '@/lib/visualizer/presets';
 import { formatMs } from '@/lib/format';
 import { getTranslations } from '@/i18n/translations';
@@ -29,7 +29,7 @@ interface QuickCmd {
   id: string;
   label: string;
   hint: string;
-  icon: typeof Sparkles;
+  icon: typeof Sliders;
   run: () => void;
 }
 
@@ -161,7 +161,7 @@ export function CommandPalette() {
         id: 'cmd-streams',
         label: t.commandPalette.cmdStreams,
         hint: 'Streams',
-        icon: Sparkles,
+        icon: Radio,
         run: () => setActiveNav('streams'),
       },
       {
@@ -174,7 +174,7 @@ export function CommandPalette() {
       {
         id: 'cmd-vis-stage',
         label: t.commandPalette.cmdVisualizerStage,
-        hint: 'V • Visualizer',
+        hint: 'V',
         icon: Maximize2,
         run: () => {
           const p = usePlayerStore.getState();
@@ -198,16 +198,16 @@ export function CommandPalette() {
           },
         };
       }),
-      ...AURORA_THEMES.map((th) => {
+      ...STUDIO_THEMES.map((th) => {
         const themeName = language === 'vi' ? th.nameVi : th.nameEn;
         return {
           id: `theme-${th.id}`,
           label: `${t.commandPalette.cmdThemePrefix}: ${themeName}`,
-          hint: 'Theme',
+          hint: 'Appearance',
           icon: Palette,
           run: () => {
             setTheme(th.id);
-            showToast(`Aurora Theme: ${themeName}`, 'info');
+            showToast(themeName, 'info');
           },
         };
       }),
@@ -258,19 +258,18 @@ export function CommandPalette() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={() => setCommandPaletteOpen(false)}
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-20 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/45 px-4 pt-20 backdrop-blur-[2px]"
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: -12 }}
+            initial={{ opacity: 0, scale: 0.98, y: -8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: -12 }}
-            transition={{ duration: 0.18 }}
+            exit={{ opacity: 0, scale: 0.98, y: -8 }}
+            transition={{ duration: 0.14 }}
             onClick={(e) => e.stopPropagation()}
-            className="aurora-floating w-full max-w-2xl overflow-hidden rounded-2xl"
+            className="studio-floating w-full max-w-xl overflow-hidden rounded-xl"
           >
-            {/* Input */}
-            <div className="flex items-center gap-3 border-b border-white/10 px-4 py-3.5">
-              <Search size={18} className="text-[rgb(var(--aurora-1))]" />
+            <div className="flex items-center gap-3 border-b border-[var(--border-subtle)] px-4 py-3">
+              <Search size={16} className="text-[var(--text-muted)]" />
               <input
                 ref={inputRef}
                 value={query}
@@ -291,18 +290,15 @@ export function CommandPalette() {
                   }
                 }}
                 placeholder={t.commandPalette.placeholder}
-                className="flex-1 bg-transparent text-sm text-white placeholder-slate-400 outline-none"
+                className="flex-1 bg-transparent text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
               />
-              <kbd className="font-mono-num rounded-md border border-white/15 bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-400">
-                ESC
-              </kbd>
+              <kbd className="studio-kbd rounded px-1.5 py-0.5 text-[10px]">ESC</kbd>
             </div>
 
-            {/* Results */}
-            <div className="max-h-[430px] overflow-y-auto p-2.5">
+            <div className="max-h-[420px] overflow-y-auto p-2">
               {ftsResults.length > 0 && (
-                <div className="mb-3">
-                  <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                <div className="mb-2.5">
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
                     {t.commandPalette.mediaResults}
                   </div>
                   {ftsResults.map((item, idx) => (
@@ -310,21 +306,25 @@ export function CommandPalette() {
                       key={item.id}
                       onClick={() => executeSelected(idx)}
                       onMouseEnter={() => setSelectedIdx(idx)}
-                      className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition ${
-                        selectedIdx === idx ? 'aurora-active-nav' : 'hover:bg-white/[0.06]'
+                      className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition ${
+                        selectedIdx === idx
+                          ? 'bg-[var(--bg-subtle-hover)]'
+                          : 'hover:bg-[var(--bg-subtle)]'
                       }`}
                     >
-                      <ArtworkThumb item={item} className="h-9 w-9 shrink-0" iconSize={15} rounded="rounded-lg" />
+                      <ArtworkThumb item={item} className="h-8 w-8 shrink-0" iconSize={14} rounded="rounded-md" />
                       <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-semibold text-white">{item.title}</div>
-                        <div className="truncate text-[11px] text-slate-400">
+                        <div className="truncate text-xs font-medium text-[var(--text-primary)]">
+                          {item.title}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--text-muted)]">
                           {item.artist || item.seriesName || item.mediaType.toUpperCase()}
                         </div>
                       </div>
-                      <span className="font-mono-num text-[11px] text-slate-400">
+                      <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
                         {item.durationMs > 0 ? formatMs(item.durationMs) : 'LIVE'}
                       </span>
-                      <Play size={13} className="text-[rgb(var(--aurora-1))]" />
+                      <Play size={12} className="text-[var(--accent)]" />
                     </button>
                   ))}
                 </div>
@@ -332,7 +332,7 @@ export function CommandPalette() {
 
               {quickCommands.length > 0 && (
                 <div>
-                  <div className="px-2.5 py-1 text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
                     {t.commandPalette.quickCommands}
                   </div>
                   {quickCommands.map((cmd, idx) => {
@@ -342,17 +342,17 @@ export function CommandPalette() {
                         key={cmd.id}
                         onClick={() => executeSelected(globalIdx)}
                         onMouseEnter={() => setSelectedIdx(globalIdx)}
-                        className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs transition ${
+                        className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition ${
                           selectedIdx === globalIdx
-                            ? 'aurora-active-nav text-white'
-                            : 'text-slate-200 hover:bg-white/[0.06]'
+                            ? 'bg-[var(--bg-subtle-hover)] text-[var(--text-primary)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
                         }`}
                       >
                         <span className="flex items-center gap-2.5 truncate">
-                          <cmd.icon size={15} className="shrink-0 text-[rgb(var(--aurora-2))]" />
+                          <cmd.icon size={14} className="shrink-0 text-[var(--text-muted)]" />
                           <span className="truncate">{cmd.label}</span>
                         </span>
-                        <span className="font-mono-num shrink-0 rounded bg-white/8 px-1.5 py-0.5 text-[10px] text-slate-400">
+                        <span className="studio-kbd shrink-0 rounded px-1.5 py-0.5 text-[10px]">
                           {cmd.hint}
                         </span>
                       </button>
@@ -362,7 +362,7 @@ export function CommandPalette() {
               )}
 
               {combinedCount === 0 && (
-                <div className="py-10 text-center text-xs text-slate-400">
+                <div className="py-10 text-center text-xs text-[var(--text-muted)]">
                   {t.commandPalette.noResults}
                 </div>
               )}

@@ -10,17 +10,18 @@ export function ToastBanner() {
       {toast && (
         <motion.div
           key={toast.id}
-          initial={{ opacity: 0, y: -20, scale: 0.95 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: -16, scale: 0.95 }}
-          className="aurora-floating pointer-events-none fixed top-16 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-2xl px-4 py-2.5 text-xs font-medium text-white"
+          initial={{ opacity: 0, y: -12 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -10 }}
+          transition={{ duration: 0.16 }}
+          className="studio-floating pointer-events-none fixed top-14 left-1/2 z-[60] flex -translate-x-1/2 items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-medium text-[var(--text-primary)]"
         >
           {toast.tone === 'success' ? (
-            <CheckCircle2 size={15} className="text-emerald-400" />
+            <CheckCircle2 size={14} className="text-[var(--accent)]" />
           ) : toast.tone === 'error' ? (
-            <XCircle size={15} className="text-rose-400" />
+            <XCircle size={14} className="text-[var(--danger)]" />
           ) : (
-            <Info size={15} className="text-[rgb(var(--aurora-1))]" />
+            <Info size={14} className="text-[var(--text-secondary)]" />
           )}
           <span>{toast.message}</span>
         </motion.div>

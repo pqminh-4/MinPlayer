@@ -87,52 +87,43 @@ export function UpdateModal() {
           onClick={() => {
             if (!isBusy) setModalOpen(false);
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 backdrop-blur-md"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-4 backdrop-blur-[2px]"
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.94, y: 14 }}
+            initial={{ opacity: 0, scale: 0.97, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.94, y: 12 }}
-            transition={{ type: 'spring', stiffness: 300, damping: 26 }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.16 }}
             onClick={(e) => e.stopPropagation()}
-            className="aurora-floating relative w-full max-w-lg overflow-hidden rounded-3xl p-6"
+            className="studio-floating relative w-full max-w-lg overflow-hidden rounded-2xl p-6"
           >
-            {/* Ambient Aurora Header Glow */}
-            <div
-              className="pointer-events-none absolute -top-20 -right-20 h-56 w-56 rounded-full blur-[75px]"
-              style={{
-                background:
-                  'radial-gradient(circle, rgba(var(--aurora-1) / 0.42), rgba(var(--aurora-2) / 0.25), transparent 72%)',
-              }}
-            />
-
             {/* Header */}
-            <div className="relative z-10 flex items-start justify-between gap-3">
+            <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3">
-                <BrandLogo size={46} glow />
+                <BrandLogo size={40} />
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="font-display text-lg font-bold text-white">
+                    <h2 className="font-display text-base font-semibold text-[var(--text-primary)]">
                       {t.updater.availableTitle}
                     </h2>
                     {availableUpdate?.isSimulated && (
-                      <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-200">
+                      <span className="rounded border border-[var(--border-subtle)] bg-[var(--warning-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--warning)]">
                         Dev Preview
                       </span>
                     )}
                   </div>
                   {availableUpdate && (
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-mono-num rounded-md bg-white/8 px-2 py-0.5 text-slate-300">
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="font-mono-num rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[var(--text-secondary)]">
                         v{normalizeVersion(currentVersion)}
                       </span>
-                      <ArrowRight size={13} className="text-slate-400" />
-                      <span className="font-mono-num rounded-md border border-cyan-400/35 bg-cyan-400/15 px-2 py-0.5 font-semibold text-cyan-200">
+                      <ArrowRight size={12} className="text-[var(--text-muted)]" />
+                      <span className="font-mono-num rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 font-semibold text-[var(--accent)]">
                         v{normalizeVersion(availableUpdate.version)}
                       </span>
                       {availableUpdate.date && (
-                        <span className="text-[11px] text-slate-400">
-                          • {formatReleaseDate(availableUpdate.date, language)}
+                        <span className="text-[11px] text-[var(--text-muted)]">
+                          · {formatReleaseDate(availableUpdate.date, language)}
                         </span>
                       )}
                     </div>
@@ -143,83 +134,75 @@ export function UpdateModal() {
               {!isBusy && (
                 <button
                   onClick={() => setModalOpen(false)}
-                  className="rounded-xl p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+                  className="studio-btn-ghost flex h-7 w-7 items-center justify-center rounded-md"
                   aria-label="Close modal"
                 >
-                  <X size={16} />
+                  <X size={15} />
                 </button>
               )}
             </div>
 
-            {/* Security Trust Pill */}
-            <div className="relative z-10 mt-4 inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-medium text-emerald-200">
-              <ShieldCheck size={13} />
+            <div className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent)]">
+              <ShieldCheck size={12} />
               {t.updater.verifiedBadge}
             </div>
 
-            {/* Body: Error / Active Download Progress / Release Notes */}
-            <div className="relative z-10 mt-4">
+            <div className="mt-4">
               {status === 'error' ? (
-                <div className="rounded-2xl border border-rose-400/30 bg-rose-500/10 p-4 text-xs text-rose-100">
-                  <div className="flex items-center gap-2 font-semibold text-rose-200">
-                    <AlertTriangle size={16} />
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--danger-soft)] p-4 text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-[var(--danger)]">
+                    <AlertTriangle size={15} />
                     {t.updater.errorHeading}
                   </div>
-                  <p className="mt-1.5 break-words text-rose-200/85">
+                  <p className="mt-1.5 break-words text-[var(--text-secondary)]">
                     {errorMessage || t.updater.errorFallback}
                   </p>
                   <div className="mt-4 flex flex-wrap gap-2">
                     <button
                       onClick={() => void checkForUpdates({ silent: false })}
-                      className="aurora-btn-primary flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs"
+                      className="studio-btn-primary flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs"
                     >
-                      <RefreshCw size={13} />
+                      <RefreshCw size={12} />
                       {t.updater.retry}
                     </button>
                     <button
                       onClick={() => void tauriApi.openExternalUrl(GITHUB_RELEASES_URL)}
-                      className="aurora-pill flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs text-slate-200"
+                      className="studio-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs"
                     >
-                      <ExternalLink size={13} />
+                      <ExternalLink size={12} />
                       {t.updater.openGithub}
                     </button>
                   </div>
                 </div>
               ) : isBusy ? (
-                <div className="space-y-4 rounded-2xl border border-white/10 bg-white/[0.04] p-5">
+                <div className="space-y-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="flex items-center gap-2 font-medium text-white">
+                    <span className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
                       {status === 'restarting' ? (
-                        <CheckCircle2 size={15} className="text-emerald-400" />
+                        <CheckCircle2 size={14} className="text-[var(--accent)]" />
                       ) : (
-                        <Loader2 size={15} className="animate-spin text-[rgb(var(--aurora-1))]" />
+                        <Loader2 size={14} className="animate-spin text-[var(--accent)]" />
                       )}
                       {stageLabel}
                     </span>
-                    <span className="font-mono-num font-bold text-[rgb(var(--aurora-1))]">
+                    <span className="font-mono-num font-semibold text-[var(--accent)]">
                       {progress.percent}%
                     </span>
                   </div>
 
-                  {/* Luminous Aurora Progress Bar */}
-                  <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/10">
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                     <div
-                      className="h-full rounded-full transition-[width] duration-200"
-                      style={{
-                        width: `${Math.max(4, progress.percent)}%`,
-                        background:
-                          'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
-                        boxShadow: '0 0 18px rgba(var(--aurora-1) / 0.7)',
-                      }}
+                      className="h-full rounded-full bg-[var(--accent-solid)] transition-[width] duration-200"
+                      style={{ width: `${Math.max(4, progress.percent)}%` }}
                     />
                   </div>
 
-                  <div className="font-mono-num flex items-center justify-between text-[11px] text-slate-300">
+                  <div className="font-mono-num flex items-center justify-between text-[11px] text-[var(--text-muted)]">
                     <span>
                       {formatBytes(progress.downloadedBytes)}
                       {progress.totalBytes ? ` / ${formatBytes(progress.totalBytes)}` : ''}
                     </span>
-                    <span className="text-cyan-200">
+                    <span className="text-[var(--text-secondary)]">
                       {progress.speedBytesPerSec > 0
                         ? formatDownloadSpeed(progress.speedBytesPerSec)
                         : ''}
@@ -227,17 +210,17 @@ export function UpdateModal() {
                   </div>
                 </div>
               ) : (
-                <div className="max-h-60 space-y-3 overflow-y-auto rounded-2xl border border-white/10 bg-slate-950/45 p-4 text-xs">
-                  <div className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                <div className="max-h-60 space-y-3 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs">
+                  <div className="text-[11px] font-medium text-[var(--text-muted)]">
                     {t.updater.releaseNotes}
                   </div>
                   {sections.length > 0 ? (
                     sections.map((sec, idx) => (
-                      <div key={idx} className="space-y-1.5">
+                      <div key={idx} className="space-y-1">
                         {sec.heading && (
-                          <div className="font-semibold text-cyan-200">{sec.heading}</div>
+                          <div className="font-semibold text-[var(--text-primary)]">{sec.heading}</div>
                         )}
-                        <ul className="space-y-1.5 pl-4 text-slate-200/90">
+                        <ul className="space-y-1 pl-4 text-[var(--text-secondary)]">
                           {sec.items.map((line, li) => (
                             <li key={li} className="list-disc leading-relaxed">
                               {line}
@@ -247,20 +230,17 @@ export function UpdateModal() {
                       </div>
                     ))
                   ) : (
-                    <p className="text-slate-300">
-                      {t.updater.defaultNotes}
-                    </p>
+                    <p className="text-[var(--text-secondary)]">{t.updater.defaultNotes}</p>
                   )}
                 </div>
               )}
             </div>
 
-            {/* Footer Action Buttons */}
             {!isBusy && status !== 'error' && availableUpdate && (
-              <div className="relative z-10 mt-5 flex flex-wrap items-center justify-between gap-2">
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
                 <button
                   onClick={skipCurrentUpdate}
-                  className="rounded-xl px-3 py-2 text-xs text-slate-400 transition hover:bg-white/[0.06] hover:text-slate-200"
+                  className="studio-btn-ghost rounded-lg px-2.5 py-1.5 text-xs"
                 >
                   {t.updater.skipVersion}
                 </button>
@@ -270,15 +250,15 @@ export function UpdateModal() {
                       dismissBanner();
                       setModalOpen(false);
                     }}
-                    className="aurora-pill rounded-xl px-4 py-2 text-xs font-medium text-slate-200 hover:text-white"
+                    className="studio-btn-secondary h-8 rounded-lg px-3.5 text-xs"
                   >
                     {t.updater.remindLater}
                   </button>
                   <button
                     onClick={() => void startUpdateInstall()}
-                    className="aurora-btn-primary flex items-center gap-1.5 rounded-xl px-5 py-2 text-xs"
+                    className="studio-btn-primary flex h-8 items-center gap-1.5 rounded-lg px-4 text-xs"
                   >
-                    <ArrowDownToLine size={14} />
+                    <ArrowDownToLine size={13} />
                     {t.updater.updateNow}
                   </button>
                 </div>

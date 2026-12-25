@@ -158,8 +158,7 @@ export default function App() {
         state.miniPlayerOpen &&
         (state.theme !== prevState.theme ||
           state.language !== prevState.language ||
-          state.glassBlur !== prevState.glassBlur ||
-          state.auroraIntensity !== prevState.auroraIntensity ||
+          state.lowSpec !== prevState.lowSpec ||
           state.adaptiveColors !== prevState.adaptiveColors)
       ) {
         usePlayerStore.getState().broadcastMiniSync();
@@ -364,7 +363,7 @@ export default function App() {
   };
 
   return (
-    <div className="aurora-window-frame relative flex h-screen w-screen flex-col overflow-hidden rounded-xl">
+    <div className="studio-window-frame relative flex h-screen w-screen flex-col overflow-hidden rounded-xl">
       <AuroraBackdrop />
       <Titlebar />
 
@@ -374,10 +373,10 @@ export default function App() {
           <AnimatePresence mode="wait">
             <motion.div
               key={activeNav}
-              initial={{ opacity: 0, y: 10 }}
+              initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8 }}
-              transition={{ duration: 0.18, ease: 'easeOut' }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.14, ease: [0.2, 0, 0, 1] }}
               className="h-full w-full"
             >
               {renderPage()}
@@ -398,19 +397,21 @@ export default function App() {
       <UpdateModal />
       <ToastBanner />
 
-      {/* Drag & Drop Frosted Glass Overlay */}
+      {/* Drag & Drop Overlay */}
       <AnimatePresence>
         {dragActive && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="pointer-events-none fixed inset-3 z-50 flex flex-col items-center justify-center rounded-3xl border-2 border-dashed border-[rgb(var(--aurora-1))] bg-slate-950/75 backdrop-blur-2xl"
+            className="pointer-events-none fixed inset-3 z-50 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--bg-canvas)]/90 backdrop-blur-md"
           >
-            <div className="aurora-btn-primary mb-4 flex h-16 w-16 items-center justify-center rounded-2xl">
-              <Upload size={30} />
+            <div className="studio-btn-primary mb-3 flex h-14 w-14 items-center justify-center rounded-xl">
+              <Upload size={26} />
             </div>
-            <p className="font-display text-lg font-bold text-white">{t.player.dropFilesHint}</p>
+            <p className="font-display text-base font-semibold text-[var(--text-primary)]">
+              {t.player.dropFilesHint}
+            </p>
           </motion.div>
         )}
       </AnimatePresence>

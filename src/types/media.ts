@@ -122,7 +122,17 @@ export interface ScanProgressEvent {
   done: boolean;
 }
 
-export type AuroraThemeId = 'borealis' | 'nebula' | 'solar' | 'emerald' | 'obsidian' | 'adaptive';
+export type StudioThemeMode = 'dark' | 'light' | 'system';
+
+// Retained alias for backward compatibility with persisted settings & setup seeds
+export type AuroraThemeId =
+  | StudioThemeMode
+  | 'borealis'
+  | 'nebula'
+  | 'solar'
+  | 'emerald'
+  | 'obsidian'
+  | 'adaptive';
 
 export type VisualizerMode =
   | 'aurora_silk'
@@ -238,6 +248,7 @@ export interface MiniPlayerSyncPayload {
   language?: LanguageCode;
   glassBlur?: number;
   auroraIntensity?: number;
+  lowSpec?: boolean;
   adaptiveColors: [string, string, string] | null;
   artworkUrl: string | null;
   bassEnergy: number;
@@ -250,6 +261,7 @@ export interface AppSettings {
   auroraIntensity: number; // 0.3..1.4
   audioReactiveAurora: boolean;
   windowVibrancy: boolean;
+  lowSpec?: boolean;
   minimizeToTray: boolean;
   crossfadeSeconds: number; // 0..12
   tmdbApiKey: string;

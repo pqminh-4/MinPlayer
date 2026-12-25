@@ -23,38 +23,40 @@ export function InsightsPage() {
   const maxDayPlays = Math.max(1, ...(insights?.recentActivity.map((d) => d.plays) ?? [1]));
 
   return (
-    <div className="h-full space-y-6 overflow-y-auto px-6 pt-6 pb-32">
+    <div className="h-full space-y-6 overflow-y-auto px-7 pt-6 pb-32">
       <div>
-        <h1 className="font-display text-2xl font-bold text-white">{t.insights.title}</h1>
-        <p className="mt-0.5 text-xs text-slate-400">{t.insights.privacyNote}</p>
+        <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+          {t.insights.title}
+        </h1>
+        <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{t.insights.privacyNote}</p>
       </div>
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="aurora-card rounded-2xl p-5">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <Flame size={15} className="text-amber-300" />
+        <div className="studio-card rounded-xl p-4">
+          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+            <Flame size={14} className="text-[var(--text-muted)]" />
             {t.insights.totalPlays}
           </div>
-          <div className="font-mono-num mt-2 text-3xl font-bold text-white">
+          <div className="font-mono-num mt-2 text-2xl font-semibold text-[var(--text-primary)]">
             {insights?.totalPlays ?? 0}
           </div>
         </div>
-        <div className="aurora-card rounded-2xl p-5">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <Clock size={15} className="text-cyan-300" />
+        <div className="studio-card rounded-xl p-4">
+          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+            <Clock size={14} className="text-[var(--text-muted)]" />
             {t.insights.totalListenTime}
           </div>
-          <div className="font-mono-num mt-2 text-3xl font-bold text-white">
+          <div className="font-mono-num mt-2 text-2xl font-semibold text-[var(--text-primary)]">
             {formatLongDuration(insights?.totalDurationMs ?? 0, language)}
           </div>
         </div>
-        <div className="aurora-card rounded-2xl p-5">
-          <div className="flex items-center gap-2 text-xs text-slate-400">
-            <Disc3 size={15} className="text-indigo-300" />
+        <div className="studio-card rounded-xl p-4">
+          <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+            <Disc3 size={14} className="text-[var(--text-muted)]" />
             {t.insights.librarySize}
           </div>
-          <div className="font-mono-num mt-2 text-3xl font-bold text-white">
+          <div className="font-mono-num mt-2 text-2xl font-semibold text-[var(--text-primary)]">
             {(insights?.totalAudioCount ?? 0) +
               (insights?.totalVideoCount ?? 0) +
               (insights?.totalStreamCount ?? 0)}
@@ -63,71 +65,69 @@ export function InsightsPage() {
       </div>
 
       {/* Activity, Top Artists & Top Genres */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <div className="aurora-card rounded-2xl p-5">
-          <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-white">
-            <BarChart3 size={16} className="text-[rgb(var(--aurora-1))]" />
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <div className="studio-card rounded-xl p-5">
+          <div className="mb-4 flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+            <BarChart3 size={15} className="text-[var(--accent)]" />
             {t.insights.activity14Days}
           </div>
           {insights && insights.recentActivity.length > 0 ? (
-            <div className="flex h-44 items-end gap-2 pt-4">
+            <div className="flex h-40 items-end gap-1.5 pt-4">
               {insights.recentActivity.map((d) => (
                 <div key={d.day} className="flex flex-1 flex-col items-center gap-1.5">
-                  <span className="font-mono-num text-[10px] text-cyan-200">{d.plays}</span>
+                  <span className="font-mono-num text-[10px] text-[var(--text-secondary)]">
+                    {d.plays}
+                  </span>
                   <div
-                    className="w-full max-w-[28px] rounded-t-lg transition-all"
-                    style={{
-                      height: `${Math.max(10, (d.plays / maxDayPlays) * 120)}px`,
-                      background:
-                        'linear-gradient(180deg, rgb(var(--aurora-1)), rgb(var(--aurora-3)))',
-                    }}
+                    className="w-full max-w-[22px] rounded-t-md bg-[var(--accent-solid)] transition-all"
+                    style={{ height: `${Math.max(8, (d.plays / maxDayPlays) * 112)}px` }}
                   />
-                  <span className="font-mono-num text-[9px] text-slate-400">{d.day.slice(5)}</span>
+                  <span className="font-mono-num text-[9px] text-[var(--text-muted)]">
+                    {d.day.slice(5)}
+                  </span>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="flex h-40 items-center justify-center text-center text-xs text-slate-400">
+            <div className="flex h-36 items-center justify-center text-center text-xs text-[var(--text-muted)]">
               {t.insights.noActivityYet}
             </div>
           )}
         </div>
 
-        <div className="aurora-card rounded-2xl p-5">
-          <div className="mb-4 text-sm font-semibold text-white">{t.insights.topArtists}</div>
+        <div className="studio-card rounded-xl p-5">
+          <div className="mb-4 text-[13px] font-semibold text-[var(--text-primary)]">
+            {t.insights.topArtists}
+          </div>
           {insights && insights.topArtists.length > 0 ? (
             <div className="space-y-3">
               {insights.topArtists.map((art) => (
                 <div key={art.name} className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="truncate font-medium text-slate-200">{art.name}</span>
-                    <span className="font-mono-num text-cyan-200">
+                    <span className="truncate font-medium text-[var(--text-primary)]">{art.name}</span>
+                    <span className="font-mono-num text-[var(--text-muted)]">
                       {art.plays} {t.common.plays}
                     </span>
                   </div>
-                  <div className="h-2 overflow-hidden rounded-full bg-white/8">
+                  <div className="h-1.5 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                     <div
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${(art.plays / maxArtistPlays) * 100}%`,
-                        background:
-                          'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)))',
-                      }}
+                      className="h-full rounded-full bg-[var(--accent-solid)]"
+                      style={{ width: `${(art.plays / maxArtistPlays) * 100}%` }}
                     />
                   </div>
                 </div>
               ))}
             </div>
           ) : (
-            <div className="flex h-40 items-center justify-center text-xs text-slate-400">
+            <div className="flex h-36 items-center justify-center text-xs text-[var(--text-muted)]">
               {t.insights.noArtistData}
             </div>
           )}
         </div>
 
-        <div className="aurora-card rounded-2xl p-5">
-          <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-white">
-            <Tag size={15} className="text-[rgb(var(--aurora-3))]" />
+        <div className="studio-card rounded-xl p-5">
+          <div className="mb-4 flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+            <Tag size={14} className="text-[var(--text-muted)]" />
             {t.insights.topGenres}
           </div>
           {insights && insights.topGenres.length > 0 ? (
@@ -137,19 +137,15 @@ export function InsightsPage() {
                 return (
                   <div key={label} className="space-y-1">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="truncate font-medium text-slate-200">{label}</span>
-                      <span className="font-mono-num text-indigo-200">
+                      <span className="truncate font-medium text-[var(--text-primary)]">{label}</span>
+                      <span className="font-mono-num text-[var(--text-muted)]">
                         {genre.count} {t.common.items}
                       </span>
                     </div>
-                    <div className="h-2 overflow-hidden rounded-full bg-white/8">
+                    <div className="h-1.5 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
                       <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${(genre.count / maxGenreCount) * 100}%`,
-                          background:
-                            'linear-gradient(90deg, rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
-                        }}
+                        className="h-full rounded-full bg-[var(--text-secondary)]"
+                        style={{ width: `${(genre.count / maxGenreCount) * 100}%` }}
                       />
                     </div>
                   </div>
@@ -157,7 +153,7 @@ export function InsightsPage() {
               })}
             </div>
           ) : (
-            <div className="flex h-40 items-center justify-center text-xs text-slate-400">
+            <div className="flex h-36 items-center justify-center text-xs text-[var(--text-muted)]">
               {t.insights.noGenreData}
             </div>
           )}
@@ -165,27 +161,27 @@ export function InsightsPage() {
       </div>
 
       {/* Recent Playback History */}
-      <div className="aurora-card rounded-2xl p-5">
-        <div className="mb-4 flex items-center gap-2 text-sm font-semibold text-white">
-          <History size={16} className="text-[rgb(var(--aurora-2))]" />
+      <div className="studio-card rounded-xl p-5">
+        <div className="mb-3 flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
+          <History size={15} className="text-[var(--text-muted)]" />
           {t.insights.recentHistory}
         </div>
         {history.length === 0 ? (
-          <p className="text-xs text-slate-400">{t.insights.noHistoryYet}</p>
+          <p className="text-xs text-[var(--text-muted)]">{t.insights.noHistoryYet}</p>
         ) : (
-          <div className="space-y-1.5">
+          <div className="space-y-0.5">
             {history.slice(0, 25).map((h) => (
               <div
                 key={h.id}
-                className="flex items-center justify-between gap-3 rounded-xl px-3 py-2 hover:bg-white/[0.05]"
+                className="flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 hover:bg-[var(--bg-subtle)]"
               >
                 <div className="flex min-w-0 items-center gap-3">
-                  <ArtworkThumb item={h.item} className="h-9 w-9 shrink-0" iconSize={15} rounded="rounded-lg" />
+                  <ArtworkThumb item={h.item} className="h-9 w-9 shrink-0" iconSize={15} rounded="rounded-md" />
                   <div className="min-w-0">
-                    <div className="truncate text-xs font-medium text-white">
+                    <div className="truncate text-xs font-medium text-[var(--text-primary)]">
                       {h.item?.title || h.mediaId}
                     </div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[11px] text-[var(--text-muted)]">
                       {new Date(h.playedAt).toLocaleString(locale)}
                     </div>
                   </div>
@@ -193,9 +189,9 @@ export function InsightsPage() {
                 {h.item && (
                   <button
                     onClick={() => void playMedia(h.item!)}
-                    className="aurora-pill flex h-8 w-8 items-center justify-center rounded-lg text-slate-200 hover:text-white"
+                    className="studio-btn-secondary flex h-7 w-7 items-center justify-center rounded-md"
                   >
-                    <Play size={13} fill="currentColor" className="ml-0.5" />
+                    <Play size={12} fill="currentColor" className="ml-0.5" />
                   </button>
                 )}
               </div>

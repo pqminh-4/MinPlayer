@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Music2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
 import { isTauriEnv, tauriApi } from '@/lib/tauri';
-import { applyAuroraThemeToDocument } from '@/styles/themes';
+import { applyStudioThemeToDocument } from '@/styles/themes';
 import { formatTime } from '@/lib/format';
 import { getTranslations } from '@/i18n/translations';
 import type { MiniPlayerSyncPayload } from '@/types/media';
@@ -14,10 +14,9 @@ export function MiniPlayerApp() {
     currentTime: 0,
     duration: 0,
     volume: 0.85,
-    theme: 'borealis',
+    theme: 'dark',
     language: 'vi',
-    glassBlur: 26,
-    auroraIntensity: 1.0,
+    lowSpec: false,
     adaptiveColors: null,
     artworkUrl: null,
     bassEnergy: 0,
@@ -37,23 +36,20 @@ export function MiniPlayerApp() {
     let active = true;
     let unlisten: (() => void) | null = null;
 
-    // Reveal the frameless window once React mounts (eliminates initial white flash)
     if (isTauriEnv()) {
       const win = getCurrentWindow();
       void win.show().then(() => win.setFocus()).catch(() => {});
     }
 
-    // Register listener BEFORE emitting request_sync so the initial snapshot is never missed
     void tauriApi
       .listenEvent<MiniPlayerSyncPayload>('mini-sync', (payload) => {
         if (!active) return;
         setState(payload);
-        applyAuroraThemeToDocument(
-          payload.theme,
-          payload.adaptiveColors,
-          payload.glassBlur ?? 26,
-          payload.auroraIntensity ?? 1.0,
-        );
+        applyStudioThemeToDocument(payload.theme, {
+          adaptiveTriplets: payload.adaptiveColors,
+          lowSpec: payload.lowSpec,
+          micaEnabled: true,
+        });
       })
       .then((fn) => {
         if (!active) {
@@ -101,20 +97,10 @@ export function MiniPlayerApp() {
   return (
     <div
       data-tauri-drag-region
-      className="aurora-window-frame relative flex h-screen w-screen flex-col justify-between overflow-hidden rounded-2xl p-3.5"
+      className="studio-window-frame relative flex h-screen w-screen flex-col justify-between overflow-hidden rounded-xl p-3"
     >
-      {/* Ambient aurora glow reacting to bass energy */}
-      <div
-        className="pointer-events-none absolute -top-10 -left-10 h-40 w-56 rounded-full blur-[55px] transition-opacity duration-200"
-        style={{
-          opacity: 0.45 + state.bassEnergy * 0.45,
-          background:
-            'radial-gradient(circle, rgba(var(--aurora-1) / 0.7), rgba(var(--aurora-3) / 0.4), transparent 72%)',
-        }}
-      />
-
-      <div className="relative z-10 flex items-center gap-3" data-tauri-drag-region>
-        <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl bg-slate-900/80 ring-1 ring-white/20">
+      <div className="flex items-center gap-3" data-tauri-drag-region>
+        <div className="relative h-13 w-13 shrink-0 overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)]">
           {state.artworkUrl ? (
             <img
               src={state.artworkUrl}
@@ -122,51 +108,51 @@ export function MiniPlayerApp() {
               className="h-full w-full object-cover"
             />
           ) : (
-            <div className="flex h-full w-full items-center justify-center text-[rgb(var(--aurora-1))]">
-              <Music2 size={22} />
+            <div className="flex h-full w-full items-center justify-center text-[var(--text-muted)]">
+              <Music2 size={20} />
             </div>
           )}
         </div>
 
         <div className="min-w-0 flex-1" data-tauri-drag-region>
-          <div className="truncate text-sm font-bold text-white">
+          <div className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
             {state.currentItem?.title || 'MinPlayer Mini'}
           </div>
-          <div className="truncate text-xs text-slate-300/85">
+          <div className="truncate text-xs text-[var(--text-secondary)]">
             {state.currentItem?.artist || state.currentItem?.seriesName || t.common.waitingPlayback}
           </div>
 
           <div
-            className="no-drag mt-2 flex items-center gap-2"
+            className="no-drag mt-1.5 flex items-center gap-1.5"
             onMouseDown={(e) => e.stopPropagation()}
           >
             <button
               onClick={() => sendAction('prev')}
               aria-label={t.player.prevTooltip}
               title={t.player.prevTooltip}
-              className="rounded-lg p-1 text-slate-300 hover:bg-white/10 hover:text-white"
+              className="studio-btn-ghost rounded-md p-1"
             >
-              <SkipBack size={15} fill="currentColor" />
+              <SkipBack size={14} fill="currentColor" />
             </button>
             <button
               onClick={() => sendAction('toggle')}
               aria-label={t.player.playPauseTooltip}
               title={t.player.playPauseTooltip}
-              className="aurora-btn-primary flex h-8 w-8 items-center justify-center rounded-full"
+              className="studio-btn-primary flex h-7 w-7 items-center justify-center rounded-full"
             >
               {state.isPlaying ? (
-                <Pause size={15} fill="currentColor" />
+                <Pause size={13} fill="currentColor" />
               ) : (
-                <Play size={15} fill="currentColor" className="ml-0.5" />
+                <Play size={13} fill="currentColor" className="ml-0.5" />
               )}
             </button>
             <button
               onClick={() => sendAction('next')}
               aria-label={t.player.nextTooltip}
               title={t.player.nextTooltip}
-              className="rounded-lg p-1 text-slate-300 hover:bg-white/10 hover:text-white"
+              className="studio-btn-ghost rounded-md p-1"
             >
-              <SkipForward size={15} fill="currentColor" />
+              <SkipForward size={14} fill="currentColor" />
             </button>
           </div>
         </div>
@@ -175,28 +161,24 @@ export function MiniPlayerApp() {
           onMouseDown={(e) => e.stopPropagation()}
           onClick={() => void handleClose()}
           aria-label="Close Mini-Player"
-          className="no-drag self-start rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-500/80 hover:text-white"
+          className="no-drag self-start rounded-md p-1 text-[var(--text-muted)] transition hover:bg-red-500/90 hover:text-white"
         >
-          <X size={14} />
+          <X size={13} />
         </button>
       </div>
 
-      {/* Commit-on-release Scrub Bar (prevents FFmpeg seek spam during drag) */}
       <div
-        className="no-drag relative z-10 mt-2 flex items-center gap-2"
+        className="no-drag mt-2 flex items-center gap-2"
         onMouseDown={(e) => e.stopPropagation()}
       >
-        <span className="font-mono-num text-[10px] text-slate-300">
+        <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
           {formatTime(shownTime)}
         </span>
         <div className="relative flex flex-1 items-center">
-          <div className="pointer-events-none absolute inset-x-0 h-[4px] overflow-hidden rounded-full bg-white/15">
+          <div className="pointer-events-none absolute inset-x-0 h-[3.5px] overflow-hidden rounded-full bg-[var(--border-strong)]">
             <div
-              className="h-full rounded-full"
-              style={{
-                width: `${pct}%`,
-                background: 'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)))',
-              }}
+              className="h-full rounded-full bg-[var(--accent-solid)]"
+              style={{ width: `${pct}%` }}
             />
           </div>
           <input
@@ -209,10 +191,10 @@ export function MiniPlayerApp() {
             onPointerUp={commitScrub}
             onMouseUp={commitScrub}
             onKeyUp={commitScrub}
-            className="aurora-slider relative z-10 w-full"
+            className="studio-slider relative z-10 w-full"
           />
         </div>
-        <span className="font-mono-num text-[10px] text-slate-400">
+        <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
           {state.duration > 0 ? formatTime(state.duration) : 'LIVE'}
         </span>
       </div>

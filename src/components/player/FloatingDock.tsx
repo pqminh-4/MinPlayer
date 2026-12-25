@@ -55,6 +55,7 @@ export function FloatingDock() {
 
   const {
     language,
+    lowSpec,
     eqOpen,
     setEqOpen,
     queueOpen,
@@ -88,12 +89,12 @@ export function FloatingDock() {
   };
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-4 pb-3.5">
-      <div className="aurora-floating pointer-events-auto relative mx-auto flex h-[78px] max-w-[1440px] items-center justify-between gap-4 rounded-2xl px-4">
-        {/* Subtle edge-faded ambient visualizer strip behind dock — suspended when obscured by fullscreen overlay */}
-        {liveItem && visualizerMode !== 'off' && (
-          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-2xl">
-            <div className="visualizer-edge-fade absolute inset-x-0 bottom-0 h-12 opacity-38">
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-3.5 pb-3">
+      <div className="studio-floating pointer-events-auto relative mx-auto flex h-[70px] max-w-[1440px] items-center justify-between gap-4 rounded-xl px-3.5">
+        {/* Whisper-subtle compact visualizer strip when playing */}
+        {liveItem && visualizerMode !== 'off' && !lowSpec && (
+          <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl">
+            <div className="visualizer-edge-fade absolute inset-x-0 bottom-0 h-9 opacity-[0.2]">
               <AudioVisualizer
                 mode={visualizerMode}
                 isPlaying={isPlaying}
@@ -108,35 +109,35 @@ export function FloatingDock() {
           </div>
         )}
 
-        {/* Left: Current Media Info */}
+        {/* Left: Track Artwork & Metadata */}
         <div className="relative z-10 flex w-[28%] min-w-[200px] items-center gap-3">
           {liveItem ? (
             <>
               <button
                 onClick={openImmersiveStage}
-                className="group relative shrink-0 overflow-hidden rounded-xl transition hover:scale-105"
+                className="group relative shrink-0 overflow-hidden rounded-lg transition hover:opacity-90"
                 title={t.player.openFullscreen}
               >
-                <ArtworkThumb item={liveItem} className="h-12 w-12" />
-                <div className="absolute inset-0 flex items-center justify-center bg-black/45 opacity-0 transition group-hover:opacity-100">
-                  {isVideo ? <Film size={16} /> : <Maximize2 size={15} />}
+                <ArtworkThumb item={liveItem} className="h-11 w-11" rounded="rounded-lg" />
+                <div className="absolute inset-0 flex items-center justify-center bg-black/50 text-white opacity-0 transition group-hover:opacity-100">
+                  {isVideo ? <Film size={15} /> : <Maximize2 size={14} />}
                 </div>
               </button>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={openImmersiveStage}
-                    className="truncate text-left text-sm font-semibold text-white hover:underline"
+                    className="truncate text-left text-[13px] font-semibold text-[var(--text-primary)] hover:underline"
                   >
                     {liveItem.title}
                   </button>
                   {isLosslessTrack(liveItem) && (
-                    <span className="shrink-0 rounded bg-cyan-400/20 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-cyan-200 uppercase">
+                    <span className="font-mono-num shrink-0 rounded border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1 py-0.5 text-[9px] font-semibold tracking-wider text-[var(--accent)] uppercase">
                       Hi-Res
                     </span>
                   )}
                 </div>
-                <p className="truncate text-xs text-slate-300/80">
+                <p className="truncate text-xs text-[var(--text-secondary)]">
                   {liveItem.artist ||
                     liveItem.seriesName ||
                     (liveItem.mediaType === 'stream' ? 'Online Stream' : 'MinPlayer')}
@@ -144,97 +145,97 @@ export function FloatingDock() {
               </div>
               <button
                 onClick={() => void toggleFavorite(liveItem.id)}
-                className={`shrink-0 rounded-lg p-1.5 transition hover:bg-white/10 ${
-                  liveItem.isFavorite ? 'text-rose-400' : 'text-slate-400 hover:text-white'
+                className={`shrink-0 rounded-md p-1.5 transition hover:bg-[var(--bg-subtle-hover)] ${
+                  liveItem.isFavorite
+                    ? 'text-rose-500'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
                 title={t.player.favorite}
               >
-                <Heart size={16} fill={liveItem.isFavorite ? 'currentColor' : 'none'} />
+                <Heart size={15} fill={liveItem.isFavorite ? 'currentColor' : 'none'} />
               </button>
             </>
           ) : (
-            <div className="flex items-center gap-3 text-slate-400">
-              <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-white/10 bg-white/5">
-                <AudioWaveform size={18} className="text-slate-500" />
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]">
+                <AudioWaveform size={16} />
               </div>
               <div className="text-xs">
-                <div className="font-medium text-slate-300">{t.player.notPlaying}</div>
-                <div className="text-[11px] text-slate-500">{t.player.notPlayingHint}</div>
+                <div className="font-medium text-[var(--text-secondary)]">{t.player.notPlaying}</div>
+                <div className="text-[11px] text-[var(--text-muted)]">{t.player.notPlayingHint}</div>
               </div>
             </div>
           )}
         </div>
 
-        {/* Center: Transport & Luminous Scrub Bar */}
-        <div className="relative z-10 flex flex-1 flex-col items-center gap-1.5">
-          <div className="flex items-center gap-2.5">
+        {/* Center: Clean Transport & Scrub Bar */}
+        <div className="relative z-10 flex flex-1 flex-col items-center gap-1">
+          <div className="flex items-center gap-2">
             <button
               onClick={toggleShuffle}
-              className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
-                shuffle ? 'text-[rgb(var(--aurora-1))]' : 'text-slate-400 hover:text-white'
+              className={`rounded-md p-1.5 transition hover:bg-[var(--bg-subtle-hover)] ${
+                shuffle ? 'text-[var(--accent)]' : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
               title={t.player.shuffleTooltip}
             >
-              <Shuffle size={15} />
+              <Shuffle size={14} />
             </button>
             <button
               onClick={() => void playPrev()}
               disabled={!liveItem}
-              className="rounded-lg p-1.5 text-slate-200 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+              className="studio-btn-ghost rounded-md p-1.5 disabled:opacity-35"
               title={t.player.prevTooltip}
             >
-              <SkipBack size={18} fill="currentColor" />
+              <SkipBack size={16} fill="currentColor" />
             </button>
 
             <button
               onClick={() => void togglePlay()}
               disabled={!liveItem}
-              className="aurora-btn-primary flex h-10 w-10 items-center justify-center rounded-full disabled:opacity-40"
+              className="studio-btn-primary flex h-9 w-9 items-center justify-center rounded-full disabled:opacity-35"
               title={t.player.playPauseTooltip}
             >
               {isPlaying ? (
-                <Pause size={18} fill="currentColor" />
+                <Pause size={16} fill="currentColor" />
               ) : (
-                <Play size={18} fill="currentColor" className="ml-0.5" />
+                <Play size={16} fill="currentColor" className="ml-0.5" />
               )}
             </button>
 
             <button
               onClick={() => void playNext(false)}
               disabled={!liveItem}
-              className="rounded-lg p-1.5 text-slate-200 transition hover:bg-white/10 hover:text-white disabled:opacity-40"
+              className="studio-btn-ghost rounded-md p-1.5 disabled:opacity-35"
               title={t.player.nextTooltip}
             >
-              <SkipForward size={18} fill="currentColor" />
+              <SkipForward size={16} fill="currentColor" />
             </button>
             <button
               onClick={cycleRepeat}
-              className={`rounded-lg p-1.5 transition hover:bg-white/10 ${
-                repeat !== 'off' ? 'text-[rgb(var(--aurora-1))]' : 'text-slate-400 hover:text-white'
+              className={`rounded-md p-1.5 transition hover:bg-[var(--bg-subtle-hover)] ${
+                repeat !== 'off'
+                  ? 'text-[var(--accent)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               }`}
               title={`${t.player.repeatTooltip}: ${repeat}`}
             >
-              {repeat === 'one' ? <Repeat1 size={15} /> : <Repeat size={15} />}
+              {repeat === 'one' ? <Repeat1 size={14} /> : <Repeat size={14} />}
             </button>
           </div>
 
           <div className="flex w-full max-w-xl items-center gap-2.5">
-            <span className="font-mono-num w-11 text-right text-[11px] text-slate-300/90">
+            <span className="font-mono-num w-10 text-right text-[11px] text-[var(--text-muted)]">
               {formatTime(currentTime)}
             </span>
             <div className="relative flex flex-1 items-center">
-              <div className="pointer-events-none absolute inset-x-0 h-[5px] overflow-hidden rounded-full bg-white/12">
+              <div className="pointer-events-none absolute inset-x-0 h-[4px] overflow-hidden rounded-full bg-[var(--border-strong)]">
                 <div
-                  className="h-full rounded-full transition-[width] duration-100"
-                  style={{
-                    width: `${progressPct}%`,
-                    background:
-                      'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
-                  }}
+                  className="h-full rounded-full bg-[var(--accent-solid)] transition-[width] duration-100"
+                  style={{ width: `${progressPct}%` }}
                 />
                 {abLoop.a !== null && duration > 0 && (
                   <div
-                    className="absolute top-0 bottom-0 bg-amber-400/70"
+                    className="absolute top-0 bottom-0 bg-amber-500/80"
                     style={{
                       left: `${(abLoop.a / duration) * 100}%`,
                       width:
@@ -253,23 +254,25 @@ export function FloatingDock() {
                 value={Math.min(duration || 1, currentTime)}
                 disabled={!liveItem || duration <= 0}
                 onChange={(e) => seek(parseFloat(e.target.value))}
-                className="aurora-slider relative z-10 w-full"
+                className="studio-slider relative z-10 w-full"
               />
             </div>
-            <span className="font-mono-num w-11 text-[11px] text-slate-400">
-              {duration > 0 ? formatTime(duration) : 'LIVE'}
+            <span className="font-mono-num w-10 text-[11px] text-[var(--text-muted)]">
+              {!liveItem ? '--:--' : duration > 0 ? formatTime(duration) : 'LIVE'}
             </span>
           </div>
         </div>
 
-        {/* Right: Lyrics, EQ, Visualizer, Queue & 200% Volume */}
-        <div className="relative z-10 flex w-[28%] min-w-[210px] items-center justify-end gap-1.5">
+        {/* Right: Lyrics, Visualizer, EQ, Queue & Volume (up to 200%) */}
+        <div className="relative z-10 flex w-[28%] min-w-[210px] items-center justify-end gap-1">
           {liveItem && !isVideo && (
             <button
               onClick={() => setNowPlayingOpen(!nowPlayingOpen)}
               title={t.player.lyricsOverlayTooltip}
-              className={`rounded-lg p-2 transition hover:bg-white/10 ${
-                nowPlayingOpen ? 'bg-white/12 text-[rgb(var(--aurora-1))]' : 'text-slate-300'
+              className={`rounded-md p-1.5 transition ${
+                nowPlayingOpen
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'studio-btn-ghost'
               }`}
             >
               <Mic2 size={15} />
@@ -281,18 +284,13 @@ export function FloatingDock() {
               ref={visBtnRef}
               onClick={() => setVisPickerOpen((v) => !v)}
               title={`${t.player.visualizerModeTooltip}: ${activeStyleLabel}`}
-              className={`relative rounded-lg p-2 transition hover:bg-white/10 ${
-                visPickerOpen
-                  ? 'bg-white/12 text-[rgb(var(--aurora-1))]'
-                  : visualizerMode !== 'off'
-                    ? 'text-[rgb(var(--aurora-2))]'
-                    : 'text-slate-400'
+              className={`relative rounded-md p-1.5 transition ${
+                visPickerOpen || visualizerMode !== 'off'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'studio-btn-ghost'
               }`}
             >
               <AudioWaveform size={15} />
-              {visualizerMode !== 'off' && (
-                <span className="absolute right-1.5 bottom-1.5 h-1.5 w-1.5 rounded-full bg-[rgb(var(--aurora-1))] shadow-[0_0_6px_rgb(var(--aurora-1))]" />
-              )}
             </button>
             <VisualizerPicker
               open={visPickerOpen}
@@ -306,8 +304,8 @@ export function FloatingDock() {
           <button
             onClick={() => setEqOpen(!eqOpen)}
             title={t.player.eqTooltip}
-            className={`rounded-lg p-2 transition hover:bg-white/10 ${
-              eqOpen ? 'bg-white/12 text-[rgb(var(--aurora-1))]' : 'text-slate-300'
+            className={`rounded-md p-1.5 transition ${
+              eqOpen ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : 'studio-btn-ghost'
             }`}
           >
             <Sliders size={15} />
@@ -316,21 +314,20 @@ export function FloatingDock() {
           <button
             onClick={() => setQueueOpen(!queueOpen)}
             title={t.player.queueTooltip}
-            className={`rounded-lg p-2 transition hover:bg-white/10 ${
-              queueOpen ? 'bg-white/12 text-[rgb(var(--aurora-1))]' : 'text-slate-300'
+            className={`rounded-md p-1.5 transition ${
+              queueOpen ? 'bg-[var(--accent-soft)] text-[var(--accent)]' : 'studio-btn-ghost'
             }`}
           >
             <ListMusic size={15} />
           </button>
 
-          {/* Volume with 200% Boost */}
           <div className="ml-1 flex items-center gap-1.5">
             <button
               onClick={toggleMute}
-              className="rounded-lg p-1.5 text-slate-300 transition hover:bg-white/10 hover:text-white"
+              className="studio-btn-ghost rounded-md p-1.5"
               title={t.player.muteTooltip}
             >
-              {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+              {muted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
             </button>
             <input
               type="range"
@@ -339,12 +336,12 @@ export function FloatingDock() {
               step={0.02}
               value={muted ? 0 : volume}
               onChange={(e) => setVolume(parseFloat(e.target.value))}
-              className="aurora-slider w-20"
+              className="studio-slider w-20"
               title={`${t.player.volumeTooltip}: ${Math.round((muted ? 0 : volume) * 100)}%`}
             />
             <span
-              className={`font-mono-num w-9 text-right text-[10px] ${
-                volume > 1.05 ? 'font-semibold text-amber-300' : 'text-slate-400'
+              className={`font-mono-num w-8 text-right text-[10px] ${
+                volume > 1.05 ? 'font-semibold text-[var(--warning)]' : 'text-[var(--text-muted)]'
               }`}
             >
               {Math.round((muted ? 0 : volume) * 100)}%

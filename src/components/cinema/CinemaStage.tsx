@@ -890,20 +890,20 @@ export function CinemaStage() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onMouseMove={wakeHud}
-          className={`fixed inset-x-0 bottom-0 z-40 flex flex-col items-center justify-center overflow-hidden bg-[#03050b] ${
-            isFullscreen ? 'top-0' : 'top-12'
+          className={`fixed inset-x-0 bottom-0 z-40 flex flex-col items-center justify-center overflow-hidden bg-[#09090b] ${
+            isFullscreen ? 'top-0' : 'top-11'
           } ${hudVisible ? 'cursor-default' : 'cursor-none'}`}
         >
-          {/* Ambient Glow Cinema Halo */}
+          {/* Subtle Ambient Glow Cinema Halo */}
           {ambilightEnabled && (
             <div
-              className="pointer-events-none absolute inset-6 rounded-[40px] opacity-65 blur-[95px] transition-all duration-500"
+              className="pointer-events-none absolute inset-6 rounded-[36px] opacity-40 blur-[95px] transition-all duration-500"
               style={{
                 background: localAmbilightRgb
-                  ? `radial-gradient(circle at 20% 50%, rgb(${localAmbilightRgb[0]} / 0.65), transparent 55%),
-                     radial-gradient(circle at 50% 18%, rgb(${localAmbilightRgb[1]} / 0.55), transparent 55%),
-                     radial-gradient(circle at 82% 50%, rgb(${localAmbilightRgb[2]} / 0.65), transparent 55%)`
-                  : 'radial-gradient(circle at 50% 50%, rgba(var(--aurora-1) / 0.35), rgba(var(--aurora-3) / 0.2), transparent 72%)',
+                  ? `radial-gradient(circle at 20% 50%, rgb(${localAmbilightRgb[0]} / 0.55), transparent 55%),
+                     radial-gradient(circle at 50% 18%, rgb(${localAmbilightRgb[1]} / 0.45), transparent 55%),
+                     radial-gradient(circle at 82% 50%, rgb(${localAmbilightRgb[2]} / 0.55), transparent 55%)`
+                  : 'none',
               }}
             />
           )}
@@ -989,7 +989,7 @@ export function CinemaStage() {
             {showNextEpisodeCard && nextEpisode && (
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="aurora-floating absolute right-8 bottom-28 z-30 w-80 rounded-2xl p-4"
+                className="cinema-panel absolute right-8 bottom-28 z-30 w-80 rounded-2xl p-4"
               >
                 <div className="text-[11px] font-semibold tracking-wider text-cyan-300 uppercase">
                   {t.cinema.nextEpisodeIn} {remainingSec}s
@@ -1000,13 +1000,13 @@ export function CinemaStage() {
                 <div className="mt-3 flex items-center gap-2">
                   <button
                     onClick={() => void playMedia(nextEpisode)}
-                    className="aurora-btn-primary flex-1 rounded-xl py-2 text-xs"
+                    className="cinema-btn-primary flex-1 rounded-xl py-2 text-xs"
                   >
                     {t.cinema.playNextNow}
                   </button>
                   <button
                     onClick={() => setNextEpDismissed(true)}
-                    className="aurora-pill rounded-xl px-3 py-2 text-xs text-slate-300"
+                    className="cinema-pill rounded-xl px-3 py-2 text-xs text-slate-300"
                   >
                     {t.cinema.cancel}
                   </button>
@@ -1025,7 +1025,7 @@ export function CinemaStage() {
             <div className="flex min-w-0 items-center gap-3">
               <button
                 onClick={handleCloseCinema}
-                className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-white"
+                className="cinema-pill flex h-9 w-9 items-center justify-center rounded-xl text-white"
               >
                 <ArrowLeft size={17} />
               </button>
@@ -1067,7 +1067,7 @@ export function CinemaStage() {
               <button
                 onClick={() => setAmbilightEnabled(!ambilightEnabled)}
                 title={t.cinema.ambilight}
-                className={`aurora-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs ${
+                className={`cinema-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs ${
                   ambilightEnabled ? 'border-cyan-400/45 text-cyan-200' : 'text-slate-300'
                 }`}
               >
@@ -1077,28 +1077,28 @@ export function CinemaStage() {
               <button
                 onClick={() => void handleCaptureScreenshot()}
                 title={t.cinema.screenshot}
-                className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
+                className="cinema-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
               >
                 <Camera size={15} />
               </button>
               <button
                 onClick={() => setEqOpen(true)}
                 title={t.player.equalizer}
-                className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
+                className="cinema-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
               >
                 <Sliders size={15} />
               </button>
               <button
                 onClick={() => void handleTogglePiP()}
                 title="Picture-in-Picture"
-                className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
+                className="cinema-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
               >
                 <PictureInPicture2 size={15} />
               </button>
               <button
                 onClick={toggleFullscreen}
                 title={t.cinema.fullscreenTitle}
-                className="aurora-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
+                className="cinema-pill flex h-9 w-9 items-center justify-center rounded-xl text-slate-200 hover:text-white"
               >
                 {isFullscreen ? <Minimize size={15} /> : <Maximize size={15} />}
               </button>
@@ -1113,10 +1113,10 @@ export function CinemaStage() {
             }`}
             style={{
               background:
-                'linear-gradient(0deg, rgba(3,5,11,0.92) 0%, rgba(3,5,11,0.55) 65%, transparent 100%)',
+                'linear-gradient(0deg, rgba(9,9,11,0.92) 0%, rgba(9,9,11,0.5) 65%, transparent 100%)',
             }}
           >
-            <div className="aurora-floating relative mx-auto max-w-6xl rounded-2xl px-4 py-3">
+            <div className="cinema-panel relative mx-auto max-w-6xl rounded-2xl px-4 py-3">
               {/* Timeline with Hover Storyboard Preview & Commit-on-Release Scrubbing */}
               <div
                 className="relative mb-2.5 flex items-center gap-3"
@@ -1133,7 +1133,7 @@ export function CinemaStage() {
               >
                 {hoverInfo && duration > 0 && (
                   <div
-                    className="aurora-floating pointer-events-none absolute -top-[126px] z-40 -translate-x-1/2 overflow-hidden rounded-xl p-1 text-center"
+                    className="cinema-panel pointer-events-none absolute -top-[126px] z-40 -translate-x-1/2 overflow-hidden rounded-xl p-1 text-center"
                     style={{ left: `calc(52px + (100% - 104px) * ${hoverInfo.xPct / 100})` }}
                   >
                     {hoverThumbStyle ? (
@@ -1153,13 +1153,11 @@ export function CinemaStage() {
                   {formatTime(displayedTime)}
                 </span>
                 <div className="relative flex flex-1 items-center">
-                  <div className="pointer-events-none absolute inset-x-0 h-[6px] overflow-hidden rounded-full bg-white/15">
+                  <div className="pointer-events-none absolute inset-x-0 h-[5px] overflow-hidden rounded-full bg-white/15">
                     <div
-                      className="h-full rounded-full"
+                      className="h-full rounded-full bg-emerald-400"
                       style={{
                         width: `${duration > 0 ? Math.min(100, (displayedTime / duration) * 100) : 0}%`,
-                        background:
-                          'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)), rgb(var(--aurora-3)))',
                       }}
                     />
                     {abLoop.a !== null && duration > 0 && (
@@ -1192,7 +1190,7 @@ export function CinemaStage() {
                     onPointerUp={commitScrub}
                     onMouseUp={commitScrub}
                     onKeyUp={commitScrub}
-                    className="aurora-slider relative z-10 w-full"
+                    className="studio-slider relative z-10 w-full"
                   />
                 </div>
                 <span className="font-mono-num w-11 text-xs text-slate-400">
@@ -1212,7 +1210,7 @@ export function CinemaStage() {
                   </button>
                   <button
                     onClick={() => setIsPlayingExternal(!isPlaying)}
-                    className="aurora-btn-primary flex h-9 w-9 items-center justify-center rounded-full"
+                    className="cinema-btn-primary flex h-9 w-9 items-center justify-center rounded-full"
                     title={t.player.playPauseTooltip}
                   >
                     {isPlaying ? (
@@ -1244,7 +1242,7 @@ export function CinemaStage() {
                       step={0.02}
                       value={muted ? 0 : volume}
                       onChange={(e) => setVolume(parseFloat(e.target.value))}
-                      className="aurora-slider w-20"
+                      className="studio-slider w-20"
                     />
                     <span
                       className={`font-mono-num text-[11px] ${
@@ -1259,7 +1257,7 @@ export function CinemaStage() {
                 {/* Right Cinema Pro Popovers */}
                 <div className="relative flex flex-wrap items-center gap-1.5 text-xs">
                   {/* A-B Loop */}
-                  <div className="aurora-pill flex items-center gap-1 rounded-xl px-2 py-1">
+                  <div className="cinema-pill flex items-center gap-1 rounded-xl px-2 py-1">
                     <Repeat size={13} className={abLoop.b ? 'text-amber-300' : 'text-slate-400'} />
                     <button
                       onClick={() => setAbLoopPoint('a')}
@@ -1294,7 +1292,7 @@ export function CinemaStage() {
                   <button
                     onClick={() => setOpenMenu(openMenu === 'speed' ? 'none' : 'speed')}
                     title={t.cinema.speed}
-                    className="aurora-pill font-mono-num flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-slate-200"
+                    className="cinema-pill font-mono-num flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-slate-200"
                   >
                     <Gauge size={13} />
                     {playbackRate}x
@@ -1304,7 +1302,7 @@ export function CinemaStage() {
                   <button
                     onClick={() => setOpenMenu(openMenu === 'aspect' ? 'none' : 'aspect')}
                     title={t.cinema.aspect}
-                    className="aurora-pill flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-slate-200"
+                    className="cinema-pill flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-slate-200"
                   >
                     <Ratio size={13} />
                     {aspectRatio}
@@ -1313,7 +1311,7 @@ export function CinemaStage() {
                   {/* Audio & Dubbing Track Switcher + A/V Sync */}
                   <button
                     onClick={() => setOpenMenu(openMenu === 'audio' ? 'none' : 'audio')}
-                    className={`aurora-pill flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 ${
+                    className={`cinema-pill flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 ${
                       currentItem.audioTracks.length > 1 || videoAudioDelayMs > 0
                         ? 'border-cyan-400/45 text-cyan-200'
                         : 'text-slate-200'
@@ -1340,7 +1338,7 @@ export function CinemaStage() {
                   {/* Subtitle Menu */}
                   <button
                     onClick={() => setOpenMenu(openMenu === 'sub' ? 'none' : 'sub')}
-                    className={`aurora-pill flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 ${
+                    className={`cinema-pill flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 ${
                       activeSubtitleTrack !== null ? 'border-cyan-400/45 text-cyan-200' : 'text-slate-200'
                     }`}
                   >
@@ -1350,7 +1348,7 @@ export function CinemaStage() {
 
                   {/* POPOVER: Speed */}
                   {openMenu === 'speed' && (
-                    <div className="aurora-floating absolute right-24 bottom-12 z-40 grid w-44 grid-cols-3 gap-1 rounded-2xl p-2">
+                    <div className="cinema-panel absolute right-24 bottom-12 z-40 grid w-44 grid-cols-3 gap-1 rounded-2xl p-2">
                       {SPEEDS.map((sp) => (
                         <button
                           key={sp}
@@ -1360,7 +1358,7 @@ export function CinemaStage() {
                           }}
                           className={`font-mono-num rounded-lg py-1.5 text-xs ${
                             playbackRate === sp
-                              ? 'aurora-active-nav text-white'
+                              ? 'cinema-active text-white'
                               : 'text-slate-300 hover:bg-white/10'
                           }`}
                         >
@@ -1372,7 +1370,7 @@ export function CinemaStage() {
 
                   {/* POPOVER: Aspect Ratio */}
                   {openMenu === 'aspect' && (
-                    <div className="aurora-floating absolute right-16 bottom-12 z-40 w-36 space-y-1 rounded-2xl p-2">
+                    <div className="cinema-panel absolute right-16 bottom-12 z-40 w-36 space-y-1 rounded-2xl p-2">
                       {ASPECTS.map((a) => (
                         <button
                           key={a.id}
@@ -1382,7 +1380,7 @@ export function CinemaStage() {
                           }}
                           className={`block w-full rounded-lg px-3 py-1.5 text-left text-xs ${
                             aspectRatio === a.id
-                              ? 'aurora-active-nav text-white'
+                              ? 'cinema-active text-white'
                               : 'text-slate-300 hover:bg-white/10'
                           }`}
                         >
@@ -1394,7 +1392,7 @@ export function CinemaStage() {
 
                   {/* POPOVER: Audio / Dubbing Tracks & A/V Sync Controls */}
                   {openMenu === 'audio' && (
-                    <div className="aurora-floating absolute right-10 bottom-12 z-40 w-80 space-y-3 rounded-2xl p-4">
+                    <div className="cinema-panel absolute right-10 bottom-12 z-40 w-80 space-y-3 rounded-2xl p-4">
                       <div className="flex items-center justify-between gap-2">
                         <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
                           <Languages size={14} className="text-[rgb(var(--aurora-1))]" />
@@ -1404,7 +1402,7 @@ export function CinemaStage() {
                           <button
                             onClick={() => void handleRefreshTracks(false)}
                             disabled={refreshingTracks}
-                            className="aurora-pill flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] text-cyan-200 disabled:opacity-50"
+                            className="cinema-pill flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] text-cyan-200 disabled:opacity-50"
                             title={t.cinema.rescanTracksTooltip}
                           >
                             <RefreshCw size={11} className={refreshingTracks ? 'animate-spin' : ''} />
@@ -1424,7 +1422,7 @@ export function CinemaStage() {
                                 onClick={() => handleSwitchAudioTrack(tr.index)}
                                 className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs transition ${
                                   selected
-                                    ? 'aurora-active-nav text-white'
+                                    ? 'cinema-active text-white'
                                     : 'bg-white/[0.03] text-slate-200 hover:bg-white/10'
                                 }`}
                               >
@@ -1470,24 +1468,24 @@ export function CinemaStage() {
                           step={50}
                           value={videoAudioDelayMs}
                           onChange={(e) => setVideoAudioDelayMs(parseInt(e.target.value, 10))}
-                          className="aurora-slider w-full"
+                          className="studio-slider w-full"
                         />
                         <div className="flex items-center justify-between gap-1.5 text-[10px]">
                           <button
                             onClick={() => setVideoAudioDelayMs(Math.max(0, videoAudioDelayMs - 100))}
-                            className="aurora-pill flex-1 rounded-lg py-1 text-slate-200"
+                            className="cinema-pill flex-1 rounded-lg py-1 text-slate-200"
                           >
                             -100ms
                           </button>
                           <button
                             onClick={() => setVideoAudioDelayMs(0)}
-                            className="aurora-pill flex-1 rounded-lg py-1 text-slate-300"
+                            className="cinema-pill flex-1 rounded-lg py-1 text-slate-300"
                           >
                             0ms
                           </button>
                           <button
                             onClick={() => setVideoAudioDelayMs(Math.min(3000, videoAudioDelayMs + 100))}
-                            className="aurora-pill flex-1 rounded-lg py-1 text-slate-200"
+                            className="cinema-pill flex-1 rounded-lg py-1 text-slate-200"
                           >
                             +100ms
                           </button>
@@ -1505,14 +1503,14 @@ export function CinemaStage() {
                         {needsWebAudioDsp ? (
                           <button
                             onClick={handleResetToNativeSync}
-                            className="aurora-pill rounded-lg px-2 py-1 text-[10px] text-emerald-200"
+                            className="cinema-pill rounded-lg px-2 py-1 text-[10px] text-emerald-200"
                           >
                             {t.cinema.resetToNative}
                           </button>
                         ) : (
                           <button
                             onClick={() => setCinemaDspEnabled(true)}
-                            className="aurora-pill rounded-lg px-2 py-1 text-[10px] text-slate-300"
+                            className="cinema-pill rounded-lg px-2 py-1 text-[10px] text-slate-300"
                           >
                             {t.cinema.enableCinemaEq}
                           </button>
@@ -1523,7 +1521,7 @@ export function CinemaStage() {
 
                   {/* POPOVER: Pro Subtitles Track + Style Customizer */}
                   {openMenu === 'sub' && (
-                    <div className="aurora-floating absolute right-0 bottom-12 z-40 w-80 space-y-3 rounded-2xl p-4">
+                    <div className="cinema-panel absolute right-0 bottom-12 z-40 w-80 space-y-3 rounded-2xl p-4">
                       <div className="flex items-center justify-between">
                         <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
                           <Captions size={14} className="text-[rgb(var(--aurora-1))]" />
@@ -1531,7 +1529,7 @@ export function CinemaStage() {
                         </span>
                         <button
                           onClick={() => void handleLoadExternalSubtitle()}
-                          className="aurora-pill flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-cyan-200"
+                          className="cinema-pill flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-cyan-200"
                         >
                           <Upload size={11} />
                           {t.cinema.loadSubFile}
@@ -1543,7 +1541,7 @@ export function CinemaStage() {
                           onClick={() => setActiveSubtitleTrack(null)}
                           className={`block w-full rounded-lg px-2.5 py-1.5 text-left text-xs ${
                             activeSubtitleTrack === null
-                              ? 'aurora-active-nav text-white'
+                              ? 'cinema-active text-white'
                               : 'text-slate-300 hover:bg-white/10'
                           }`}
                         >
@@ -1554,7 +1552,7 @@ export function CinemaStage() {
                             onClick={() => setActiveSubtitleTrack(-1)}
                             className={`block w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs ${
                               activeSubtitleTrack === -1
-                                ? 'aurora-active-nav text-white'
+                                ? 'cinema-active text-white'
                                 : 'text-slate-300 hover:bg-white/10'
                             }`}
                           >
@@ -1567,7 +1565,7 @@ export function CinemaStage() {
                             onClick={() => setActiveSubtitleTrack(sub.index)}
                             className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs ${
                               activeSubtitleTrack === sub.index
-                                ? 'aurora-active-nav text-white'
+                                ? 'cinema-active text-white'
                                 : 'text-slate-300 hover:bg-white/10'
                             }`}
                           >
@@ -1594,7 +1592,7 @@ export function CinemaStage() {
                           onChange={(e) =>
                             updateSubtitleStyle({ fontSize: parseInt(e.target.value, 10) })
                           }
-                          className="aurora-slider w-full"
+                          className="studio-slider w-full"
                         />
 
                         <div className="flex items-center justify-between text-[11px]">
@@ -1612,7 +1610,7 @@ export function CinemaStage() {
                           onChange={(e) =>
                             updateSubtitleStyle({ delayMs: parseInt(e.target.value, 10) })
                           }
-                          className="aurora-slider w-full"
+                          className="studio-slider w-full"
                         />
 
                         <div className="flex items-center justify-between text-[11px]">
@@ -1630,7 +1628,7 @@ export function CinemaStage() {
                           onChange={(e) =>
                             updateSubtitleStyle({ bgOpacity: parseFloat(e.target.value) })
                           }
-                          className="aurora-slider w-full"
+                          className="studio-slider w-full"
                         />
 
                         <div className="flex items-center justify-between pt-1">

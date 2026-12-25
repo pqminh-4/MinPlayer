@@ -27,7 +27,6 @@ export function EqualizerDrawer() {
   } = usePlayerStore();
   const t = getTranslations(language);
 
-  // Build smooth SVG response curve preview
   const curvePoints = eqGains
     .map((db, idx) => {
       const x = (idx / 9) * 360 + 20;
@@ -40,41 +39,43 @@ export function EqualizerDrawer() {
     <AnimatePresence>
       {eqOpen && (
         <motion.aside
-          initial={{ x: 460, opacity: 0 }}
+          initial={{ x: 440, opacity: 0 }}
           animate={{ x: 0, opacity: 1 }}
-          exit={{ x: 460, opacity: 0 }}
-          transition={{ type: 'spring', damping: 28, stiffness: 280 }}
-          className="aurora-floating fixed top-14 right-3 bottom-24 z-45 flex w-[430px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl"
+          exit={{ x: 440, opacity: 0 }}
+          transition={{ duration: 0.2, ease: [0.2, 0, 0, 1] }}
+          className="studio-floating fixed top-14 right-3.5 bottom-22 z-45 flex w-[420px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl"
         >
           {/* Header */}
-          <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
             <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-white/10 text-[rgb(var(--aurora-1))]">
-                <Sliders size={16} />
+              <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--accent)]">
+                <Sliders size={14} />
               </div>
               <div>
-                <h3 className="text-sm font-semibold text-white">{t.player.equalizer}</h3>
-                <p className="text-[11px] text-slate-400">Web Audio DSP • 32Hz – 16kHz</p>
+                <h3 className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  {t.player.equalizer}
+                </h3>
+                <p className="text-[11px] text-[var(--text-muted)]">Web Audio DSP · 32Hz – 16kHz</p>
               </div>
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 onClick={() => applyEqPreset('flat')}
-                className="aurora-pill flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs text-slate-200"
+                className="studio-btn-secondary flex h-7 items-center gap-1 rounded-md px-2 text-[11px]"
               >
-                <RotateCcw size={12} />
+                <RotateCcw size={11} />
                 {t.player.resetEq}
               </button>
               <button
                 onClick={() => setEqOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white"
+                className="studio-btn-ghost flex h-7 w-7 items-center justify-center rounded-md"
               >
-                <X size={16} />
+                <X size={15} />
               </button>
             </div>
           </div>
 
-          <div className="flex-1 space-y-5 overflow-y-auto p-5">
+          <div className="flex-1 space-y-4 overflow-y-auto p-4">
             {/* Presets */}
             <div className="flex flex-wrap gap-1.5">
               {EQ_PRESETS.map((p) => {
@@ -83,10 +84,10 @@ export function EqualizerDrawer() {
                   <button
                     key={p.id}
                     onClick={() => applyEqPreset(p.id)}
-                    className={`rounded-xl px-2.5 py-1.5 text-xs font-medium transition ${
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                       active
-                        ? 'aurora-active-nav text-white'
-                        : 'bg-white/[0.05] text-slate-300 hover:bg-white/10 hover:text-white'
+                        ? 'studio-active-pill'
+                        : 'border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                     }`}
                   >
                     {p.name}
@@ -95,21 +96,22 @@ export function EqualizerDrawer() {
               })}
             </div>
 
-            {/* Luminous Curve Preview */}
-            <div className="rounded-xl border border-white/10 bg-slate-950/55 p-2">
+            {/* Clean Response Curve */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2">
               <svg viewBox="0 0 400 104" className="h-24 w-full">
-                <defs>
-                  <linearGradient id="eqLine" x1="0%" y1="0%" x2="100%" y2="0%">
-                    <stop offset="0%" stopColor="rgb(var(--aurora-1))" />
-                    <stop offset="50%" stopColor="rgb(var(--aurora-2))" />
-                    <stop offset="100%" stopColor="rgb(var(--aurora-3))" />
-                  </linearGradient>
-                </defs>
-                <line x1="16" y1="52" x2="384" y2="52" stroke="rgba(255,255,255,0.12)" strokeDasharray="4 4" />
+                <line
+                  x1="16"
+                  y1="52"
+                  x2="384"
+                  y2="52"
+                  stroke="currentColor"
+                  className="text-[var(--border-strong)]"
+                  strokeDasharray="3 4"
+                />
                 <polyline
                   fill="none"
-                  stroke="url(#eqLine)"
-                  strokeWidth="2.8"
+                  stroke="var(--accent-solid)"
+                  strokeWidth="2.2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   points={curvePoints}
@@ -122,10 +124,10 @@ export function EqualizerDrawer() {
                       key={idx}
                       cx={cx}
                       cy={cy}
-                      r="3.8"
-                      fill="#ffffff"
-                      stroke="rgb(var(--aurora-1))"
-                      strokeWidth="1.5"
+                      r="3.4"
+                      fill="var(--bg-surface)"
+                      stroke="var(--accent-solid)"
+                      strokeWidth="1.8"
                     />
                   );
                 })}
@@ -133,10 +135,10 @@ export function EqualizerDrawer() {
             </div>
 
             {/* 10 Vertical Band Sliders */}
-            <div className="grid grid-cols-10 gap-1 rounded-xl border border-white/10 bg-white/[0.03] px-2 py-3">
+            <div className="grid grid-cols-10 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-3">
               {EQ_FREQUENCIES.map((freq, idx) => (
                 <div key={freq} className="flex flex-col items-center gap-1.5">
-                  <span className="font-mono-num text-[10px] text-cyan-200/90">
+                  <span className="font-mono-num text-[10px] text-[var(--text-secondary)]">
                     {eqGains[idx] > 0 ? `+${eqGains[idx].toFixed(0)}` : eqGains[idx].toFixed(0)}
                   </span>
                   <input
@@ -146,9 +148,9 @@ export function EqualizerDrawer() {
                     step={0.5}
                     value={eqGains[idx]}
                     onChange={(e) => setEqBand(idx, parseFloat(e.target.value))}
-                    className="aurora-eq-slider"
+                    className="studio-eq-slider"
                   />
-                  <span className="font-mono-num text-[10px] text-slate-400">
+                  <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
                     {formatFreq(freq)}
                   </span>
                 </div>
@@ -156,14 +158,14 @@ export function EqualizerDrawer() {
             </div>
 
             {/* Extra DSP Sliders */}
-            <div className="space-y-4 rounded-xl border border-white/10 bg-white/[0.03] p-4">
+            <div className="space-y-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-1.5 font-medium text-slate-200">
-                    <Waves size={14} className="text-[rgb(var(--aurora-1))]" />
+                  <span className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                    <Waves size={13} className="text-[var(--accent)]" />
                     {t.player.bassBoost}
                   </span>
-                  <span className="font-mono-num text-cyan-200">+{bassBoost.toFixed(1)} dB</span>
+                  <span className="font-mono-num text-[var(--accent)]">+{bassBoost.toFixed(1)} dB</span>
                 </div>
                 <input
                   type="range"
@@ -172,14 +174,14 @@ export function EqualizerDrawer() {
                   step={0.5}
                   value={bassBoost}
                   onChange={(e) => setBassBoost(parseFloat(e.target.value))}
-                  className="aurora-slider w-full"
+                  className="studio-slider w-full"
                 />
               </div>
 
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-200">{t.player.balance}</span>
-                  <span className="font-mono-num text-slate-300">
+                  <span className="font-medium text-[var(--text-primary)]">{t.player.balance}</span>
+                  <span className="font-mono-num text-[var(--text-secondary)]">
                     {stereoBalance === 0
                       ? 'Center'
                       : stereoBalance < 0
@@ -194,14 +196,14 @@ export function EqualizerDrawer() {
                   step={0.05}
                   value={stereoBalance}
                   onChange={(e) => setStereoBalance(parseFloat(e.target.value))}
-                  className="aurora-slider w-full"
+                  className="studio-slider w-full"
                 />
               </div>
 
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-xs">
-                  <span className="font-medium text-slate-200">{t.player.crossfade}</span>
-                  <span className="font-mono-num text-cyan-200">
+                  <span className="font-medium text-[var(--text-primary)]">{t.player.crossfade}</span>
+                  <span className="font-mono-num text-[var(--accent)]">
                     {crossfadeSeconds === 0 ? t.common.off : `${crossfadeSeconds}s`}
                   </span>
                 </div>
@@ -212,20 +214,20 @@ export function EqualizerDrawer() {
                   step={1}
                   value={crossfadeSeconds}
                   onChange={(e) => setCrossfadeSeconds(parseInt(e.target.value, 10))}
-                  className="aurora-slider w-full"
+                  className="studio-slider w-full"
                 />
               </div>
 
-              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5">
-                <span className="flex items-center gap-2 text-xs font-medium text-slate-200">
-                  <Moon size={14} className="text-indigo-300" />
+              <label className="flex cursor-pointer items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5">
+                <span className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+                  <Moon size={13} className="text-[var(--text-muted)]" />
                   {t.player.nightMode}
                 </span>
                 <input
                   type="checkbox"
                   checked={nightMode}
                   onChange={(e) => setNightMode(e.target.checked)}
-                  className="h-4 w-4 accent-cyan-400"
+                  className="h-4 w-4 accent-[var(--accent-solid)]"
                 />
               </label>
             </div>

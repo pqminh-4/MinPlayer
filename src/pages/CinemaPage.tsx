@@ -101,43 +101,43 @@ export function CinemaPage() {
   };
 
   return (
-    <div className="flex h-full flex-col gap-5 overflow-hidden px-6 pt-6 pb-28">
+    <div className="flex h-full flex-col gap-5 overflow-hidden px-7 pt-6 pb-28">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="font-display text-2xl font-bold text-white">
+          <h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
             {selectedSeries ? (
               <span className="flex items-center gap-2">
                 <button
                   onClick={() => setSelectedSeries(null)}
-                  className="text-slate-400 hover:text-white"
+                  className="text-[var(--text-muted)] transition hover:text-[var(--text-primary)]"
                 >
                   {t.nav.cinema} /
                 </button>
-                <span className="aurora-accent-text">{selectedSeries}</span>
+                <span>{selectedSeries}</span>
               </span>
             ) : (
               t.nav.cinema
             )}
           </h1>
-          <p className="mt-0.5 text-xs text-slate-400">
-            {videoItems.length} {t.cinema.moviesCountLabel} • Ambient Glow + FFmpeg Smart MKV + Pro Subtitles
+          <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+            <span className="font-mono-num">{videoItems.length}</span> {t.cinema.moviesCountLabel}
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="aurora-pill flex items-center gap-2 rounded-xl px-3 py-1.5">
-            <Search size={14} className="text-slate-400" />
+          <div className="studio-input flex h-8 items-center gap-2 rounded-lg px-2.5">
+            <Search size={13} className="text-[var(--text-muted)]" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t.cinema.searchPlaceholder}
-              className="w-44 bg-transparent text-xs text-white placeholder-slate-400 outline-none sm:w-56"
+              className="w-44 bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none sm:w-52"
             />
           </div>
           <button
             onClick={handleAddMovieFolder}
-            className="aurora-btn-primary flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs"
+            className="studio-btn-primary flex h-8 items-center gap-1.5 rounded-lg px-3.5 text-xs"
           >
             <FolderPlus size={14} />
             {t.cinema.addMovieFolder}
@@ -145,8 +145,8 @@ export function CinemaPage() {
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="flex items-center gap-2">
+      {/* Segmented Tabs */}
+      <div className="inline-flex w-fit items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5">
         {(
           [
             ['all', t.cinema.allMovies],
@@ -160,10 +160,10 @@ export function CinemaPage() {
               setTab(id);
               setSelectedSeries(null);
             }}
-            className={`rounded-xl px-4 py-1.5 text-xs font-medium transition ${
+            className={`rounded-md px-3 py-1 text-xs font-medium transition ${
               tab === id
-                ? 'aurora-active-nav text-white'
-                : 'bg-white/[0.04] text-slate-400 hover:bg-white/[0.08] hover:text-white'
+                ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-[var(--shadow-sm)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
             {label}
@@ -173,46 +173,48 @@ export function CinemaPage() {
 
       {/* Empty State */}
       {videoItems.length === 0 ? (
-        <div className="aurora-card flex flex-1 flex-col items-center justify-center rounded-3xl p-10 text-center">
-          <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-white/8 text-[rgb(var(--aurora-2))]">
-            <Clapperboard size={32} />
+        <div className="studio-card flex flex-1 flex-col items-center justify-center rounded-2xl p-10 text-center">
+          <div className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
+            <Clapperboard size={24} strokeWidth={1.6} />
           </div>
-          <h3 className="text-lg font-semibold text-white">{t.cinema.noMovies}</h3>
-          <p className="mt-1 max-w-md text-xs text-slate-400">
-            {t.cinema.noMoviesDesc}
-          </p>
+          <h3 className="text-base font-semibold text-[var(--text-primary)]">{t.cinema.noMovies}</h3>
+          <p className="mt-1 max-w-md text-xs text-[var(--text-secondary)]">{t.cinema.noMoviesDesc}</p>
           <button
             onClick={handleAddMovieFolder}
-            className="aurora-btn-primary mt-5 flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs"
+            className="studio-btn-primary mt-5 flex h-9 items-center gap-1.5 rounded-lg px-4 text-xs"
           >
-            <FolderPlus size={15} />
+            <FolderPlus size={14} />
             {t.cinema.addMovieFolder}
           </button>
         </div>
       ) : tab === 'series' && !selectedSeries ? (
-        <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {seriesGroups.map((sg) => (
             <div
               key={sg.name}
               onClick={() => setSelectedSeries(sg.name)}
-              className="aurora-card aurora-card-interactive group cursor-pointer overflow-hidden rounded-2xl p-3"
+              className="studio-card studio-card-interactive group cursor-pointer overflow-hidden rounded-xl p-2"
             >
-              <div className="relative aspect-video overflow-hidden rounded-xl">
-                <ArtworkThumb item={sg.cover} className="h-full w-full" iconSize={36} />
-                <div className="absolute top-2 left-2 flex items-center gap-1 rounded-lg bg-black/65 px-2 py-1 text-[10px] font-semibold text-cyan-200 backdrop-blur-md">
+              <div className="relative aspect-video overflow-hidden rounded-lg">
+                <ArtworkThumb item={sg.cover} className="h-full w-full" iconSize={30} rounded="rounded-lg" />
+                <div className="absolute top-2 left-2 flex items-center gap-1 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
                   <Tv size={11} />
                   {sg.episodes.length} {t.cinema.episodes}
                 </div>
               </div>
-              <h3 className="mt-3 truncate text-sm font-bold text-white">{sg.name}</h3>
-              <p className="mt-0.5 text-xs text-slate-400">
-                {sg.episodes[0].seasonNumber ? `${t.cinema.season} ${sg.episodes[0].seasonNumber}` : 'Series'}
-              </p>
+              <div className="px-1 pt-2.5 pb-1">
+                <h3 className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                  {sg.name}
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                  {sg.episodes[0].seasonNumber ? `${t.cinema.season} ${sg.episodes[0].seasonNumber}` : 'Series'}
+                </p>
+              </div>
             </div>
           ))}
         </div>
       ) : (
-        <div className="grid flex-1 grid-cols-1 gap-5 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {filteredVideos.map((movie) => {
             const res = formatResolution(movie.videoWidth, movie.videoHeight);
             const progressPct =
@@ -224,30 +226,29 @@ export function CinemaPage() {
               <div
                 key={movie.id}
                 onClick={() => void playMedia(movie, filteredVideos)}
-                className="aurora-card aurora-card-interactive group flex cursor-pointer flex-col overflow-hidden rounded-2xl p-3"
+                className="studio-card studio-card-interactive group flex cursor-pointer flex-col overflow-hidden rounded-xl p-2"
               >
-                <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-slate-950">
+                <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-zinc-950">
                   <ArtworkThumb
                     item={movie}
-                    className="h-full w-full transition duration-500 group-hover:scale-105"
-                    iconSize={34}
+                    className="h-full w-full transition duration-300 group-hover:scale-[1.03]"
+                    iconSize={30}
+                    rounded="rounded-lg"
                   />
 
-                  {/* Top Badges */}
-                  <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                  <div className="absolute top-2 left-2 flex items-center gap-1">
                     {res && (
-                      <span className="font-mono-num rounded-md bg-black/70 px-1.5 py-0.5 text-[10px] font-bold text-white backdrop-blur-md">
+                      <span className="font-mono-num rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                         {res}
                       </span>
                     )}
                     {movie.needsTranscode && (
-                      <span className="rounded-md bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200 backdrop-blur-md">
-                        MKV/FFmpeg
+                      <span className="rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                        MKV
                       </span>
                     )}
                   </div>
 
-                  {/* Favorite & TMDB Poster Action */}
                   <div className="absolute top-2 right-2 flex items-center gap-1">
                     {tmdbApiKey && (
                       <button
@@ -256,9 +257,9 @@ export function CinemaPage() {
                           void handleEnrichPoster(movie);
                         }}
                         title={t.cinema.enrichPoster}
-                        className="rounded-lg bg-black/60 p-1.5 text-cyan-200 opacity-0 backdrop-blur-md transition group-hover:opacity-100 hover:bg-black/80"
+                        className="rounded-md bg-black/65 p-1.5 text-white opacity-0 transition group-hover:opacity-100 hover:bg-black/85"
                       >
-                        <Sparkles size={13} className={enrichingId === movie.id ? 'animate-spin' : ''} />
+                        <Sparkles size={12} className={enrichingId === movie.id ? 'animate-spin' : ''} />
                       </button>
                     )}
                     <button
@@ -266,56 +267,52 @@ export function CinemaPage() {
                         e.stopPropagation();
                         void toggleFavorite(movie.id);
                       }}
-                      className={`rounded-lg bg-black/60 p-1.5 backdrop-blur-md transition hover:bg-black/80 ${
-                        movie.isFavorite ? 'text-rose-400' : 'text-slate-300 opacity-0 group-hover:opacity-100'
+                      className={`rounded-md bg-black/65 p-1.5 transition hover:bg-black/85 ${
+                        movie.isFavorite
+                          ? 'text-rose-400'
+                          : 'text-white/80 opacity-0 group-hover:opacity-100'
                       }`}
                     >
-                      <Heart size={13} fill={movie.isFavorite ? 'currentColor' : 'none'} />
+                      <Heart size={12} fill={movie.isFavorite ? 'currentColor' : 'none'} />
                     </button>
                   </div>
 
-                  {/* Center Play Button on Hover */}
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/35 opacity-0 transition group-hover:opacity-100">
-                    <div className="aurora-btn-primary flex h-12 w-12 items-center justify-center rounded-full">
-                      <Play size={20} fill="currentColor" className="ml-0.5" />
+                  <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 transition group-hover:opacity-100">
+                    <div className="studio-btn-primary flex h-11 w-11 items-center justify-center rounded-full">
+                      <Play size={18} fill="currentColor" className="ml-0.5" />
                     </div>
                   </div>
 
-                  {/* Duration Badge */}
-                  <span className="font-mono-num absolute right-2 bottom-2 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] text-slate-200">
+                  <span className="font-mono-num absolute right-2 bottom-2 rounded bg-black/75 px-1.5 py-0.5 text-[10px] text-white/90">
                     {formatMs(movie.durationMs)}
                   </span>
 
-                  {/* Watch Progress Bar */}
                   {progressPct > 1 && (
-                    <div className="absolute inset-x-0 bottom-0 h-1 bg-white/15">
+                    <div className="absolute inset-x-0 bottom-0 h-[3px] bg-black/45">
                       <div
-                        className="h-full"
-                        style={{
-                          width: `${progressPct}%`,
-                          background: 'linear-gradient(90deg, rgb(var(--aurora-1)), rgb(var(--aurora-2)))',
-                        }}
+                        className="h-full bg-[var(--accent-solid)]"
+                        style={{ width: `${progressPct}%` }}
                       />
                     </div>
                   )}
                 </div>
 
-                <div className="mt-3 flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h3 className="truncate text-sm font-semibold text-white">{movie.title}</h3>
-                    <div className="mt-0.5 flex items-center gap-2 text-[11px] text-slate-400">
-                      <span className="flex items-center gap-1 truncate">
-                        <Film size={11} />
-                        {movie.seriesName
-                          ? `${movie.seriesName} • S${movie.seasonNumber ?? 1}E${movie.episodeNumber ?? 1}`
-                          : movie.container?.toUpperCase() || 'VIDEO'}
+                <div className="px-1 pt-2.5 pb-0.5">
+                  <h3 className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                    {movie.title}
+                  </h3>
+                  <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+                    <span className="flex items-center gap-1 truncate">
+                      <Film size={11} />
+                      {movie.seriesName
+                        ? `${movie.seriesName} · S${movie.seasonNumber ?? 1}E${movie.episodeNumber ?? 1}`
+                        : movie.container?.toUpperCase() || 'VIDEO'}
+                    </span>
+                    {movie.subtitleTracks.length > 0 && (
+                      <span className="font-mono-num rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
+                        {movie.subtitleTracks.length} SUB
                       </span>
-                      {movie.subtitleTracks.length > 0 && (
-                        <span className="rounded bg-white/8 px-1.5 py-0.5 text-[9px] text-cyan-200">
-                          {movie.subtitleTracks.length} SUB
-                        </span>
-                      )}
-                    </div>
+                    )}
                   </div>
                 </div>
               </div>
