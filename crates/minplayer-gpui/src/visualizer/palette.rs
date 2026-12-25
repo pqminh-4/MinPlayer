@@ -14,6 +14,9 @@ pub struct ResolvedPalette {
     pub c1: Rgb3,
     pub c2: Rgb3,
     pub c3: Rgb3,
+    pub srgb1: Rgb3,
+    pub srgb2: Rgb3,
+    pub srgb3: Rgb3,
     pub is_rainbow: bool,
     pub preview_hsla: (Hsla, Hsla, Hsla),
 }
@@ -47,6 +50,46 @@ impl ResolvedPalette {
     pub fn sample_scaled(&self, t: f32, time: f32, intensity: f32) -> Rgb3 {
         let c = self.sample(t, time);
         [c[0] * intensity, c[1] * intensity, c[2] * intensity]
+    }
+
+    /// Samples a vibrant sRGB color directly as `Hsla` for Native HiDPI GPUI vector layers.
+    #[inline]
+    pub fn sample_hsla(&self, t: f32, time: f32, alpha: f32) -> Hsla {
+        let rgb = self.sample_srgb(t, time);
+        Hsla::from(Rgba {
+            r: rgb[0].clamp(0.0, 1.0),
+            g: rgb[1].clamp(0.0, 1.0),
+            b: rgb[2].clamp(0.0, 1.0),
+            a: alpha.clamp(0.0, 1.0),
+        })
+    }
+
+    /// Samples a crystal-lifted sRGB color blended slightly toward pure white (`lift` in `0..=1`)
+    /// for incandescent OLED neon cores and specular crown highlights.
+    #[inline]
+    pub fn sample_hsla_lifted(&self, t: f32, time: f32, lift: f32, alpha: f32) -> Hsla {
+        let rgb = self.sample_srgb(t, time);
+        let l = lift.clamp(0.0, 1.0);
+        Hsla::from(Rgba {
+            r: (rgb[0] + (1.0 - rgb[0]) * l).clamp(0.0, 1.0),
+            g: (rgb[1] + (1.0 - rgb[1]) * l).clamp(0.0, 1.0),
+            b: (rgb[2] + (1.0 - rgb[2]) * l).clamp(0.0, 1.0),
+            a: alpha.clamp(0.0, 1.0),
+        })
+    }
+
+    #[inline]
+    pub fn sample_srgb(&self, t: f32, time: f32) -> Rgb3 {
+        let t = t.clamp(0.0, 1.0);
+        if self.is_rainbow {
+            let hue = (0.50 + t * 0.72 + time * 0.045).fract();
+            return hsl_to_rgb(hue, 0.96, 0.58);
+        }
+        if t < 0.5 {
+            lerp_rgb(self.srgb1, self.srgb2, t * 2.0)
+        } else {
+            lerp_rgb(self.srgb2, self.srgb3, (t - 0.5) * 2.0)
+        }
     }
 }
 
@@ -261,6 +304,9 @@ pub fn resolve_palette(
         c1: srgb_to_linear_rgb(c1),
         c2: srgb_to_linear_rgb(c2),
         c3: srgb_to_linear_rgb(c3),
+        srgb1: c1,
+        srgb2: c2,
+        srgb3: c3,
         is_rainbow,
         preview_hsla: (rgb_to_hsla(c1), rgb_to_hsla(c2), rgb_to_hsla(c3)),
     }

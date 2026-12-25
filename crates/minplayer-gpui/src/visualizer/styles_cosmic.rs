@@ -9,8 +9,8 @@ use super::palette::{ResolvedPalette, lerp_rgb};
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
-pub const TERRAIN_ROWS: usize = 24;
-pub const TERRAIN_COLS: usize = 32;
+pub const TERRAIN_ROWS: usize = 28;
+pub const TERRAIN_COLS: usize = 44;
 
 #[derive(Clone, Copy)]
 pub struct NebulaStar {

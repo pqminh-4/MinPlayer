@@ -1,6 +1,6 @@
 use crate::models::{
-    AudioTrackInfo, DailyActivityStat, InsightsData, LibraryFolder, MediaItem, PlayHistoryEntry,
-    Playlist, SubtitleTrackInfo, TopArtistStat, TopGenreStat,
+    AudioTrackInfo, ChapterInfo, DailyActivityStat, InsightsData, LibraryFolder, MediaItem,
+    PlayHistoryEntry, Playlist, SubtitleTrackInfo, TopArtistStat, TopGenreStat,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -21,6 +21,9 @@ struct ExistingMediaPreserved {
     last_played_at: Option<i64>,
     added_at: i64,
     artwork_path: Option<String>,
+    backdrop_path: Option<String>,
+    overview: Option<String>,
+    rating: Option<f32>,
     dominant_color: Option<String>,
     accent_color: Option<String>,
     lyrics_path: Option<String>,
@@ -180,18 +183,32 @@ impl Database {
             "#,
         )
         .map_err(|e| format!("Schema init error: {e}"))?;
-        // Safe additive migration for existing databases created before video_pix_fmt was tracked
+        // Safe additive migrations for existing databases created before v4.3 cinema metadata
         let _ = conn.execute("ALTER TABLE media_items ADD COLUMN video_pix_fmt TEXT", []);
+        let _ = conn.execute("ALTER TABLE media_items ADD COLUMN video_fps REAL", []);
+        let _ = conn.execute("ALTER TABLE media_items ADD COLUMN color_transfer TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE media_items ADD COLUMN chapters_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = conn.execute("ALTER TABLE media_items ADD COLUMN backdrop_path TEXT", []);
+        let _ = conn.execute("ALTER TABLE media_items ADD COLUMN overview TEXT", []);
+        let _ = conn.execute("ALTER TABLE media_items ADD COLUMN rating REAL", []);
         Ok(())
     }
 
     fn row_to_media_item(row: &Row<'_>) -> rusqlite::Result<MediaItem> {
         let audio_json: String = row.get("audio_tracks_json")?;
         let sub_json: String = row.get("subtitle_tracks_json")?;
+        let chapters_json: String = row
+            .get("chapters_json")
+            .unwrap_or_else(|_| "[]".to_string());
         let audio_tracks: Vec<AudioTrackInfo> =
             serde_json::from_str(&audio_json).unwrap_or_default();
         let subtitle_tracks: Vec<SubtitleTrackInfo> =
             serde_json::from_str(&sub_json).unwrap_or_default();
+        let chapters: Vec<ChapterInfo> =
+            serde_json::from_str(&chapters_json).unwrap_or_default();
 
         Ok(MediaItem {
             id: row.get("id")?,
@@ -216,13 +233,19 @@ impl Database {
             channels: row.get("channels")?,
             video_width: row.get("video_width")?,
             video_height: row.get("video_height")?,
+            video_fps: row.get::<_, Option<f64>>("video_fps").ok().flatten().map(|v| v as f32),
             video_codec: row.get("video_codec")?,
             video_pix_fmt: row.get("video_pix_fmt").unwrap_or(None),
+            color_transfer: row.get("color_transfer").unwrap_or(None),
             audio_codec: row.get("audio_codec")?,
             container: row.get("container")?,
             audio_tracks,
             subtitle_tracks,
+            chapters,
             artwork_path: row.get("artwork_path")?,
+            backdrop_path: row.get("backdrop_path").unwrap_or(None),
+            overview: row.get("overview").unwrap_or(None),
+            rating: row.get::<_, Option<f64>>("rating").ok().flatten().map(|v| v as f32),
             dominant_color: row.get("dominant_color")?,
             accent_color: row.get("accent_color")?,
             lyrics_path: row.get("lyrics_path")?,
@@ -240,11 +263,12 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let audio_json = serde_json::to_string(&item.audio_tracks).unwrap_or_else(|_| "[]".into());
         let sub_json = serde_json::to_string(&item.subtitle_tracks).unwrap_or_else(|_| "[]".into());
+        let chapters_json = serde_json::to_string(&item.chapters).unwrap_or_else(|_| "[]".into());
 
         // Preserve existing id, user stats & custom metadata if matching file_path already exists
         let existing: Option<ExistingMediaPreserved> = if let Some(ref fp) = item.file_path {
             conn.query_row(
-                "SELECT id, resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at, artwork_path, dominant_color, accent_color, lyrics_path FROM media_items WHERE file_path = ?1",
+                "SELECT id, resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at, artwork_path, backdrop_path, overview, rating, dominant_color, accent_color, lyrics_path FROM media_items WHERE file_path = ?1",
                 params![fp],
                 |r| {
                     Ok(ExistingMediaPreserved {
@@ -256,9 +280,12 @@ impl Database {
                         last_played_at: r.get(5)?,
                         added_at: r.get(6)?,
                         artwork_path: r.get(7)?,
-                        dominant_color: r.get(8)?,
-                        accent_color: r.get(9)?,
-                        lyrics_path: r.get(10)?,
+                        backdrop_path: r.get(8).unwrap_or(None),
+                        overview: r.get(9).unwrap_or(None),
+                        rating: r.get::<_, Option<f64>>(10).ok().flatten().map(|v| v as f32),
+                        dominant_color: r.get(11)?,
+                        accent_color: r.get(12)?,
+                        lyrics_path: r.get(13)?,
                     })
                 },
             )
@@ -280,6 +307,15 @@ impl Database {
             if merged.artwork_path.is_none() {
                 merged.artwork_path = ex.artwork_path;
             }
+            if merged.backdrop_path.is_none() {
+                merged.backdrop_path = ex.backdrop_path;
+            }
+            if merged.overview.is_none() {
+                merged.overview = ex.overview;
+            }
+            if merged.rating.is_none() {
+                merged.rating = ex.rating;
+            }
             if merged.dominant_color.is_none() {
                 merged.dominant_color = ex.dominant_color;
             }
@@ -297,8 +333,9 @@ impl Database {
                 id, file_path, stream_url, media_type, title, artist, album, album_artist,
                 genre, year, track_number, disc_number, series_name, season_number, episode_number,
                 duration_ms, file_size, bitrate, sample_rate, channels, video_width, video_height,
-                video_codec, video_pix_fmt, audio_codec, container, audio_tracks_json, subtitle_tracks_json,
-                artwork_path, dominant_color, accent_color, lyrics_path,
+                video_fps, video_codec, video_pix_fmt, color_transfer, audio_codec, container,
+                audio_tracks_json, subtitle_tracks_json, chapters_json,
+                artwork_path, backdrop_path, overview, rating, dominant_color, accent_color, lyrics_path,
                 resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at,
                 file_mtime, needs_transcode
             ) VALUES (
@@ -306,9 +343,10 @@ impl Database {
                 ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                 ?16, ?17, ?18, ?19, ?20, ?21, ?22,
                 ?23, ?24, ?25, ?26, ?27, ?28,
-                ?29, ?30, ?31, ?32,
-                ?33, ?34, ?35, ?36, ?37, ?38,
-                ?39, ?40
+                ?29, ?30, ?31,
+                ?32, ?33, ?34, ?35, ?36, ?37, ?38,
+                ?39, ?40, ?41, ?42, ?43, ?44,
+                ?45, ?46
             )
             ON CONFLICT(id) DO UPDATE SET
                 file_path = excluded.file_path,
@@ -319,7 +357,7 @@ impl Database {
                 album = excluded.album,
                 album_artist = excluded.album_artist,
                 genre = excluded.genre,
-                year = excluded.year,
+                year = COALESCE(excluded.year, media_items.year),
                 track_number = excluded.track_number,
                 disc_number = excluded.disc_number,
                 series_name = excluded.series_name,
@@ -332,13 +370,19 @@ impl Database {
                 channels = excluded.channels,
                 video_width = excluded.video_width,
                 video_height = excluded.video_height,
+                video_fps = COALESCE(excluded.video_fps, media_items.video_fps),
                 video_codec = excluded.video_codec,
                 video_pix_fmt = excluded.video_pix_fmt,
+                color_transfer = COALESCE(excluded.color_transfer, media_items.color_transfer),
                 audio_codec = excluded.audio_codec,
                 container = excluded.container,
                 audio_tracks_json = excluded.audio_tracks_json,
                 subtitle_tracks_json = excluded.subtitle_tracks_json,
+                chapters_json = excluded.chapters_json,
                 artwork_path = COALESCE(excluded.artwork_path, media_items.artwork_path),
+                backdrop_path = COALESCE(excluded.backdrop_path, media_items.backdrop_path),
+                overview = COALESCE(excluded.overview, media_items.overview),
+                rating = COALESCE(excluded.rating, media_items.rating),
                 dominant_color = COALESCE(excluded.dominant_color, media_items.dominant_color),
                 accent_color = COALESCE(excluded.accent_color, media_items.accent_color),
                 lyrics_path = COALESCE(excluded.lyrics_path, media_items.lyrics_path),
@@ -368,13 +412,19 @@ impl Database {
                 merged.channels,
                 merged.video_width,
                 merged.video_height,
+                merged.video_fps.map(|v| v as f64),
                 merged.video_codec,
                 merged.video_pix_fmt,
+                merged.color_transfer,
                 merged.audio_codec,
                 merged.container,
                 audio_json,
                 sub_json,
+                chapters_json,
                 merged.artwork_path,
+                merged.backdrop_path,
+                merged.overview,
+                merged.rating.map(|v| v as f64),
                 merged.dominant_color,
                 merged.accent_color,
                 merged.lyrics_path,
@@ -559,6 +609,82 @@ impl Database {
             params![id, artwork_path, dominant_color, accent_color],
         )
         .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_cinema_tmdb_metadata(
+        &self,
+        id: &str,
+        poster_path: Option<&str>,
+        backdrop_path: Option<&str>,
+        overview: Option<&str>,
+        rating: Option<f32>,
+        year: Option<i32>,
+        dominant_color: Option<&str>,
+        accent_color: Option<&str>,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE media_items SET artwork_path = COALESCE(?2, artwork_path), backdrop_path = COALESCE(?3, backdrop_path), overview = COALESCE(?4, overview), rating = COALESCE(?5, rating), year = COALESCE(?6, year), dominant_color = COALESCE(?7, dominant_color), accent_color = COALESCE(?8, accent_color) WHERE id = ?1",
+            params![
+                id,
+                poster_path,
+                backdrop_path,
+                overview,
+                rating.map(|v| v as f64),
+                year,
+                dominant_color,
+                accent_color
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Backfills FPS, HDR transfer function, chapters, and bitmap subtitle metadata for videos
+    /// indexed before v4.3 without requiring a full folder rescan.
+    pub fn update_video_probe_enrichment(
+        &self,
+        id: &str,
+        video_fps: Option<f32>,
+        color_transfer: Option<&str>,
+        chapters: &[ChapterInfo],
+        subtitle_tracks: &[SubtitleTrackInfo],
+    ) -> Result<(), String> {
+        let chapters_json = serde_json::to_string(chapters).unwrap_or_else(|_| "[]".into());
+        let sub_json = serde_json::to_string(subtitle_tracks).unwrap_or_else(|_| "[]".into());
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE media_items SET video_fps = COALESCE(?2, video_fps), color_transfer = COALESCE(?3, color_transfer), chapters_json = ?4, subtitle_tracks_json = ?5 WHERE id = ?1",
+            params![
+                id,
+                video_fps.map(|v| v as f64),
+                color_transfer,
+                chapters_json,
+                sub_json,
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn set_media_completed(&self, media_id: &str, completed: bool) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let resume = if completed { 0i64 } else { -1i64 };
+        if resume == 0 {
+            conn.execute(
+                "UPDATE media_items SET completed = 1, resume_position_ms = 0 WHERE id = ?1",
+                params![media_id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute(
+                "UPDATE media_items SET completed = 0 WHERE id = ?1",
+                params![media_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 
@@ -1161,13 +1287,19 @@ mod tests {
             channels: Some(2),
             video_width: None,
             video_height: None,
+            video_fps: None,
             video_codec: None,
             video_pix_fmt: None,
+            color_transfer: None,
             audio_codec: Some("flac".into()),
             container: Some("flac".into()),
             audio_tracks: vec![],
             subtitle_tracks: vec![],
+            chapters: vec![],
             artwork_path: None,
+            backdrop_path: None,
+            overview: None,
+            rating: None,
             dominant_color: Some("#2dd4bf".into()),
             accent_color: Some("#38bdf8".into()),
             lyrics_path: None,
@@ -1314,5 +1446,60 @@ mod tests {
         let found = listed.iter().find(|p| p.id == smart.id).unwrap();
         assert!(found.is_smart);
         assert!(found.smart_rule.is_some());
+    }
+
+    #[test]
+    fn test_cinema_metadata_chapters_hdr_and_completed_toggle() {
+        let db = Database::open_in_memory().unwrap();
+        let mut vid = sample_audio("vid-1", "Blade Runner", "Villeneuve");
+        vid.media_type = "video".into();
+        vid.video_width = Some(3840);
+        vid.video_height = Some(2160);
+        vid.video_fps = Some(23.976);
+        vid.color_transfer = Some("smpte2084".into());
+        vid.chapters = vec![
+            ChapterInfo {
+                index: 0,
+                start_ms: 0,
+                end_ms: 120_000,
+                title: "Prologue".into(),
+            },
+            ChapterInfo {
+                index: 1,
+                start_ms: 120_000,
+                end_ms: 215_000,
+                title: "Climax".into(),
+            },
+        ];
+        db.upsert_media_item(&vid).unwrap();
+
+        db.update_cinema_tmdb_metadata(
+            "vid-1",
+            Some(r"C:\cache\poster.jpg"),
+            Some(r"C:\cache\backdrop.jpg"),
+            Some("A neon-soaked future detective story."),
+            Some(8.4),
+            Some(2017),
+            None,
+            None,
+        )
+        .unwrap();
+        db.set_media_completed("vid-1", true).unwrap();
+
+        let loaded = db.get_media_by_id("vid-1").unwrap().unwrap();
+        assert!(loaded.is_hdr());
+        assert_eq!(loaded.resolution_badge(), Some("4K"));
+        assert_eq!(loaded.chapters.len(), 2);
+        assert_eq!(loaded.chapters[1].title, "Climax");
+        assert_eq!(
+            loaded.backdrop_path.as_deref(),
+            Some(r"C:\cache\backdrop.jpg")
+        );
+        assert_eq!(
+            loaded.overview.as_deref(),
+            Some("A neon-soaked future detective story.")
+        );
+        assert!(loaded.rating.is_some_and(|r| (r - 8.4).abs() < 0.05));
+        assert!(loaded.completed);
     }
 }

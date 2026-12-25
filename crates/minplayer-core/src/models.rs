@@ -20,6 +20,27 @@ pub struct SubtitleTrackInfo {
     pub language: Option<String>,
     pub title: Option<String>,
     pub external_path: Option<String>,
+    #[serde(default)]
+    pub is_bitmap: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChapterInfo {
+    pub index: usize,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TmdbMetadataResult {
+    pub poster_path: Option<String>,
+    pub backdrop_path: Option<String>,
+    pub overview: Option<String>,
+    pub rating: Option<f32>,
+    pub year: Option<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,14 +68,26 @@ pub struct MediaItem {
     pub channels: Option<i32>,
     pub video_width: Option<i32>,
     pub video_height: Option<i32>,
+    #[serde(default)]
+    pub video_fps: Option<f32>,
     pub video_codec: Option<String>,
     #[serde(default)]
     pub video_pix_fmt: Option<String>,
+    #[serde(default)]
+    pub color_transfer: Option<String>,
     pub audio_codec: Option<String>,
     pub container: Option<String>,
     pub audio_tracks: Vec<AudioTrackInfo>,
     pub subtitle_tracks: Vec<SubtitleTrackInfo>,
+    #[serde(default)]
+    pub chapters: Vec<ChapterInfo>,
     pub artwork_path: Option<String>,
+    #[serde(default)]
+    pub backdrop_path: Option<String>,
+    #[serde(default)]
+    pub overview: Option<String>,
+    #[serde(default)]
+    pub rating: Option<f32>,
     pub dominant_color: Option<String>,
     pub accent_color: Option<String>,
     pub lyrics_path: Option<String>,
@@ -65,6 +98,35 @@ pub struct MediaItem {
     pub last_played_at: Option<i64>,
     pub added_at: i64,
     pub file_mtime: Option<i64>,
+}
+
+impl MediaItem {
+    /// Returns true when FFprobe identified an HDR transfer function (PQ / HDR10 or HLG).
+    pub fn is_hdr(&self) -> bool {
+        self.color_transfer.as_deref().is_some_and(|ct| {
+            let low = ct.to_ascii_lowercase();
+            low.contains("smpte2084") || low.contains("arib-std-b67") || low.contains("smpte428")
+        })
+    }
+
+    /// Resolution tier tag for Cinema Pro badges (`4K`, `1440p`, `1080p`, `720p`, `SD`).
+    pub fn resolution_badge(&self) -> Option<&'static str> {
+        let w = self.video_width.unwrap_or(0);
+        let h = self.video_height.unwrap_or(0);
+        if w >= 3200 || h >= 1800 {
+            Some("4K")
+        } else if w >= 2200 || h >= 1300 {
+            Some("1440p")
+        } else if w >= 1700 || h >= 950 {
+            Some("1080p")
+        } else if w >= 1100 || h >= 650 {
+            Some("720p")
+        } else if w > 0 && h > 0 {
+            Some("SD")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

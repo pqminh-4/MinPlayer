@@ -467,105 +467,6 @@ impl HdrCanvas {
         }
     }
 
-    /// Draws a rotating circular Vinyl/Album-Art disc at `(cx, cy)` directly into the HDR canvas.
-    #[allow(clippy::too_many_arguments)]
-    pub fn blit_vinyl_disc(
-        &mut self,
-        cx: f32,
-        cy: f32,
-        radius: f32,
-        angle: f32,
-        art: Option<&VinylArtBuffer>,
-        pal: &ResolvedPalette,
-        time: f32,
-        beat_pulse: f32,
-    ) {
-        let r_outer = radius.max(12.0);
-        let x0 = ((cx - r_outer - 2.0).floor() as i32).max(0);
-        let x1 = ((cx + r_outer + 2.0).ceil() as i32).min(self.width as i32 - 1);
-        let y0 = ((cy - r_outer - 2.0).floor() as i32).max(0);
-        let y1 = ((cy + r_outer + 2.0).ceil() as i32).min(self.height as i32 - 1);
-        if x0 > x1 || y0 > y1 {
-            return;
-        }
-
-        let cos_a = angle.cos();
-        let sin_a = angle.sin();
-        let w = self.width;
-        let label_r = r_outer * 0.74;
-        let spindle_r = r_outer * 0.11;
-
-        for y in y0..=y1 {
-            let dy = y as f32 + 0.5 - cy;
-            let row = y as usize * w;
-            for x in x0..=x1 {
-                let dx = x as f32 + 0.5 - cx;
-                let dist = (dx * dx + dy * dy).sqrt();
-                if dist > r_outer + 1.5 {
-                    continue;
-                }
-                let idx = row + x as usize;
-                let norm_r = dist / r_outer;
-
-                // Soft anti-aliased outer vinyl rim
-                let alpha = (r_outer + 1.0 - dist).clamp(0.0, 1.0);
-                // Anisotropic glossy sheen across spinning vinyl grooves
-                let theta = dy.atan2(dx);
-                let sheen = ((theta * 2.0 - 0.85).cos() * 0.5 + 0.5).powf(4.0);
-
-                if dist < spindle_r {
-                    // Glowing dark spindle center
-                    let ring = (1.0 - (dist / spindle_r)).clamp(0.0, 1.0);
-                    let rim_col = pal.sample(0.25, time);
-                    self.r[idx] = self.r[idx] * (1.0 - alpha) + (0.04 + rim_col[0] * ring * 0.35) * alpha;
-                    self.g[idx] = self.g[idx] * (1.0 - alpha) + (0.05 + rim_col[1] * ring * 0.35) * alpha;
-                    self.b[idx] = self.b[idx] * (1.0 - alpha) + (0.08 + rim_col[2] * ring * 0.35) * alpha;
-                } else if dist < label_r {
-                    // Inner circular album art (or holographic Borealis disc when no art)
-                    let rx = dx * cos_a + dy * sin_a;
-                    let ry = -dx * sin_a + dy * cos_a;
-                    let (ar, ag, ab) = if let Some(buf) = art {
-                        let u = (rx / (label_r * 2.0) + 0.5).clamp(0.0, 0.999);
-                        let v = (ry / (label_r * 2.0) + 0.5).clamp(0.0, 0.999);
-                        let px_x = (u * (buf.width.saturating_sub(1)) as f32) as usize;
-                        let px_y = (v * (buf.height.saturating_sub(1)) as f32) as usize;
-                        let off = (px_y * buf.width as usize + px_x) * 4;
-                        if off + 2 < buf.rgba.len() {
-                            // Convert sRGB album art roughly to linear HDR so ACES preserves rich saturation
-                            let sr = buf.rgba[off] as f32 / 255.0;
-                            let sg = buf.rgba[off + 1] as f32 / 255.0;
-                            let sb = buf.rgba[off + 2] as f32 / 255.0;
-                            (sr * sr * 1.15, sg * sg * 1.15, sb * sb * 1.15)
-                        } else {
-                            (0.08, 0.14, 0.22)
-                        }
-                    } else {
-                        // Luminous holographic Borealis label disc
-                        let swirl_t = ((rx.atan2(ry) / TAU + 0.5) + norm_r * 0.45).fract();
-                        let c = pal.sample(swirl_t, time);
-                        let rings = ((dist * 0.72).sin() * 0.5 + 0.5) * 0.22 + 0.38;
-                        (c[0] * rings, c[1] * rings, c[2] * rings)
-                    };
-                    let gloss = sheen * 0.18;
-                    self.r[idx] = self.r[idx] * (1.0 - alpha) + (ar + gloss) * alpha;
-                    self.g[idx] = self.g[idx] * (1.0 - alpha) + (ag + gloss) * alpha;
-                    self.b[idx] = self.b[idx] * (1.0 - alpha) + (ab + gloss) * alpha;
-                } else {
-                    // Outer dark vinyl micro-grooves + iridescent specular highlight
-                    let groove = ((dist * 2.3).sin() * 0.5 + 0.5) * 0.032;
-                    let c_rim = pal.sample((theta / TAU + 0.5).fract(), time);
-                    let edge_ring = ((norm_r - 0.92).max(0.0) / 0.08).powi(2) * (1.1 + beat_pulse * 1.2);
-                    let vr = 0.018 + groove + sheen * (0.09 + c_rim[0] * 0.14) + c_rim[0] * edge_ring;
-                    let vg = 0.022 + groove + sheen * (0.09 + c_rim[1] * 0.14) + c_rim[1] * edge_ring;
-                    let vb = 0.032 + groove + sheen * (0.10 + c_rim[2] * 0.16) + c_rim[2] * edge_ring;
-                    self.r[idx] = self.r[idx] * (1.0 - alpha) + vr * alpha;
-                    self.g[idx] = self.g[idx] * (1.0 - alpha) + vg * alpha;
-                    self.b[idx] = self.b[idx] * (1.0 - alpha) + vb * alpha;
-                }
-            }
-        }
-    }
-
     /// Computes quarter-resolution separable box-Gaussian bloom WITHOUT mutating `self.r/g/b`.
     /// This guarantees persistent feedback trails never suffer positive bloom amplification blowout.
     pub fn compute_bloom(&mut self, enabled: bool) {
@@ -610,7 +511,8 @@ impl HdrCanvas {
                         + self.b[row1 + sx1]),
                 );
                 let lum = r * 0.299 + g * 0.587 + b * 0.114;
-                let knee = ((lum - 0.16).max(0.0) / (lum + 0.35)).clamp(0.0, 1.0);
+                // Controlled Audiophile OLED bloom threshold: only high-energy crests emit soft halo
+                let knee = ((lum - 0.24).max(0.0) / (lum + 0.42)).clamp(0.0, 1.0);
                 self.br[brow + bx] = r * knee;
                 self.bg[brow + bx] = g * knee;
                 self.bb[brow + bx] = b * knee;
@@ -631,12 +533,13 @@ impl HdrCanvas {
         }
     }
 
-    /// Resolves HDR buffer + read-only Bloom -> Obsidian Glass backdrop + beat chromatic split + ACES BGRA8.
+    /// Resolves HDR buffer + read-only Bloom -> Audiophile OLED backdrop + beat chromatic split + ACES BGRA8.
     pub fn resolve_to_bgra(
         &self,
         ambient_tint: Rgb3,
         beat_pulse: f32,
         bloom_gain: f32,
+        underlay_scale: f32,
         chromatic_strength: f32,
     ) -> Vec<u8> {
         let w = self.width;
@@ -646,10 +549,10 @@ impl HdrCanvas {
         let lut = aces_srgb_lut();
         let mut bgra = vec![0u8; w * h * 4];
 
-        // Deep Obsidian Glass stage base (always deep obsidian even in Light Mode)
-        let base_r = 0.0025 + ambient_tint[0] * (0.010 + beat_pulse * 0.015);
-        let base_g = 0.0040 + ambient_tint[1] * (0.010 + beat_pulse * 0.015);
-        let base_b = 0.0095 + ambient_tint[2] * (0.014 + beat_pulse * 0.018);
+        // Deep Audiophile OLED Obsidian stage base (rich true-black contrast)
+        let base_r = 0.0014 + ambient_tint[0] * (0.008 + beat_pulse * 0.012);
+        let base_g = 0.0022 + ambient_tint[1] * (0.008 + beat_pulse * 0.012);
+        let base_b = 0.0058 + ambient_tint[2] * (0.011 + beat_pulse * 0.016);
 
         let ca_shift = if beat_pulse > 0.35 && chromatic_strength > 0.05 {
             ((beat_pulse - 0.35) * 2.8 * chromatic_strength).round() as usize
@@ -701,9 +604,9 @@ impl HdrCanvas {
                     hb += self.bb[i00] * w00 + self.bb[i10] * w10 + self.bb[i01] * w01 + self.bb[i11] * w11;
                 }
 
-                let r_lin = (base_r + hr) * vig;
-                let g_lin = (base_g + hg) * vig;
-                let b_lin = (base_b + hb) * vig;
+                let r_lin = (base_r + hr * underlay_scale) * vig;
+                let g_lin = (base_g + hg * underlay_scale) * vig;
+                let b_lin = (base_b + hb * underlay_scale) * vig;
 
                 let out = idx * 4;
                 bgra[out] = tonemap_to_u8(b_lin, lut);     // B
@@ -714,6 +617,153 @@ impl HdrCanvas {
         }
         bgra
     }
+}
+
+/// Renders a crisp 1:1 square high-DPI rotating Vinyl/Album-Art disc with bilinear artwork sampling,
+/// fine metallic micro-grooves, anisotropic specular sheen & transparent background (BGRA8).
+pub fn render_crisp_vinyl_disc_bgra(
+    size_px: u32,
+    angle: f32,
+    art: Option<&VinylArtBuffer>,
+    pal: &ResolvedPalette,
+    time: f32,
+    beat_pulse: f32,
+) -> Vec<u8> {
+    let dim = size_px.clamp(96, 512) as usize;
+    let mut bgra = vec![0u8; dim * dim * 4];
+    let cx = dim as f32 * 0.5;
+    let cy = dim as f32 * 0.5;
+    let r_outer = dim as f32 * 0.5 - 1.5;
+    let label_r = r_outer * 0.72;
+    let spindle_r = r_outer * 0.095;
+    let cos_a = angle.cos();
+    let sin_a = angle.sin();
+
+    // Precompute sRGB palette accents for crisp iridescent rim & holographic fallback
+    let to_srgb = |lin: f32| -> f32 { lin.clamp(0.0, 1.0).powf(1.0 / 2.15) };
+    let sample_srgb = |t: f32| -> [f32; 3] {
+        let c = pal.sample(t, time);
+        [to_srgb(c[0]), to_srgb(c[1]), to_srgb(c[2])]
+    };
+
+    for y in 0..dim {
+        let dy = y as f32 + 0.5 - cy;
+        let row = y * dim;
+        for x in 0..dim {
+            let dx = x as f32 + 0.5 - cx;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > r_outer + 1.2 {
+                continue;
+            }
+            let alpha = (r_outer + 0.8 - dist).clamp(0.0, 1.0);
+            let norm_r = dist / r_outer;
+            let theta = dy.atan2(dx);
+            // Smooth dual-lobe studio turntable specular sheen
+            let sheen = ((theta * 2.0 - 0.85).cos() * 0.5 + 0.5).powf(6.0);
+
+            let (mut r, mut g, mut b) = if dist < spindle_r {
+                // Dark anodized spindle + delicate luminous inner bezel
+                let bevel = ((dist / spindle_r - 0.76).max(0.0) / 0.24).powi(2);
+                let c_rim = sample_srgb(0.2);
+                (
+                    0.04 + c_rim[0] * bevel * 0.55,
+                    0.05 + c_rim[1] * bevel * 0.55,
+                    0.08 + c_rim[2] * bevel * 0.65,
+                )
+            } else if dist < label_r {
+                // Smoothly blended circular edge between label art and outer vinyl grooves
+                let rx = dx * cos_a + dy * sin_a;
+                let ry = -dx * sin_a + dy * cos_a;
+                let (ar, ag, ab) = if let Some(buf) = art {
+                    let u = (rx / (label_r * 2.0) + 0.5).clamp(0.0, 1.0);
+                    let v = (ry / (label_r * 2.0) + 0.5).clamp(0.0, 1.0);
+                    sample_art_bilinear(buf, u, v)
+                } else {
+                    let swirl_t = ((rx.atan2(ry) / TAU + 0.5) + norm_r * 0.35).fract();
+                    let c = sample_srgb(swirl_t);
+                    let rings = ((dist * 0.45).sin() * 0.5 + 0.5) * 0.14 + 0.42;
+                    let vignette = (1.0 - (dist / label_r).powi(2) * 0.35).max(0.45);
+                    (c[0] * rings * vignette, c[1] * rings * vignette, c[2] * rings * vignette)
+                };
+                // Subtle glass-laminated cover sheen + fine inner ring near label edge
+                let label_bevel = ((dist - (label_r - 2.2)).max(0.0) / 2.2).clamp(0.0, 1.0) * 0.16;
+                let gloss = sheen * 0.12 + label_bevel;
+                (ar + gloss, ag + gloss, ab + gloss)
+            } else {
+                // Precision audiophile black vinyl with fine concentric micro-grooves
+                let groove_fine = ((dist * 1.95).sin() * 0.5 + 0.5) * 0.045;
+                let groove_track = if ((dist - label_r) % (r_outer * 0.065)) < 1.1 {
+                    0.035
+                } else {
+                    0.0
+                };
+                let c_rim = sample_srgb((theta / TAU + 0.5).fract());
+                let rim_glow = ((norm_r - 0.945).max(0.0) / 0.055).powi(2)
+                    * (0.62 + beat_pulse * 0.38);
+                let sheen_col = sheen * (0.20 + groove_fine * 1.8);
+                (
+                    0.042 + groove_fine + groove_track + sheen_col * (0.65 + c_rim[0] * 0.55) + c_rim[0] * rim_glow,
+                    0.048 + groove_fine + groove_track + sheen_col * (0.65 + c_rim[1] * 0.55) + c_rim[1] * rim_glow,
+                    0.066 + groove_fine + groove_track + sheen_col * (0.70 + c_rim[2] * 0.55) + c_rim[2] * rim_glow,
+                )
+            };
+
+            // Premultiply cleanly for crisp anti-aliased edge in GPUI DirectX 11 sprite atlas
+            r = (r.clamp(0.0, 1.0) * alpha * 255.0 + 0.5).clamp(0.0, 255.0);
+            g = (g.clamp(0.0, 1.0) * alpha * 255.0 + 0.5).clamp(0.0, 255.0);
+            b = (b.clamp(0.0, 1.0) * alpha * 255.0 + 0.5).clamp(0.0, 255.0);
+            let a = (alpha * 255.0 + 0.5).clamp(0.0, 255.0);
+
+            let out = (row + x) * 4;
+            bgra[out] = b as u8;
+            bgra[out + 1] = g as u8;
+            bgra[out + 2] = r as u8;
+            bgra[out + 3] = a as u8;
+        }
+    }
+    bgra
+}
+
+#[inline]
+fn sample_art_bilinear(buf: &VinylArtBuffer, u: f32, v: f32) -> (f32, f32, f32) {
+    let max_x = buf.width.saturating_sub(1) as f32;
+    let max_y = buf.height.saturating_sub(1) as f32;
+    let fx = (u * max_x).clamp(0.0, max_x);
+    let fy = (v * max_y).clamp(0.0, max_y);
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let x1 = (x0 + 1).min(buf.width.saturating_sub(1) as usize);
+    let y1 = (y0 + 1).min(buf.height.saturating_sub(1) as usize);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+
+    let read = |x: usize, y: usize| -> (f32, f32, f32) {
+        let off = (y * buf.width as usize + x) * 4;
+        if off + 2 < buf.rgba.len() {
+            (
+                buf.rgba[off] as f32 / 255.0,
+                buf.rgba[off + 1] as f32 / 255.0,
+                buf.rgba[off + 2] as f32 / 255.0,
+            )
+        } else {
+            (0.08, 0.14, 0.22)
+        }
+    };
+    let c00 = read(x0, y0);
+    let c10 = read(x1, y0);
+    let c01 = read(x0, y1);
+    let c11 = read(x1, y1);
+
+    let w00 = (1.0 - tx) * (1.0 - ty);
+    let w10 = tx * (1.0 - ty);
+    let w01 = (1.0 - tx) * ty;
+    let w11 = tx * ty;
+
+    (
+        c00.0 * w00 + c10.0 * w10 + c01.0 * w01 + c11.0 * w11,
+        c00.1 * w00 + c10.1 * w10 + c01.1 * w01 + c11.1 * w11,
+        c00.2 * w00 + c10.2 * w10 + c01.2 * w01 + c11.2 * w11,
+    )
 }
 
 fn box_blur_h(src: &[f32], dst: &mut [f32], w: usize, h: usize, radius: usize) {

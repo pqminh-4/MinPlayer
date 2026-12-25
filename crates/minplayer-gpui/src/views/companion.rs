@@ -1077,15 +1077,35 @@ pub fn build_command_palette_entries(
             }),
         ),
         (
-            "Cinema Pro: Chuyển chất lượng 720p / 1080p",
-            "Cinema Pro: Toggle 720p / 1080p Canvas",
+            "Cinema Pro: Mở Kho Phim (Poster Wall Gallery)",
+            "Cinema Pro: Open Movie Gallery (Poster Wall)",
+            Box::new(|s, _win, cx| {
+                s.command_palette_open = false;
+                s.active_tab = PlayerTab::Cinema;
+                s.open_cinema_gallery(cx);
+            }),
+        ),
+        (
+            "Cinema Pro: Chuyển chất lượng (720p / 1080p / 1440p / 4K)",
+            "Cinema Pro: Cycle Canvas Quality (720p / 1080p / 1440p / 4K)",
             Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 let next = match s.cinema_quality {
                     CinemaQuality::Hd720 => CinemaQuality::FullHd1080,
-                    CinemaQuality::FullHd1080 => CinemaQuality::Hd720,
+                    CinemaQuality::FullHd1080 => CinemaQuality::Qhd1440,
+                    CinemaQuality::Qhd1440 => CinemaQuality::Native4K,
+                    CinemaQuality::Native4K => CinemaQuality::Hd720,
                 };
                 s.set_cinema_quality(next, cx);
+            }),
+        ),
+        (
+            "Cinema Pro: Bật / Tắt HDR→SDR Tone-Mapping",
+            "Cinema Pro: Toggle HDR→SDR Tone-Mapping",
+            Box::new(|s, _win, cx| {
+                s.command_palette_open = false;
+                let next = !s.cinema_hdr_tonemap;
+                s.set_cinema_hdr_tonemap(next, cx);
             }),
         ),
         (

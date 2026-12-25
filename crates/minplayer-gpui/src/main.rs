@@ -20,16 +20,17 @@ use crate::engine::{
     tray::{TrayCommand, TrayController, hide_window_to_tray, restore_window_from_tray},
 };
 use crate::state::{
-    APP_VERSION, CompanionTab, PlayerStore, PlayerTab, RepeatMode, SleepTimerMode,
+    APP_VERSION, CinemaPopover, CompanionTab, PlayerStore, PlayerTab, RepeatMode, SleepTimerMode,
     filter_cli_media_paths, format_ms,
 };
 use crate::views::{
+    cinema::render_cinema_view,
     companion::{
         build_command_palette_entries, render_command_palette_modal, render_companion_panel,
         render_sleep_timer_modal,
     },
     controls::{interactive_horizontal_bar, interactive_seek_bar},
-    home_cinema::{render_cinema_view, render_home_view},
+    home_cinema::render_home_view,
     mini_player::MiniPlayerView,
     music_library::{
         render_insights_view, render_music_stage_view, render_playlists_view, render_settings_view,
@@ -58,6 +59,7 @@ use std::time::{Duration, Instant};
 struct MinPlayerMainView {
     store: Entity<PlayerStore>,
     library_search_input: Entity<InputState>,
+    cinema_search_input: Entity<InputState>,
     playlist_input: Entity<InputState>,
     playlist_rename_input: Entity<InputState>,
     smart_genre_input: Entity<InputState>,
@@ -124,6 +126,7 @@ impl MinPlayerMainView {
         }
 
         let library_search_input = cx.new(|cx| InputState::new(window, cx));
+        let cinema_search_input = cx.new(|cx| InputState::new(window, cx));
         let playlist_input = cx.new(|cx| InputState::new(window, cx));
         let playlist_rename_input = cx.new(|cx| InputState::new(window, cx));
         let smart_genre_input = cx.new(|cx| InputState::new(window, cx));
@@ -232,6 +235,7 @@ impl MinPlayerMainView {
         Self {
             store,
             library_search_input,
+            cinema_search_input,
             playlist_input,
             playlist_rename_input,
             smart_genre_input,
@@ -305,6 +309,11 @@ impl MinPlayerMainView {
             .focus_handle(cx)
             .is_focused(window)
             || self
+                .cinema_search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            || self
                 .playlist_input
                 .read(cx)
                 .focus_handle(cx)
@@ -341,7 +350,10 @@ impl MinPlayerMainView {
         }
         if ev.keystroke.key == "escape" {
             self.store.update(cx, |s, cx| {
-                if s.command_palette_open || s.sleep_modal_open || s.viz_picker_open {
+                if s.cinema_popover != CinemaPopover::None {
+                    s.cinema_popover = CinemaPopover::None;
+                    cx.notify();
+                } else if s.command_palette_open || s.sleep_modal_open || s.viz_picker_open {
                     s.command_palette_open = false;
                     s.sleep_modal_open = false;
                     s.viz_picker_open = false;
@@ -414,10 +426,26 @@ impl MinPlayerMainView {
                 self.store.update(cx, |s, cx| s.toggle_play_pause(cx));
             }
             "left" => {
-                self.store.update(cx, |s, cx| s.seek_by_delta(-5_000, cx));
+                let delta = if ev.keystroke.modifiers.shift {
+                    -30_000
+                } else {
+                    -5_000
+                };
+                self.store.update(cx, |s, cx| s.seek_by_delta(delta, cx));
             }
             "right" => {
-                self.store.update(cx, |s, cx| s.seek_by_delta(5_000, cx));
+                let delta = if ev.keystroke.modifiers.shift {
+                    30_000
+                } else {
+                    5_000
+                };
+                self.store.update(cx, |s, cx| s.seek_by_delta(delta, cx));
+            }
+            "pageup" => {
+                self.store.update(cx, |s, cx| s.step_chapter(false, cx));
+            }
+            "pagedown" => {
+                self.store.update(cx, |s, cx| s.step_chapter(true, cx));
             }
             "up" => {
                 self.store
@@ -513,7 +541,10 @@ impl Render for MinPlayerMainView {
         let vi = s.is_vi;
         let active_tab = s.active_tab;
         let immersive_fs = s.full_stage_mode || s.cinema_fullscreen;
-        let companion_open = s.companion_open && !immersive_fs;
+        let theater_active = s.is_cinema_theater_active();
+        let hide_left_sidebar = immersive_fs || (theater_active && s.cinema_sidebar_collapsed);
+        let hide_bottom_transport = immersive_fs || theater_active;
+        let companion_open = s.companion_open && !immersive_fs && !theater_active;
         let companion_tab = s.companion_tab;
         let mini_player_open = s.mini_player_open;
         let theme_short_label = s.theme_mode.short_label();
@@ -663,7 +694,9 @@ impl Render for MinPlayerMainView {
             PlayerTab::Home => {
                 render_home_view(&self.store, &self.library_search_input, cx).into_any_element()
             }
-            PlayerTab::Cinema => render_cinema_view(&self.store, cx).into_any_element(),
+            PlayerTab::Cinema => {
+                render_cinema_view(&self.store, &self.cinema_search_input, cx).into_any_element()
+            }
             PlayerTab::Music => render_music_stage_view(&self.store, cx).into_any_element(),
             PlayerTab::Playlists => render_playlists_view(
                 &self.store,
@@ -821,7 +854,7 @@ impl Render for MinPlayerMainView {
                     .flex()
                     .overflow_hidden()
                     // Left Sidebar (7 Pages + Real SQLite Playlists + Live Audio Engine Status)
-                    .child(if immersive_fs {
+                    .child(if hide_left_sidebar {
                         div().into_any_element()
                     } else {
                         div()
@@ -1014,14 +1047,24 @@ impl Render for MinPlayerMainView {
                             .flex_1()
                             .h_full()
                             .bg(t.stage_bg)
-                            .p(if immersive_fs { px(0.0) } else { px(12.0) })
+                            .p(if immersive_fs {
+                                px(0.0)
+                            } else if theater_active {
+                                px(6.0)
+                            } else {
+                                px(12.0)
+                            })
                             .flex()
                             .flex_col()
-                            .gap(if immersive_fs { px(0.0) } else { px(10.0) })
+                            .gap(if hide_bottom_transport {
+                                px(0.0)
+                            } else {
+                                px(10.0)
+                            })
                             .overflow_hidden()
                             .child(div().flex_1().min_h_0().overflow_hidden().child(center_page))
-                            // Interactive Bottom Transport Deck (hidden in edge-to-edge Fullscreen/Stage)
-                            .child(if immersive_fs {
+                            // Interactive Bottom Transport Deck (hidden in Fullscreen/Stage & Cinema Theater Stage)
+                            .child(if hide_bottom_transport {
                                 div().into_any_element()
                             } else {
                                 aether_card(&t)

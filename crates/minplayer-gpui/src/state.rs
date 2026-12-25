@@ -9,7 +9,8 @@ use crate::engine::audio_engine::{AudioEngine, AudioEngineEvent};
 use crate::engine::folder_watcher::FolderWatcher;
 use crate::engine::smtc::{SmtcCommand, SmtcController, SmtcMetadata};
 use crate::engine::video_engine::{
-    CinemaAspectRatio, CinemaQuality, VideoEngine, slice_storyboard_thumbnails,
+    BurnInSubtitle, CinemaAspectRatio, CinemaQuality, PicturePreset, PictureSettings,
+    VideoDecodeParams, VideoEngine, slice_storyboard_thumbnails,
 };
 use crate::subtitle::{SubtitleCue, active_subtitle, parse_subtitles};
 use crate::visualizer::{
@@ -27,9 +28,10 @@ use minplayer_core::media::{
     cleanup_cached_media_files, decode_text_bytes, read_allowed_text_file,
 };
 use minplayer_core::models::{
-    InsightsData, LibraryFolder, MediaItem, PlayHistoryEntry, Playlist, ScanProgressEvent,
+    ChapterInfo, InsightsData, LibraryFolder, MediaItem, PlayHistoryEntry, Playlist,
+    ScanProgressEvent,
 };
-use minplayer_core::online::{fetch_tmdb_poster, lookup_lyrics, parse_m3u_content};
+use minplayer_core::online::{fetch_tmdb_metadata, lookup_lyrics, parse_m3u_content};
 use minplayer_core::paths::AppPaths;
 use minplayer_core::smart_playlist::{SmartPlaylistRule, evaluate_smart_playlist};
 use minplayer_core::updater::{
@@ -52,6 +54,7 @@ use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
 pub const APP_PREFS_SETTINGS_KEY: &str = "app_preferences_v4";
+pub const CINEMA_MEDIA_PREFS_KEY: &str = "cinema_media_prefs_v1";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// All 7 workspace tabs of MinPlayer v4.
@@ -147,26 +150,91 @@ impl LibraryGroupMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CinemaShelfTab {
-    All,
-    Series,
-    Continue,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CinemaDetailTarget {
+    Movie(String),
+    Series(String),
 }
 
-impl CinemaShelfTab {
-    pub const ALL: [Self; 3] = [Self::All, Self::Series, Self::Continue];
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum CinemaViewMode {
+    #[default]
+    Gallery,
+    Detail(CinemaDetailTarget),
+    Theater,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CinemaGalleryFilter {
+    #[default]
+    All,
+    Movies,
+    Series,
+    Unwatched,
+    Watched,
+}
+
+impl CinemaGalleryFilter {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Movies,
+        Self::Series,
+        Self::Unwatched,
+        Self::Watched,
+    ];
 
     pub const fn label(self, vi: bool) -> &'static str {
         match (self, vi) {
-            (Self::All, true) => "Tất cả phim",
-            (Self::All, false) => "All Videos",
+            (Self::All, true) => "Tất cả",
+            (Self::All, false) => "All",
+            (Self::Movies, true) => "Phim lẻ",
+            (Self::Movies, false) => "Movies",
             (Self::Series, true) => "Phim bộ",
             (Self::Series, false) => "Series",
-            (Self::Continue, true) => "Xem tiếp",
-            (Self::Continue, false) => "Continue",
+            (Self::Unwatched, true) => "Chưa xem",
+            (Self::Unwatched, false) => "Unwatched",
+            (Self::Watched, true) => "Đã xem",
+            (Self::Watched, false) => "Watched",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CinemaPopover {
+    #[default]
+    None,
+    Audio,
+    Subtitles,
+    Picture,
+    SpeedAb,
+    Drawer,
+}
+
+/// Remembered per-movie or per-series track & delay selections stored in SQLite.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CinemaMediaPref {
+    pub audio_track: usize,
+    pub primary_sub: Option<usize>,
+    pub secondary_sub: Option<usize>,
+    pub sub_offset_ms: i64,
+    pub audio_delay_ms: i64,
+    pub burn_in_enabled: bool,
+}
+
+/// Transient center-screen OSD feedback inside Theater Stage (Play/Pause, Volume, Seek, Chapter, etc.).
+#[derive(Debug, Clone)]
+pub struct CinemaOsd {
+    pub icon: String,
+    pub text: String,
+    pub expires_at: Instant,
+}
+
+/// Netflix/Infuse-style Auto-Next Episode countdown card for Series playback.
+#[derive(Debug, Clone)]
+pub struct AutoNextState {
+    pub next_item: MediaItem,
+    pub remaining_secs: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,39 +400,69 @@ impl SubtitlePosition {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SubtitleRenderMode {
+    #[default]
+    CinemaOutline,
+    GlassPill,
+}
+
+impl SubtitleRenderMode {
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::CinemaOutline => Self::GlassPill,
+            Self::GlassPill => Self::CinemaOutline,
+        }
+    }
+
+    pub const fn label(self, vi: bool) -> &'static str {
+        match (self, vi) {
+            (Self::CinemaOutline, true) => "Viền rạp",
+            (Self::CinemaOutline, false) => "Cinema Outline",
+            (Self::GlassPill, true) => "Hộp kính",
+            (Self::GlassPill, false) => "Glass Pill",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SubtitleStyleConfig {
     pub font_size_px: f32,
     pub bg_opacity: f32,
     pub color: SubtitleColorPreset,
+    pub secondary_color: SubtitleColorPreset,
     pub position: SubtitlePosition,
+    pub render_mode: SubtitleRenderMode,
 }
 
 impl Default for SubtitleStyleConfig {
     fn default() -> Self {
         Self {
-            font_size_px: 16.0,
-            bg_opacity: 0.78,
+            font_size_px: 19.0,
+            bg_opacity: 0.72,
             color: SubtitleColorPreset::PearlWhite,
+            secondary_color: SubtitleColorPreset::CinemaGold,
             position: SubtitlePosition::Bottom,
+            render_mode: SubtitleRenderMode::CinemaOutline,
         }
     }
 }
 
 impl SubtitleStyleConfig {
     pub fn clamped(mut self) -> Self {
-        self.font_size_px = self.font_size_px.clamp(12.0, 28.0);
+        self.font_size_px = self.font_size_px.clamp(12.0, 32.0);
         self.bg_opacity = self.bg_opacity.clamp(0.0, 0.96);
         self
     }
 
     pub fn cycle_font_size(&mut self) {
         self.font_size_px = match self.font_size_px as i32 {
-            ..=13 => 16.0,
-            14..=17 => 20.0,
-            18..=21 => 24.0,
-            _ => 13.0,
+            ..=14 => 17.0,
+            15..=18 => 21.0,
+            19..=22 => 25.0,
+            23..=26 => 29.0,
+            _ => 14.0,
         };
     }
 
@@ -372,9 +470,9 @@ impl SubtitleStyleConfig {
         self.bg_opacity = if self.bg_opacity < 0.2 {
             0.52
         } else if self.bg_opacity < 0.65 {
-            0.78
-        } else if self.bg_opacity < 0.88 {
-            0.92
+            0.72
+        } else if self.bg_opacity < 0.85 {
+            0.90
         } else {
             0.0
         };
@@ -404,6 +502,10 @@ pub struct AppPreferences {
     pub custom_ffmpeg_path: Option<String>,
     pub cinema_quality: CinemaQuality,
     pub cinema_aspect: CinemaAspectRatio,
+    pub cinema_hdr_tonemap: bool,
+    pub cinema_picture: PictureSettings,
+    pub cinema_show_remaining_time: bool,
+    pub cinema_sidebar_collapsed: bool,
     pub subtitle_style: SubtitleStyleConfig,
     pub tmdb_api_key: Option<String>,
     pub auto_watch_folders: bool,
@@ -430,8 +532,12 @@ impl Default for AppPreferences {
             night_mode: false,
             crossfade_secs: 0,
             custom_ffmpeg_path: None,
-            cinema_quality: CinemaQuality::Hd720,
+            cinema_quality: CinemaQuality::FullHd1080,
             cinema_aspect: CinemaAspectRatio::Auto,
+            cinema_hdr_tonemap: true,
+            cinema_picture: PictureSettings::default(),
+            cinema_show_remaining_time: false,
+            cinema_sidebar_collapsed: false,
             subtitle_style: SubtitleStyleConfig::default(),
             tmdb_api_key: None,
             auto_watch_folders: true,
@@ -456,6 +562,7 @@ impl AppPreferences {
                 for g in &mut p.eq_gains_db {
                     *g = g.clamp(-12.0, 12.0);
                 }
+                p.cinema_picture.clamp_all();
                 p.subtitle_style = p.subtitle_style.clamped();
                 p
             })
@@ -683,13 +790,18 @@ pub struct PlayerStore {
     pending_seek_at: Option<Instant>,
     retired_ui_images: Vec<Arc<RenderImage>>,
     art_thumb_cache: HashMap<String, Arc<RenderImage>>,
+    poster_card_cache: HashMap<String, Arc<RenderImage>>,
+    backdrop_cache: HashMap<String, Arc<RenderImage>>,
+    cinema_media_prefs: HashMap<String, CinemaMediaPref>,
     last_tick_at: Instant,
     last_smtc_timeline_at: Instant,
     session_listened_ms: i64,
     current_play_counted: bool,
     preloaded_next_item: Option<MediaItem>,
     subtitle_cancel: Arc<AtomicBool>,
+    secondary_subtitle_cancel: Arc<AtomicBool>,
     storyboard_cancel: Arc<AtomicBool>,
+    auto_next_dismissed_for: Option<String>,
     scan_progress_rx: Option<mpsc::Receiver<ScanProgressEvent>>,
     pending_scan_folders: Vec<PathBuf>,
     shuffle_history: Vec<String>,
@@ -711,8 +823,16 @@ pub struct PlayerStore {
     pub library_filter: LibraryFilter,
     pub library_group_mode: LibraryGroupMode,
     pub selected_group: Option<String>,
-    pub cinema_shelf_tab: CinemaShelfTab,
-    pub selected_series: Option<String>,
+    pub cinema_view_mode: CinemaViewMode,
+    pub cinema_gallery_filter: CinemaGalleryFilter,
+    pub cinema_detail_season: Option<i32>,
+    pub cinema_popover: CinemaPopover,
+    pub cinema_sidebar_collapsed: bool,
+    pub cinema_hover_ratio: Option<f32>,
+    pub cinema_show_remaining_time: bool,
+    pub cinema_osd: Option<CinemaOsd>,
+    pub cinema_auto_next: Option<AutoNextState>,
+    pub tmdb_sync_progress: Option<(usize, usize)>,
     pub selected_playlist_id: Option<String>,
     pub renaming_playlist_id: Option<String>,
     pub editing_smart_playlist_id: Option<String>,
@@ -781,15 +901,22 @@ pub struct PlayerStore {
     pub lyrics_source: String,
     pub lyric_offset_ms: i64,
 
-    // Cinema Pro (Native GPUI Video, Multi-Audio, Subtitles + Glass Customization, Real Storyboard)
+    // Cinema Pro (Native GPUI Video, 60fps, HDR Tone-Map, 0ms Grading, Dual Subtitles, Burn-In, Chapters, 16-Frame Storyboard)
     pub cinema_quality: CinemaQuality,
     pub cinema_aspect: CinemaAspectRatio,
+    pub cinema_hdr_tonemap: bool,
+    pub cinema_picture: PictureSettings,
     pub selected_audio_track: usize,
     pub audio_delay_ms: i64,
     pub selected_subtitle_track: Option<usize>,
+    pub secondary_subtitle_track: Option<usize>,
+    pub subtitle_burn_in: bool,
     pub subtitle_loading: bool,
     pub external_subtitle_name: Option<String>,
+    pub external_subtitle_path: Option<PathBuf>,
+    pub secondary_external_subtitle_name: Option<String>,
     pub subtitle_cues: Vec<SubtitleCue>,
+    pub secondary_subtitle_cues: Vec<SubtitleCue>,
     pub subtitle_offset_ms: i64,
     pub subtitle_style: SubtitleStyleConfig,
     pub cinema_poster: Option<Arc<RenderImage>>,
@@ -810,6 +937,7 @@ pub struct PlayerStore {
 impl Drop for PlayerStore {
     fn drop(&mut self) {
         self.subtitle_cancel.store(true, Ordering::Relaxed);
+        self.secondary_subtitle_cancel.store(true, Ordering::Relaxed);
         self.storyboard_cancel.store(true, Ordering::Relaxed);
         self.flush_listening_session(false);
         self.audio_engine.stop();
@@ -972,6 +1100,15 @@ impl PlayerStore {
         let now = Instant::now();
         let toast_expires_at = toast.as_ref().map(|_| now + Duration::from_millis(5000));
 
+        let cinema_media_prefs: HashMap<String, CinemaMediaPref> = db
+            .as_ref()
+            .and_then(|d| d.get_setting(CINEMA_MEDIA_PREFS_KEY).ok().flatten())
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+
+        let video_engine = VideoEngine::new();
+        video_engine.set_picture_settings(prefs.cinema_picture);
+
         Self {
             rt,
             paths,
@@ -980,7 +1117,7 @@ impl PlayerStore {
             custom_ffmpeg_path: prefs.custom_ffmpeg_path,
             cache_dir,
             audio_engine,
-            video_engine: VideoEngine::new(),
+            video_engine,
             smtc: SmtcController::new(),
             folder_watcher,
             stream_loaded: false,
@@ -989,13 +1126,18 @@ impl PlayerStore {
             pending_seek_at: None,
             retired_ui_images: Vec::new(),
             art_thumb_cache: HashMap::new(),
+            poster_card_cache: HashMap::new(),
+            backdrop_cache: HashMap::new(),
+            cinema_media_prefs,
             last_tick_at: now,
             last_smtc_timeline_at: now,
             session_listened_ms: 0,
             current_play_counted: false,
             preloaded_next_item: None,
             subtitle_cancel: Arc::new(AtomicBool::new(false)),
+            secondary_subtitle_cancel: Arc::new(AtomicBool::new(false)),
             storyboard_cancel: Arc::new(AtomicBool::new(false)),
+            auto_next_dismissed_for: None,
             scan_progress_rx: None,
             pending_scan_folders: Vec::new(),
             shuffle_history: Vec::new(),
@@ -1017,8 +1159,16 @@ impl PlayerStore {
             library_filter: LibraryFilter::All,
             library_group_mode: LibraryGroupMode::Tracks,
             selected_group: None,
-            cinema_shelf_tab: CinemaShelfTab::All,
-            selected_series: None,
+            cinema_view_mode: CinemaViewMode::Gallery,
+            cinema_gallery_filter: CinemaGalleryFilter::All,
+            cinema_detail_season: None,
+            cinema_popover: CinemaPopover::None,
+            cinema_sidebar_collapsed: prefs.cinema_sidebar_collapsed,
+            cinema_hover_ratio: None,
+            cinema_show_remaining_time: prefs.cinema_show_remaining_time,
+            cinema_osd: None,
+            cinema_auto_next: None,
+            tmdb_sync_progress: None,
             selected_playlist_id,
             renaming_playlist_id: None,
             editing_smart_playlist_id: None,
@@ -1082,12 +1232,19 @@ impl PlayerStore {
             lyric_offset_ms: 0,
             cinema_quality: prefs.cinema_quality,
             cinema_aspect: prefs.cinema_aspect,
+            cinema_hdr_tonemap: prefs.cinema_hdr_tonemap,
+            cinema_picture: prefs.cinema_picture,
             selected_audio_track: 0,
             audio_delay_ms: 0,
             selected_subtitle_track: None,
+            secondary_subtitle_track: None,
+            subtitle_burn_in: false,
             subtitle_loading: false,
             external_subtitle_name: None,
+            external_subtitle_path: None,
+            secondary_external_subtitle_name: None,
             subtitle_cues: Vec::new(),
+            secondary_subtitle_cues: Vec::new(),
             subtitle_offset_ms: 0,
             subtitle_style: prefs.subtitle_style,
             cinema_poster,
@@ -1116,10 +1273,26 @@ impl PlayerStore {
         self.cinema_hud_last_active = Instant::now();
     }
 
+    pub fn is_cinema_theater_active(&self) -> bool {
+        self.cinema_fullscreen
+            || (self.active_tab == PlayerTab::Cinema
+                && self.cinema_view_mode == CinemaViewMode::Theater)
+    }
+
     pub fn is_cinema_hud_visible(&self) -> bool {
         !self.is_playing
             || !self.video_engine.active
-            || self.cinema_hud_last_active.elapsed() < Duration::from_millis(2800)
+            || self.cinema_popover != CinemaPopover::None
+            || self.cinema_hover_ratio.is_some()
+            || self.cinema_hud_last_active.elapsed() < Duration::from_millis(3200)
+    }
+
+    pub fn show_cinema_osd(&mut self, icon: &str, text: impl Into<String>) {
+        self.cinema_osd = Some(CinemaOsd {
+            icon: icon.into(),
+            text: text.into(),
+            expires_at: Instant::now() + Duration::from_millis(1600),
+        });
     }
 
     /// Lazily loads & caches a compact 48×48 library artwork thumbnail (bounded to 96 entries).
@@ -1135,6 +1308,108 @@ impl PlayerStore {
         let img = load_small_thumb_from_path(art_path)?;
         self.art_thumb_cache.insert(media_id.to_string(), img.clone());
         Some(img)
+    }
+
+    /// Lazily loads & caches a crisp 240×360 2:3 Cinema Poster card image (bounded to 64 entries).
+    pub fn get_or_load_poster_card(
+        &mut self,
+        cache_key: &str,
+        art_path: &str,
+    ) -> Option<Arc<RenderImage>> {
+        if let Some(existing) = self.poster_card_cache.get(cache_key) {
+            return Some(existing.clone());
+        }
+        if self.poster_card_cache.len() >= 64 {
+            for (_, old) in self.poster_card_cache.drain() {
+                self.retired_ui_images.push(old);
+            }
+        }
+        let img = load_resized_image_from_path(art_path, 240, 360)?;
+        self.poster_card_cache
+            .insert(cache_key.to_string(), img.clone());
+        Some(img)
+    }
+
+    /// Lazily loads & caches a crisp 640×360 16:9 Cinema Backdrop / Episode thumbnail (bounded to 24 entries).
+    pub fn get_or_load_backdrop(
+        &mut self,
+        cache_key: &str,
+        img_path: &str,
+    ) -> Option<Arc<RenderImage>> {
+        if let Some(existing) = self.backdrop_cache.get(cache_key) {
+            return Some(existing.clone());
+        }
+        if self.backdrop_cache.len() >= 24 {
+            for (_, old) in self.backdrop_cache.drain() {
+                self.retired_ui_images.push(old);
+            }
+        }
+        let img = load_resized_image_from_path(img_path, 640, 360)?;
+        self.backdrop_cache
+            .insert(cache_key.to_string(), img.clone());
+        Some(img)
+    }
+
+    fn invalidate_media_image_caches(&mut self, media_id: &str) {
+        if let Some(old) = self.art_thumb_cache.remove(media_id) {
+            self.retired_ui_images.push(old);
+        }
+        let keys_p: Vec<String> = self
+            .poster_card_cache
+            .keys()
+            .filter(|k| k.contains(media_id))
+            .cloned()
+            .collect();
+        for k in keys_p {
+            if let Some(old) = self.poster_card_cache.remove(&k) {
+                self.retired_ui_images.push(old);
+            }
+        }
+        let keys_b: Vec<String> = self
+            .backdrop_cache
+            .keys()
+            .filter(|k| k.contains(media_id))
+            .cloned()
+            .collect();
+        for k in keys_b {
+            if let Some(old) = self.backdrop_cache.remove(&k) {
+                self.retired_ui_images.push(old);
+            }
+        }
+    }
+
+    fn cinema_pref_key_for(item: &MediaItem) -> String {
+        if let Some(ref series) = item.series_name {
+            format!("series:{}", series.to_lowercase())
+        } else {
+            format!("item:{}", item.id)
+        }
+    }
+
+    fn save_current_cinema_media_pref(&mut self) {
+        let Some(cur) = self.current_item.as_ref() else {
+            return;
+        };
+        if cur.media_type != "video" {
+            return;
+        }
+        let key = Self::cinema_pref_key_for(cur);
+        self.cinema_media_prefs.insert(
+            key,
+            CinemaMediaPref {
+                audio_track: self.selected_audio_track,
+                primary_sub: self.selected_subtitle_track,
+                secondary_sub: self.secondary_subtitle_track,
+                sub_offset_ms: self.subtitle_offset_ms,
+                audio_delay_ms: self.audio_delay_ms,
+                burn_in_enabled: self.subtitle_burn_in,
+            },
+        );
+        if let Some(db) = &self.db
+            && let Ok(json) = serde_json::to_string(&self.cinema_media_prefs)
+        {
+            let _ = db.set_setting(CINEMA_MEDIA_PREFS_KEY, &json);
+        }
     }
 
     pub fn theme(&self) -> AetherTheme {
@@ -1193,6 +1468,10 @@ impl PlayerStore {
                 custom_ffmpeg_path: self.custom_ffmpeg_path.clone(),
                 cinema_quality: self.cinema_quality,
                 cinema_aspect: self.cinema_aspect,
+                cinema_hdr_tonemap: self.cinema_hdr_tonemap,
+                cinema_picture: self.cinema_picture,
+                cinema_show_remaining_time: self.cinema_show_remaining_time,
+                cinema_sidebar_collapsed: self.cinema_sidebar_collapsed,
                 subtitle_style: self.subtitle_style,
                 tmdb_api_key: self.tmdb_api_key.clone(),
                 auto_watch_folders: self.auto_watch_folders,
@@ -1214,12 +1493,18 @@ impl PlayerStore {
         let dt_secs = (real_dt_ms as f32 / 1000.0).clamp(0.004, 0.05);
         let mut dirty = false;
 
-        // 0. Auto-dismiss expired toast banners & drain live folder scan progress
+        // 0. Auto-dismiss expired toast banners, Cinema OSD & drain live folder scan progress
         if let Some(exp) = self.toast_expires_at
             && now >= exp
         {
             self.toast = None;
             self.toast_expires_at = None;
+            dirty = true;
+        }
+        if let Some(ref osd) = self.cinema_osd
+            && now >= osd.expires_at
+        {
+            self.cinema_osd = None;
             dirty = true;
         }
         if let Some(ref rx) = self.scan_progress_rx {
@@ -1372,8 +1657,7 @@ impl PlayerStore {
             }
 
             if self.video_engine.active {
-                let cinema_visible =
-                    self.active_tab == PlayerTab::Cinema || self.cinema_fullscreen;
+                let cinema_visible = self.is_cinema_theater_active();
                 let video_clock_ms = if self.silent_video_clock {
                     master_ms
                 } else {
@@ -1561,18 +1845,28 @@ impl PlayerStore {
         if matches!(self.sleep_mode, SleepTimerMode::EndOfTrack) {
             self.sleep_mode = SleepTimerMode::Off;
             self.pause(cx);
-            self.toast = Some((
+            self.set_toast(
                 if self.is_vi {
-                    "Đã hết bài — hẹn giờ ngủ đã tạm dừng phát nhạc".into()
+                    "Đã hết bài — hẹn giờ ngủ đã tạm dừng phát nhạc"
                 } else {
-                    "End of track reached — sleep timer paused playback".into()
+                    "End of track reached — sleep timer paused playback"
                 },
                 false,
-            ));
+            );
             return;
         }
         if self.repeat == RepeatMode::One {
             self.seek_to(0, cx);
+            return;
+        }
+        // Smart Series Auto-Next Episode handoff on episode end
+        if let Some(cur) = self.current_item.clone()
+            && cur.media_type == "video"
+            && self.auto_next_dismissed_for.as_deref() != Some(cur.id.as_str())
+            && let Some(next_ep) = self.find_next_episode(&cur)
+        {
+            self.cinema_auto_next = None;
+            self.play_item_from(next_ep, 0, cx);
             return;
         }
         self.advance_track(false, cx);
@@ -1637,7 +1931,44 @@ impl PlayerStore {
     }
 
     pub fn tick_second(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+
+        // Auto-Next Episode countdown for Series playback
+        if self.is_playing
+            && let Some(cur) = self.current_item.clone()
+            && cur.media_type == "video"
+            && cur.series_name.is_some()
+            && cur.duration_ms > 20_000
+            && self.auto_next_dismissed_for.as_deref() != Some(cur.id.as_str())
+        {
+            let remaining_ms = cur.duration_ms.saturating_sub(self.position_ms);
+            if remaining_ms <= 10_000 {
+                if let Some(ref mut an) = self.cinema_auto_next {
+                    if an.remaining_secs > 1 {
+                        an.remaining_secs -= 1;
+                        changed = true;
+                    } else {
+                        let next_ep = an.next_item.clone();
+                        self.cinema_auto_next = None;
+                        self.flush_listening_session(true);
+                        self.play_item_from(next_ep, 0, cx);
+                        return true;
+                    }
+                } else if let Some(next_ep) = self.find_next_episode(&cur) {
+                    self.cinema_auto_next = Some(AutoNextState {
+                        next_item: next_ep,
+                        remaining_secs: 8,
+                    });
+                    changed = true;
+                }
+            } else if self.cinema_auto_next.is_some() {
+                self.cinema_auto_next = None;
+                changed = true;
+            }
+        }
+
         if let SleepTimerMode::Minutes(_) = self.sleep_mode {
+            changed = true;
             if self.sleep_remaining_secs > 1 {
                 self.sleep_remaining_secs -= 1;
                 // Smooth 10-second linear fade-out right before sleep pause
@@ -1661,10 +1992,11 @@ impl PlayerStore {
                     false,
                 );
             }
-            cx.notify();
-            return true;
         }
-        false
+        if changed {
+            cx.notify();
+        }
+        changed
     }
 
     pub fn active_lyric_index(&self) -> Option<usize> {
@@ -1672,7 +2004,18 @@ impl PlayerStore {
     }
 
     pub fn current_subtitle_text(&self) -> Option<String> {
+        if self.subtitle_burn_in {
+            return None;
+        }
         active_subtitle(&self.subtitle_cues, self.position_ms, self.subtitle_offset_ms)
+    }
+
+    pub fn current_secondary_subtitle_text(&self) -> Option<String> {
+        active_subtitle(
+            &self.secondary_subtitle_cues,
+            self.position_ms,
+            self.subtitle_offset_ms,
+        )
     }
 
     pub fn filtered_media_items(&self, search_query: &str) -> Vec<MediaItem> {
@@ -1802,13 +2145,16 @@ impl PlayerStore {
         self.preloaded_next_item = None;
         self.audio_engine.clear_next_stream();
         self.audio_engine.control.set_ab_loop(None, None);
-        self.subtitle_offset_ms = 0;
-        self.audio_delay_ms = 0;
         self.lyric_offset_ms = 0;
-        self.audio_engine.control.set_audio_delay_ms(0);
+        self.cinema_auto_next = None;
+        self.auto_next_dismissed_for = None;
+        self.cinema_popover = CinemaPopover::None;
+        self.cinema_hover_ratio = None;
         self.subtitle_cancel.store(true, Ordering::Relaxed);
+        self.secondary_subtitle_cancel.store(true, Ordering::Relaxed);
         self.storyboard_cancel.store(true, Ordering::Relaxed);
         self.subtitle_cancel = Arc::new(AtomicBool::new(false));
+        self.secondary_subtitle_cancel = Arc::new(AtomicBool::new(false));
         self.storyboard_cancel = Arc::new(AtomicBool::new(false));
         self.subtitle_loading = false;
 
@@ -1818,13 +2164,69 @@ impl PlayerStore {
         self.session_listened_ms = 0;
         self.current_play_counted = false;
         self.is_playing = true;
-        self.selected_audio_track = 0;
         self.external_subtitle_name = None;
-        self.selected_subtitle_track = if item.subtitle_tracks.is_empty() {
-            None
+        self.external_subtitle_path = None;
+        self.secondary_external_subtitle_name = None;
+
+        // Restore per-movie / per-series remembered Audio, Dual Subtitle & Delay preferences!
+        let saved_pref = if item.media_type == "video" {
+            self.cinema_media_prefs
+                .get(&Self::cinema_pref_key_for(&item))
+                .cloned()
         } else {
-            Some(0)
+            None
         };
+        if let Some(pref) = saved_pref {
+            self.selected_audio_track = if item.audio_tracks.is_empty() {
+                0
+            } else {
+                pref.audio_track.min(item.audio_tracks.len() - 1)
+            };
+            self.selected_subtitle_track = pref
+                .primary_sub
+                .filter(|&i| i < item.subtitle_tracks.len());
+            self.secondary_subtitle_track = pref
+                .secondary_sub
+                .filter(|&i| i < item.subtitle_tracks.len())
+                .filter(|&i| Some(i) != self.selected_subtitle_track);
+            self.subtitle_offset_ms = pref.sub_offset_ms.clamp(-10_000, 10_000);
+            self.audio_delay_ms = pref.audio_delay_ms.clamp(-2_000, 2_000);
+            let is_bitmap = self
+                .selected_subtitle_track
+                .and_then(|i| item.subtitle_tracks.get(i))
+                .is_some_and(|s| s.is_bitmap);
+            self.subtitle_burn_in = pref.burn_in_enabled || is_bitmap;
+        } else {
+            self.selected_audio_track = 0;
+            self.subtitle_offset_ms = 0;
+            self.audio_delay_ms = 0;
+            // Smart default subtitle selection: prefer Vietnamese (if UI is VI), else English, else first text track
+            self.selected_subtitle_track = if item.subtitle_tracks.is_empty() {
+                None
+            } else {
+                let pref_langs: &[&str] = if self.is_vi {
+                    &["vi", "vie", "vietnamese"]
+                } else {
+                    &["en", "eng", "english"]
+                };
+                item.subtitle_tracks
+                    .iter()
+                    .position(|s| {
+                        let lang = s.language.as_deref().unwrap_or("").to_lowercase();
+                        let title = s.title.as_deref().unwrap_or("").to_lowercase();
+                        pref_langs.iter().any(|k| lang.contains(k) || title.contains(k))
+                    })
+                    .or(Some(0))
+            };
+            self.secondary_subtitle_track = None;
+            self.subtitle_burn_in = self
+                .selected_subtitle_track
+                .and_then(|i| item.subtitle_tracks.get(i))
+                .is_some_and(|s| s.is_bitmap);
+        }
+        self.audio_engine
+            .control
+            .set_audio_delay_ms(self.audio_delay_ms);
 
         self.retire_current_ui_images();
         let (art_img, art_vinyl) = item
@@ -1843,6 +2245,7 @@ impl PlayerStore {
         self.lrc_lines.clear();
         self.plain_lyrics = None;
         self.subtitle_cues.clear();
+        self.secondary_subtitle_cues.clear();
         self.lyrics_source = if item.media_type == "audio" {
             "loading".into()
         } else {
@@ -1858,6 +2261,7 @@ impl PlayerStore {
 
         if item.media_type == "video" || is_video_stream {
             self.active_tab = PlayerTab::Cinema;
+            self.cinema_view_mode = CinemaViewMode::Theater;
         } else {
             self.video_engine.clear_surface();
         }
@@ -1866,11 +2270,13 @@ impl PlayerStore {
         }
 
         let initial_sub = self.selected_subtitle_track;
+        let initial_sec_sub = self.secondary_subtitle_track;
         let id = item.id.clone();
         let file_path = item.file_path.clone();
         let duration_ms = item.duration_ms;
         let is_audio = item.media_type == "audio";
         let is_video = item.media_type == "video";
+        let needs_enrichment = is_video && item.video_fps.is_none();
         let rt = self.rt.clone();
 
         self.current_item = Some(item.clone());
@@ -1879,11 +2285,21 @@ impl PlayerStore {
         self.sync_smtc_playback();
         self.smtc.update_timeline(self.position_ms, duration_ms);
 
-        if let Some(sub_idx) = initial_sub {
-            self.load_subtitle_track(sub_idx, cx);
+        if let Some(sub_idx) = initial_sub
+            && !self.subtitle_burn_in
+        {
+            self.load_subtitle_track(sub_idx, false, cx);
+        }
+        if let Some(sec_idx) = initial_sec_sub {
+            self.load_subtitle_track(sec_idx, true, cx);
         }
 
-        // Async 6-frame Storyboard thumbnail generation for local video files (cancellable on switch!)
+        // Lazily backfill FPS, HDR color_transfer, MKV/MP4 Chapters & PGS subtitle flags for older indexed videos
+        if needs_enrichment {
+            self.spawn_video_probe_enrichment(item.clone(), cx);
+        }
+
+        // Async 16-frame Storyboard thumbnail generation for crisp hover timeline previews (cached on disk!)
         if is_video
             && let Some(vpath) = file_path.clone()
             && duration_ms > 2_000
@@ -1905,12 +2321,12 @@ impl PlayerStore {
                             &mid,
                             &cache,
                             duration_ms,
-                            6,
+                            16,
                             Some(&cancel),
                         ) else {
                             return Vec::new();
                         };
-                        slice_storyboard_thumbnails(&info, 6)
+                        slice_storyboard_thumbnails(&info, 16)
                     })
                     .await
                     .unwrap_or_default();
@@ -2093,6 +2509,9 @@ impl PlayerStore {
     pub fn toggle_cinema_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.full_stage_mode = false;
         self.cinema_fullscreen = !self.cinema_fullscreen;
+        if self.cinema_fullscreen && self.current_item.is_some() {
+            self.cinema_view_mode = CinemaViewMode::Theater;
+        }
         self.cinema_hud_last_active = Instant::now();
         if self.cinema_fullscreen != window.is_fullscreen() {
             window.toggle_fullscreen();
@@ -2191,20 +2610,135 @@ impl PlayerStore {
         let wants_video = item.media_type == "video"
             || (item.media_type == "stream" && self.stream_video_active);
         if wants_video {
-            let sw = item.video_width.unwrap_or(1280).max(16) as u32;
-            let sh = item.video_height.unwrap_or(720).max(16) as u32;
-            self.video_engine.start(
-                &ff_bin,
-                src,
+            let sw = item.video_width.unwrap_or(1920).max(16) as u32;
+            let sh = item.video_height.unwrap_or(1080).max(16) as u32;
+            let hdr_tonemap = self.cinema_hdr_tonemap && item.is_hdr();
+            let burn_in = self.resolve_burn_in_subtitle(item);
+            self.video_engine.set_picture_settings(self.cinema_picture);
+            self.video_engine.start(VideoDecodeParams {
+                ffmpeg_bin: ff_bin,
+                source: src.to_string(),
                 start_ms,
-                sw,
-                sh,
-                self.cinema_quality,
-                self.playback_speed,
-            );
+                src_w: sw,
+                src_h: sh,
+                src_fps: item.video_fps,
+                quality: self.cinema_quality,
+                speed: self.playback_speed,
+                hdr_tonemap,
+                burn_in,
+            });
         } else {
             self.video_engine.stop();
         }
+    }
+
+    fn resolve_burn_in_subtitle(&self, item: &MediaItem) -> BurnInSubtitle {
+        if !self.subtitle_burn_in {
+            return BurnInSubtitle::None;
+        }
+        if let Some(ref ext_path) = self.external_subtitle_path
+            && ext_path.is_file()
+        {
+            return BurnInSubtitle::ExternalAss(ext_path.clone());
+        }
+        let Some(sel) = self.selected_subtitle_track else {
+            return BurnInSubtitle::None;
+        };
+        let Some(track) = item.subtitle_tracks.get(sel) else {
+            return BurnInSubtitle::None;
+        };
+        if let Some(ref ext) = track.external_path {
+            let p = PathBuf::from(ext);
+            if p.is_file() {
+                return BurnInSubtitle::ExternalAss(p);
+            }
+        }
+        if track.is_bitmap {
+            return BurnInSubtitle::BitmapStream(track.stream_index);
+        }
+        if let Some(ref media_fp) = item.file_path {
+            let embedded_ordinal = item
+                .subtitle_tracks
+                .iter()
+                .take(sel)
+                .filter(|t| t.external_path.is_none())
+                .count();
+            return BurnInSubtitle::EmbeddedAss {
+                media_path: PathBuf::from(media_fp),
+                sub_index: embedded_ordinal,
+            };
+        }
+        BurnInSubtitle::None
+    }
+
+    pub fn spawn_video_probe_enrichment(&mut self, item: MediaItem, cx: &mut Context<Self>) {
+        let Some(fp) = item.file_path.clone() else {
+            return;
+        };
+        let mid = item.id.clone();
+        let existing_ext_subs: Vec<_> = item
+            .subtitle_tracks
+            .iter()
+            .filter(|s| s.external_path.is_some())
+            .cloned()
+            .collect();
+        let ff = self.ffmpeg.clone();
+        let db = self.db.clone();
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let probed = rt
+                .spawn_blocking(move || {
+                    let tk = ff.read().ok()?;
+                    tk.probe_media(Path::new(&fp))
+                })
+                .await
+                .ok()
+                .flatten();
+            let Some(p) = probed else {
+                return;
+            };
+            let mut merged_subs = p.subtitle_tracks;
+            let base_len = merged_subs.len();
+            for (k, mut ext) in existing_ext_subs.into_iter().enumerate() {
+                ext.index = base_len + k;
+                merged_subs.push(ext);
+            }
+            if let Some(ref d) = db {
+                let _ = d.update_video_probe_enrichment(
+                    &mid,
+                    p.video_fps,
+                    p.color_transfer.as_deref(),
+                    &p.chapters,
+                    &merged_subs,
+                );
+            }
+            let _ = this.update(cx, |s, cx| {
+                if let Some(m) = s.media_items.iter_mut().find(|x| x.id == mid) {
+                    if p.video_fps.is_some() {
+                        m.video_fps = p.video_fps;
+                    }
+                    if p.color_transfer.is_some() {
+                        m.color_transfer = p.color_transfer.clone();
+                    }
+                    m.chapters = p.chapters.clone();
+                    m.subtitle_tracks = merged_subs.clone();
+                }
+                if let Some(cur) = &mut s.current_item
+                    && cur.id == mid
+                {
+                    if p.video_fps.is_some() {
+                        cur.video_fps = p.video_fps;
+                    }
+                    if p.color_transfer.is_some() {
+                        cur.color_transfer = p.color_transfer;
+                    }
+                    cur.chapters = p.chapters;
+                    cur.subtitle_tracks = merged_subs;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn toggle_stream_video_mode(&mut self, cx: &mut Context<Self>) {
@@ -2214,6 +2748,7 @@ impl PlayerStore {
         {
             if self.stream_video_active {
                 self.active_tab = PlayerTab::Cinema;
+                self.cinema_view_mode = CinemaViewMode::Theater;
             }
             if self.is_playing {
                 self.start_engines_at(&item, 0);
@@ -2222,12 +2757,259 @@ impl PlayerStore {
         cx.notify();
     }
 
+    pub fn enter_cinema_theater(&mut self, cx: &mut Context<Self>) {
+        self.active_tab = PlayerTab::Cinema;
+        self.cinema_view_mode = CinemaViewMode::Theater;
+        self.cinema_popover = CinemaPopover::None;
+        self.cinema_hud_last_active = Instant::now();
+        cx.notify();
+    }
+
+    pub fn open_cinema_gallery(&mut self, cx: &mut Context<Self>) {
+        self.cinema_view_mode = CinemaViewMode::Gallery;
+        self.cinema_popover = CinemaPopover::None;
+        cx.notify();
+    }
+
+    pub fn open_cinema_detail(&mut self, target: CinemaDetailTarget, cx: &mut Context<Self>) {
+        self.cinema_detail_season = None;
+        self.cinema_popover = CinemaPopover::None;
+        // Lazily enrich legacy pre-v4.3 video item metadata when entering detail screen
+        if let CinemaDetailTarget::Movie(ref mid) = target
+            && let Some(it) = self.media_items.iter().find(|m| &m.id == mid).cloned()
+            && it.video_fps.is_none()
+        {
+            self.spawn_video_probe_enrichment(it, cx);
+        }
+        self.cinema_view_mode = CinemaViewMode::Detail(target);
+        cx.notify();
+    }
+
+    pub fn toggle_cinema_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.cinema_sidebar_collapsed = !self.cinema_sidebar_collapsed;
+        self.persist_preferences();
+        cx.notify();
+    }
+
+    pub fn toggle_cinema_popover(&mut self, pop: CinemaPopover, cx: &mut Context<Self>) {
+        self.cinema_hud_last_active = Instant::now();
+        if self.cinema_popover == pop {
+            self.cinema_popover = CinemaPopover::None;
+        } else {
+            self.cinema_popover = pop;
+        }
+        cx.notify();
+    }
+
+    pub fn set_cinema_hdr_tonemap(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.cinema_hdr_tonemap = enabled;
+        self.persist_preferences();
+        self.show_cinema_osd(
+            "HDR",
+            if enabled {
+                if self.is_vi { "HDR→SDR: Bật" } else { "HDR→SDR: On" }
+            } else if self.is_vi {
+                "HDR→SDR: Tắt"
+            } else {
+                "HDR→SDR: Off"
+            },
+        );
+        if self.is_playing
+            && let Some(item) = self.current_item.clone()
+            && (item.media_type == "video" || self.stream_video_active)
+        {
+            let pos = self.position_ms;
+            self.start_engines_at(&item, pos);
+        }
+        cx.notify();
+    }
+
+    pub fn apply_picture_preset(&mut self, preset: PicturePreset, cx: &mut Context<Self>) {
+        let zoom = self.cinema_picture.zoom;
+        let rot = self.cinema_picture.rotation_deg;
+        let mut next = PictureSettings::from_preset(preset);
+        next.zoom = zoom;
+        next.rotation_deg = rot;
+        self.cinema_picture = next;
+        self.video_engine.set_picture_settings(next);
+        self.persist_preferences();
+        self.show_cinema_osd("🎨", preset.label(self.is_vi));
+        cx.notify();
+    }
+
+    pub fn update_picture_settings(
+        &mut self,
+        f: impl FnOnce(&mut PictureSettings),
+        cx: &mut Context<Self>,
+    ) {
+        f(&mut self.cinema_picture);
+        self.cinema_picture.clamp_all();
+        self.video_engine.set_picture_settings(self.cinema_picture);
+        self.persist_preferences();
+        cx.notify();
+    }
+
+    pub fn reset_picture_settings(&mut self, cx: &mut Context<Self>) {
+        self.cinema_picture = PictureSettings::default();
+        self.video_engine.set_picture_settings(self.cinema_picture);
+        self.persist_preferences();
+        self.show_cinema_osd("↺", if self.is_vi { "Hình ảnh: Mặc định" } else { "Picture: Reset" });
+        cx.notify();
+    }
+
+    pub fn toggle_media_watched(&mut self, media_id: &str, cx: &mut Context<Self>) {
+        let Some(cur_completed) = self
+            .media_items
+            .iter()
+            .find(|m| m.id == media_id)
+            .map(|m| m.completed)
+        else {
+            return;
+        };
+        let next = !cur_completed;
+        if let Some(db) = &self.db {
+            let _ = db.set_media_completed(media_id, next);
+        }
+        if let Some(m) = self.media_items.iter_mut().find(|m| m.id == media_id) {
+            m.completed = next;
+            if next {
+                m.resume_position_ms = 0;
+            }
+        }
+        if let Some(cur) = &mut self.current_item
+            && cur.id == media_id
+        {
+            cur.completed = next;
+            if next {
+                cur.resume_position_ms = 0;
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn chapter_at_ms(&self, ms: i64) -> Option<&ChapterInfo> {
+        let chapters = &self.current_item.as_ref()?.chapters;
+        chapters
+            .iter()
+            .rev()
+            .find(|ch| ms >= ch.start_ms)
+            .or_else(|| chapters.first())
+    }
+
+    pub fn active_chapter(&self) -> Option<&ChapterInfo> {
+        self.chapter_at_ms(self.position_ms)
+    }
+
+    pub fn jump_to_chapter(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let ch = self
+            .current_item
+            .as_ref()
+            .and_then(|i| i.chapters.get(idx))
+            .cloned();
+        if let Some(c) = ch {
+            self.show_cinema_osd("§", format!("{}. {}", c.index + 1, c.title));
+            self.seek_to(c.start_ms, cx);
+        }
+    }
+
+    pub fn step_chapter(&mut self, next: bool, cx: &mut Context<Self>) {
+        let Some(chapters) = self.current_item.as_ref().map(|i| i.chapters.clone()) else {
+            return;
+        };
+        if chapters.is_empty() {
+            return;
+        }
+        let pos = self.position_ms;
+        let target = if next {
+            chapters.iter().find(|c| c.start_ms > pos + 500)
+        } else {
+            chapters
+                .iter()
+                .rev()
+                .find(|c| c.start_ms + 2_500 < pos)
+                .or_else(|| chapters.first())
+        };
+        if let Some(ch) = target {
+            self.show_cinema_osd(if next { "⏭" } else { "⏮" }, ch.title.clone());
+            self.seek_to(ch.start_ms, cx);
+        }
+    }
+
+    pub fn series_episodes_sorted(&self, series_name: &str) -> Vec<MediaItem> {
+        let mut eps: Vec<MediaItem> = self
+            .media_items
+            .iter()
+            .filter(|m| {
+                m.media_type == "video"
+                    && m.series_name
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(series_name))
+            })
+            .cloned()
+            .collect();
+        eps.sort_by_key(|e| (e.season_number.unwrap_or(0), e.episode_number.unwrap_or(0)));
+        eps
+    }
+
+    pub fn find_next_episode(&self, item: &MediaItem) -> Option<MediaItem> {
+        let sname = item.series_name.as_deref()?;
+        let eps = self.series_episodes_sorted(sname);
+        let idx = eps.iter().position(|e| e.id == item.id)?;
+        eps.get(idx + 1).cloned()
+    }
+
+    pub fn find_prev_episode(&self, item: &MediaItem) -> Option<MediaItem> {
+        let sname = item.series_name.as_deref()?;
+        let eps = self.series_episodes_sorted(sname);
+        let idx = eps.iter().position(|e| e.id == item.id)?;
+        if idx > 0 {
+            eps.get(idx - 1).cloned()
+        } else {
+            None
+        }
+    }
+
+    pub fn play_next_episode_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(an) = self.cinema_auto_next.take() {
+            self.flush_listening_session(true);
+            self.play_item_from(an.next_item, 0, cx);
+            return;
+        }
+        if let Some(cur) = self.current_item.clone()
+            && let Some(next_ep) = self.find_next_episode(&cur)
+        {
+            self.play_item_from(next_ep, 0, cx);
+        }
+    }
+
+    pub fn play_prev_episode_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(cur) = self.current_item.clone()
+            && let Some(prev_ep) = self.find_prev_episode(&cur)
+        {
+            self.play_item_from(prev_ep, 0, cx);
+        }
+    }
+
+    pub fn cancel_auto_next(&mut self, cx: &mut Context<Self>) {
+        self.cinema_auto_next = None;
+        if let Some(cur) = &self.current_item {
+            self.auto_next_dismissed_for = Some(cur.id.clone());
+        }
+        cx.notify();
+    }
+
     pub fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
         if self.is_playing {
+            if self.is_cinema_theater_active() {
+                self.show_cinema_osd("⏸", if self.is_vi { "Tạm dừng" } else { "Paused" });
+            }
             self.pause(cx);
         } else if let Some(item) = self.current_item.clone() {
             self.is_playing = true;
             self.last_tick_at = Instant::now();
+            if self.is_cinema_theater_active() {
+                self.show_cinema_osd("▶", if self.is_vi { "Đang phát" } else { "Playing" });
+            }
             if self.stream_loaded {
                 // Zero-latency instant unpause of live WASAPI engine!
                 self.audio_engine.set_paused(false);
@@ -2306,6 +3088,13 @@ impl PlayerStore {
 
     pub fn seek_by_delta(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
         let next = (self.position_ms + delta_ms).max(0);
+        if self.is_cinema_theater_active() {
+            let secs = delta_ms / 1000;
+            self.show_cinema_osd(
+                if delta_ms >= 0 { "⏩" } else { "⏪" },
+                format!("{secs:+}s · {}", format_ms(next)),
+            );
+        }
         self.seek_to(next, cx);
     }
 
@@ -2531,6 +3320,9 @@ impl PlayerStore {
         self.audio_engine
             .control
             .set_volume_mute(self.volume, self.muted);
+        if self.is_cinema_theater_active() {
+            self.show_cinema_osd("🔊", format!("{}%", (self.volume * 100.0).round() as i32));
+        }
         self.persist_preferences();
         cx.notify();
     }
@@ -2573,6 +3365,16 @@ impl PlayerStore {
         self.audio_engine
             .control
             .set_volume_mute(self.volume, self.muted);
+        if self.is_cinema_theater_active() {
+            self.show_cinema_osd(
+                if self.muted { "🔇" } else { "🔊" },
+                if self.muted {
+                    if self.is_vi { "Tắt tiếng".into() } else { "Muted".into() }
+                } else {
+                    format!("{}%", (self.volume * 100.0).round() as i32)
+                },
+            );
+        }
         self.persist_preferences();
         cx.notify();
     }
@@ -2580,6 +3382,7 @@ impl PlayerStore {
     pub fn set_speed(&mut self, speed: f32, cx: &mut Context<Self>) {
         self.playback_speed = speed.clamp(0.5, 2.0);
         self.persist_preferences();
+        self.show_cinema_osd("⚡", format!("{:.2}x", self.playback_speed));
         if self.is_playing
             && let Some(item) = self.current_item.clone()
         {
@@ -2592,6 +3395,7 @@ impl PlayerStore {
     pub fn set_cinema_quality(&mut self, q: CinemaQuality, cx: &mut Context<Self>) {
         self.cinema_quality = q;
         self.persist_preferences();
+        self.show_cinema_osd("HD", q.label(self.is_vi));
         if self.is_playing
             && let Some(item) = self.current_item.clone()
             && (item.media_type == "video" || self.stream_video_active)
@@ -2602,14 +3406,23 @@ impl PlayerStore {
         cx.notify();
     }
 
-    pub fn cycle_cinema_aspect(&mut self, cx: &mut Context<Self>) {
-        self.cinema_aspect = self.cinema_aspect.next();
+    pub fn set_cinema_aspect(&mut self, aspect: CinemaAspectRatio, cx: &mut Context<Self>) {
+        self.cinema_aspect = aspect;
         self.persist_preferences();
+        self.show_cinema_osd("⊞", aspect.label(self.is_vi));
         cx.notify();
+    }
+
+    pub fn cycle_cinema_aspect(&mut self, cx: &mut Context<Self>) {
+        let next = self.cinema_aspect.next();
+        self.set_cinema_aspect(next, cx);
     }
 
     pub fn adjust_subtitle_offset(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
         self.subtitle_offset_ms = (self.subtitle_offset_ms + delta_ms).clamp(-10_000, 10_000);
+        self.save_current_cinema_media_pref();
+        let label = format!("Sub {:+}ms", self.subtitle_offset_ms);
+        self.show_cinema_osd("💬", label);
         self.set_toast(
             if self.is_vi {
                 format!("Độ trễ phụ đề: {:+} ms", self.subtitle_offset_ms)
@@ -2623,6 +3436,8 @@ impl PlayerStore {
 
     pub fn reset_subtitle_offset(&mut self, cx: &mut Context<Self>) {
         self.subtitle_offset_ms = 0;
+        self.save_current_cinema_media_pref();
+        self.show_cinema_osd("💬", "Sub 0ms");
         cx.notify();
     }
 
@@ -2631,6 +3446,8 @@ impl PlayerStore {
         self.audio_engine
             .control
             .set_audio_delay_ms(self.audio_delay_ms);
+        self.save_current_cinema_media_pref();
+        self.show_cinema_osd("🔊", format!("A/V {:+}ms", self.audio_delay_ms));
         self.set_toast(
             if self.is_vi {
                 format!("Đồng bộ tiếng/hình (Audio Delay): {:+} ms", self.audio_delay_ms)
@@ -2639,6 +3456,14 @@ impl PlayerStore {
             },
             false,
         );
+        cx.notify();
+    }
+
+    pub fn reset_audio_delay(&mut self, cx: &mut Context<Self>) {
+        self.audio_delay_ms = 0;
+        self.audio_engine.control.set_audio_delay_ms(0);
+        self.save_current_cinema_media_pref();
+        self.show_cinema_osd("🔊", "A/V 0ms");
         cx.notify();
     }
 
@@ -2653,16 +3478,19 @@ impl PlayerStore {
         }
         let next = (self.selected_audio_track + 1) % count;
         self.select_audio_track(next, cx);
-        if let Some(tr) = self
+        if let Some(lbl) = self
             .current_item
             .as_ref()
             .and_then(|i| i.audio_tracks.get(next))
+            .map(|tr| {
+                tr.title
+                    .as_deref()
+                    .or(tr.language.as_deref())
+                    .unwrap_or("Audio")
+                    .to_string()
+            })
         {
-            let lbl = tr
-                .title
-                .as_deref()
-                .or(tr.language.as_deref())
-                .unwrap_or("Audio");
+            self.show_cinema_osd("🎧", format!("#{}: {lbl}", next + 1));
             self.set_toast(
                 if self.is_vi {
                     format!("Đổi rãnh tiếng: #{}: {lbl}", next + 1)
@@ -2675,8 +3503,18 @@ impl PlayerStore {
     }
 
     pub fn step_video_frame(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let delta = if forward { 42 } else { -42 };
+        if forward && !self.is_playing
+            && let Some(pts_ms) = self.video_engine.step_forward_buffered()
+        {
+            self.position_ms = pts_ms;
+            self.show_cinema_osd("▸|", format_ms(pts_ms));
+            cx.notify();
+            return;
+        }
+        let step_ms = (1000.0 / self.video_engine.active_fps.max(24.0)).round() as i64;
+        let delta = if forward { step_ms } else { -step_ms.max(42) };
         let next = (self.position_ms + delta).max(0);
+        self.show_cinema_osd(if forward { "▸|" } else { "|◂" }, format_ms(next));
         self.seek_to(next, cx);
     }
 
@@ -2693,14 +3531,17 @@ impl PlayerStore {
             .map_err(|e| e.to_string())
             .and_then(|surf| surf.save_screenshot_png(&title));
         match res {
-            Ok(path) => self.set_toast(
-                if self.is_vi {
-                    format!("Đã chụp khung hình: {}", path.display())
-                } else {
-                    format!("Saved screenshot: {}", path.display())
-                },
-                false,
-            ),
+            Ok(path) => {
+                self.show_cinema_osd("📷", if self.is_vi { "Đã chụp ảnh" } else { "Snapshot Saved" });
+                self.set_toast(
+                    if self.is_vi {
+                        format!("Đã chụp khung hình: {}", path.display())
+                    } else {
+                        format!("Saved screenshot: {}", path.display())
+                    },
+                    false,
+                );
+            }
             Err(e) => self.set_toast(e, true),
         }
         cx.notify();
@@ -2719,6 +3560,7 @@ impl PlayerStore {
 
     pub fn select_audio_track(&mut self, idx: usize, cx: &mut Context<Self>) {
         self.selected_audio_track = idx;
+        self.save_current_cinema_media_pref();
         if self.is_playing
             && let Some(item) = self.current_item.clone()
         {
@@ -2729,27 +3571,137 @@ impl PlayerStore {
     }
 
     pub fn select_subtitle_track(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
+        let was_burn_in = self.subtitle_burn_in;
         self.selected_subtitle_track = idx;
         self.external_subtitle_name = None;
+        self.external_subtitle_path = None;
         self.subtitle_cues.clear();
-        if let Some(track_idx) = idx {
-            self.load_subtitle_track(track_idx, cx);
+
+        let is_bitmap = idx
+            .and_then(|i| self.current_item.as_ref()?.subtitle_tracks.get(i))
+            .is_some_and(|s| s.is_bitmap);
+        if is_bitmap {
+            self.subtitle_burn_in = true;
+        } else if idx.is_none() {
+            self.subtitle_burn_in = false;
+        }
+        if self.secondary_subtitle_track == idx {
+            self.secondary_subtitle_track = None;
+            self.secondary_subtitle_cues.clear();
+        }
+        self.save_current_cinema_media_pref();
+
+        let needs_engine_restart = self.subtitle_burn_in || was_burn_in;
+        if needs_engine_restart
+            && self.is_playing
+            && let Some(item) = self.current_item.clone()
+        {
+            let pos = self.position_ms;
+            self.start_engines_at(&item, pos);
+        }
+        if let Some(track_idx) = idx
+            && !self.subtitle_burn_in
+        {
+            self.load_subtitle_track(track_idx, false, cx);
         }
         cx.notify();
     }
 
-    fn load_subtitle_track(&mut self, track_idx: usize, cx: &mut Context<Self>) {
+    pub fn select_secondary_subtitle_track(
+        &mut self,
+        idx: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(i) = idx
+            && self
+                .current_item
+                .as_ref()
+                .and_then(|it| it.subtitle_tracks.get(i))
+                .is_some_and(|s| s.is_bitmap)
+        {
+            self.set_toast(
+                if self.is_vi {
+                    "Phụ đề phụ (Song ngữ) chỉ hỗ trợ rãnh chữ (SRT/ASS/VTT)."
+                } else {
+                    "Secondary dual subtitle only supports text tracks (SRT/ASS/VTT)."
+                },
+                true,
+            );
+            cx.notify();
+            return;
+        }
+        self.secondary_subtitle_track = idx;
+        self.secondary_external_subtitle_name = None;
+        self.secondary_subtitle_cues.clear();
+        self.save_current_cinema_media_pref();
+        if let Some(track_idx) = idx {
+            self.load_subtitle_track(track_idx, true, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_subtitle_burn_in(&mut self, cx: &mut Context<Self>) {
+        let is_bitmap = self
+            .selected_subtitle_track
+            .and_then(|i| self.current_item.as_ref()?.subtitle_tracks.get(i))
+            .is_some_and(|s| s.is_bitmap);
+        if is_bitmap && self.subtitle_burn_in {
+            self.set_toast(
+                if self.is_vi {
+                    "Phụ đề hình ảnh Blu-ray (PGS/VobSub) bắt buộc bật Burn-in."
+                } else {
+                    "Bitmap subtitles (PGS/VobSub) require Burn-in mode."
+                },
+                false,
+            );
+            cx.notify();
+            return;
+        }
+        self.subtitle_burn_in = !self.subtitle_burn_in;
+        self.save_current_cinema_media_pref();
+        if !self.subtitle_burn_in
+            && self.subtitle_cues.is_empty()
+            && let Some(idx) = self.selected_subtitle_track
+        {
+            self.load_subtitle_track(idx, false, cx);
+        }
+        if self.is_playing
+            && let Some(item) = self.current_item.clone()
+        {
+            let pos = self.position_ms;
+            self.start_engines_at(&item, pos);
+        }
+        self.show_cinema_osd(
+            "ASS",
+            if self.subtitle_burn_in {
+                "Burn-in: On"
+            } else {
+                "Burn-in: Off"
+            },
+        );
+        cx.notify();
+    }
+
+    fn load_subtitle_track(&mut self, track_idx: usize, is_secondary: bool, cx: &mut Context<Self>) {
         let Some(item) = self.current_item.clone() else {
             return;
         };
         let Some(sub) = item.subtitle_tracks.get(track_idx).cloned() else {
             return;
         };
+        if sub.is_bitmap {
+            return;
+        }
 
         if let Some(ext_path) = sub.external_path.as_deref() {
             if let Ok(bytes) = std::fs::read(ext_path) {
                 let text = decode_text_bytes(&bytes);
-                self.subtitle_cues = parse_subtitles(&text);
+                let cues = parse_subtitles(&text);
+                if is_secondary {
+                    self.secondary_subtitle_cues = cues;
+                } else {
+                    self.subtitle_cues = cues;
+                }
                 cx.notify();
             }
             return;
@@ -2758,9 +3710,16 @@ impl PlayerStore {
         let Some(media_fp) = item.file_path.clone() else {
             return;
         };
-        self.subtitle_cancel.store(true, Ordering::Relaxed);
-        self.subtitle_cancel = Arc::new(AtomicBool::new(false));
-        self.subtitle_loading = true;
+        let cancel = if is_secondary {
+            self.secondary_subtitle_cancel.store(true, Ordering::Relaxed);
+            self.secondary_subtitle_cancel = Arc::new(AtomicBool::new(false));
+            self.secondary_subtitle_cancel.clone()
+        } else {
+            self.subtitle_cancel.store(true, Ordering::Relaxed);
+            self.subtitle_cancel = Arc::new(AtomicBool::new(false));
+            self.subtitle_loading = true;
+            self.subtitle_cancel.clone()
+        };
 
         let media_id = item.id.clone();
         let stream_index = sub.stream_index;
@@ -2769,7 +3728,6 @@ impl PlayerStore {
             .join("subtitles")
             .join(format!("{media_id}_{stream_index}.vtt"));
         let ffmpeg = self.ffmpeg.clone();
-        let cancel = self.subtitle_cancel.clone();
         let rt = self.rt.clone();
         let vi = self.is_vi;
 
@@ -2786,13 +3744,25 @@ impl PlayerStore {
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
-                if s.current_item.as_ref().map(|x| x.id.as_str()) == Some(media_id.as_str())
-                    && s.selected_subtitle_track == Some(track_idx)
-                {
-                    s.subtitle_loading = false;
+                let still_selected = s.current_item.as_ref().map(|x| x.id.as_str())
+                    == Some(media_id.as_str())
+                    && if is_secondary {
+                        s.secondary_subtitle_track == Some(track_idx)
+                    } else {
+                        s.selected_subtitle_track == Some(track_idx)
+                    };
+                if still_selected {
+                    if !is_secondary {
+                        s.subtitle_loading = false;
+                    }
                     match res {
                         Ok(Ok(vtt)) => {
-                            s.subtitle_cues = parse_subtitles(&vtt);
+                            let parsed = parse_subtitles(&vtt);
+                            if is_secondary {
+                                s.secondary_subtitle_cues = parsed;
+                            } else {
+                                s.subtitle_cues = parsed;
+                            }
                         }
                         Ok(Err(e)) if e != "Cancelled" => {
                             s.set_toast(
@@ -2814,6 +3784,14 @@ impl PlayerStore {
     }
 
     pub fn pick_external_subtitle(&mut self, cx: &mut Context<Self>) {
+        self.pick_external_subtitle_slot(false, cx);
+    }
+
+    pub fn pick_secondary_external_subtitle(&mut self, cx: &mut Context<Self>) {
+        self.pick_external_subtitle_slot(true, cx);
+    }
+
+    fn pick_external_subtitle_slot(&mut self, is_secondary: bool, cx: &mut Context<Self>) {
         let rt = self.rt.clone();
         let vi = self.is_vi;
         cx.spawn(async move |this, cx| {
@@ -2845,20 +3823,27 @@ impl PlayerStore {
                     Ok(raw) => {
                         let cues = parse_subtitles(&raw);
                         let count = cues.len();
-                        s.selected_subtitle_track = None;
-                        s.external_subtitle_name = Some(name.clone());
-                        s.subtitle_cues = cues;
-                        s.toast = Some((
+                        if is_secondary {
+                            s.secondary_subtitle_track = None;
+                            s.secondary_external_subtitle_name = Some(name.clone());
+                            s.secondary_subtitle_cues = cues;
+                        } else {
+                            s.selected_subtitle_track = None;
+                            s.external_subtitle_name = Some(name.clone());
+                            s.external_subtitle_path = Some(path.clone());
+                            s.subtitle_cues = cues;
+                        }
+                        s.set_toast(
                             if vi {
                                 format!("Đã nạp phụ đề \"{name}\" ({count} dòng)")
                             } else {
                                 format!("Loaded subtitle \"{name}\" ({count} cues)")
                             },
                             false,
-                        ));
+                        );
                     }
                     Err(e) => {
-                        s.toast = Some((e, true));
+                        s.set_toast(e, true);
                     }
                 }
                 cx.notify();
@@ -3203,6 +4188,7 @@ impl PlayerStore {
                 let count = cues.len();
                 self.selected_subtitle_track = None;
                 self.external_subtitle_name = Some(name.clone());
+                self.external_subtitle_path = Some(path.to_path_buf());
                 self.subtitle_cues = cues;
                 self.toast = Some((
                     if self.is_vi {
@@ -3339,14 +4325,14 @@ impl PlayerStore {
 
     pub fn fetch_tmdb_poster_for_item(&mut self, media_id: String, cx: &mut Context<Self>) {
         let Some(api_key) = self.tmdb_api_key.clone().filter(|k| !k.trim().is_empty()) else {
-            self.toast = Some((
+            self.set_toast(
                 if self.is_vi {
-                    "Chưa cấu hình TMDB API Key (hãy nhập trong trang Cài đặt).".into()
+                    "Chưa cấu hình TMDB API Key (hãy nhập trong trang Cài đặt)."
                 } else {
-                    "TMDB API Key not configured (enter it in Settings).".into()
+                    "TMDB API Key not configured (enter it in Settings)."
                 },
                 true,
-            ));
+            );
             cx.notify();
             return;
         };
@@ -3362,69 +4348,268 @@ impl PlayerStore {
         let rt = self.rt.clone();
         let vi = self.is_vi;
         let lang = if vi { "vi" } else { "en" };
-        let title = item.series_name.clone().unwrap_or_else(|| item.title.clone());
+        let series_match = item.series_name.clone();
+        let title = series_match.clone().unwrap_or_else(|| item.title.clone());
         let year = item.year;
+        let sibling_ids: Vec<String> = if let Some(ref sname) = series_match {
+            self.media_items
+                .iter()
+                .filter(|m| {
+                    m.series_name
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(sname))
+                })
+                .map(|m| m.id.clone())
+                .collect()
+        } else {
+            vec![media_id.clone()]
+        };
         cx.notify();
 
         cx.spawn(async move |this, cx| {
             let res = rt
                 .spawn(async move {
-                    let art_path =
-                        fetch_tmdb_poster(&title, year, &api_key, &cache, &media_id, Some(lang))
-                            .await?;
-                    let (dom, acc) = extract_dominant_colors(Path::new(&art_path));
+                    let meta = fetch_tmdb_metadata(
+                        &title,
+                        year,
+                        &api_key,
+                        &cache,
+                        &media_id,
+                        Some(lang),
+                    )
+                    .await?;
+                    let (dom, acc) = meta
+                        .poster_path
+                        .as_deref()
+                        .map(|p| extract_dominant_colors(Path::new(p)))
+                        .unwrap_or((None, None));
                     if let Some(ref d) = db {
-                        let _ =
-                            d.update_media_artwork(&media_id, &art_path, dom.as_deref(), acc.as_deref());
+                        for target_id in &sibling_ids {
+                            let _ = d.update_cinema_tmdb_metadata(
+                                target_id,
+                                meta.poster_path.as_deref(),
+                                meta.backdrop_path.as_deref(),
+                                meta.overview.as_deref(),
+                                meta.rating,
+                                meta.year,
+                                dom.as_deref(),
+                                acc.as_deref(),
+                            );
+                        }
                     }
-                    Ok::<(String, String, Option<String>, Option<String>), String>((
-                        media_id, art_path, dom, acc,
-                    ))
+                    Ok::<_, String>((sibling_ids, meta, dom, acc))
                 })
                 .await;
 
             let _ = this.update(cx, |s, cx| {
                 s.tmdb_busy = false;
                 match res {
-                    Ok(Ok((mid, art_path, dom, acc))) => {
-                        if let Some(m) = s.media_items.iter_mut().find(|x| x.id == mid) {
-                            m.artwork_path = Some(art_path.clone());
-                            m.dominant_color = dom.clone();
-                            m.accent_color = acc.clone();
+                    Ok(Ok((ids, meta, dom, acc))) => {
+                        for mid in &ids {
+                            if let Some(m) = s.media_items.iter_mut().find(|x| &x.id == mid) {
+                                if let Some(ref p) = meta.poster_path {
+                                    m.artwork_path = Some(p.clone());
+                                }
+                                if let Some(ref b) = meta.backdrop_path {
+                                    m.backdrop_path = Some(b.clone());
+                                }
+                                if let Some(ref o) = meta.overview {
+                                    m.overview = Some(o.clone());
+                                }
+                                if let Some(r) = meta.rating {
+                                    m.rating = Some(r);
+                                }
+                                if let Some(y) = meta.year {
+                                    m.year = Some(y);
+                                }
+                                if dom.is_some() {
+                                    m.dominant_color = dom.clone();
+                                }
+                                if acc.is_some() {
+                                    m.accent_color = acc.clone();
+                                }
+                            }
+                            s.invalidate_media_image_caches(mid);
                         }
                         if let Some(cur) = &mut s.current_item
-                            && cur.id == mid
+                            && ids.iter().any(|x| x == &cur.id)
                         {
-                            cur.artwork_path = Some(art_path.clone());
-                            cur.dominant_color = dom;
-                            cur.accent_color = acc;
-                            if let Some(old) = s.current_art.take() {
-                                s.retired_ui_images.push(old);
+                            if let Some(ref p) = meta.poster_path {
+                                cur.artwork_path = Some(p.clone());
                             }
-                            if let Some(old) = s.cinema_poster.take() {
-                                s.retired_ui_images.push(old);
+                            if let Some(ref b) = meta.backdrop_path {
+                                cur.backdrop_path = Some(b.clone());
                             }
-                            let (img, vinyl) = load_art_pair_from_path(&art_path);
-                            s.current_art = img.clone();
-                            s.current_art_vinyl = vinyl;
-                            s.cinema_poster = img;
-                            s.sync_smtc_metadata();
+                            if let Some(ref o) = meta.overview {
+                                cur.overview = Some(o.clone());
+                            }
+                            if let Some(r) = meta.rating {
+                                cur.rating = Some(r);
+                            }
+                            if let Some(ref art_path) = meta.poster_path {
+                                if let Some(old) = s.current_art.take() {
+                                    s.retired_ui_images.push(old);
+                                }
+                                if let Some(old) = s.cinema_poster.take() {
+                                    s.retired_ui_images.push(old);
+                                }
+                                let (img, vinyl) = load_art_pair_from_path(art_path);
+                                s.current_art = img.clone();
+                                s.current_art_vinyl = vinyl;
+                                s.cinema_poster = img;
+                                s.sync_smtc_metadata();
+                            }
                         }
-                        if let Some(old_thumb) = s.art_thumb_cache.remove(&mid) {
-                            s.retired_ui_images.push(old_thumb);
-                        }
-                        s.toast = Some((
+                        s.set_toast(
                             if vi {
-                                "Đã tải Poster TMDB & trích xuất màu chủ đạo thành công!".into()
+                                "Đã đồng bộ Poster, Backdrop & Tóm tắt từ TMDB thành công!"
                             } else {
-                                "Fetched TMDB poster & updated adaptive colors!".into()
+                                "Synced Poster, Backdrop & Overview from TMDB!"
                             },
                             false,
-                        ));
+                        );
                     }
-                    Ok(Err(e)) => s.toast = Some((e, true)),
-                    Err(e) => s.toast = Some((e.to_string(), true)),
+                    Ok(Err(e)) => s.set_toast(e, true),
+                    Err(e) => s.set_toast(e.to_string(), true),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn sync_all_cinema_tmdb(&mut self, cx: &mut Context<Self>) {
+        let Some(api_key) = self.tmdb_api_key.clone().filter(|k| !k.trim().is_empty()) else {
+            self.set_toast(
+                if self.is_vi {
+                    "Hãy nhập TMDB API Key trong Cài đặt trước khi đồng bộ kho phim."
+                } else {
+                    "Enter a TMDB API Key in Settings before syncing your movie library."
+                },
+                true,
+            );
+            cx.notify();
+            return;
+        };
+        if self.tmdb_busy {
+            return;
+        }
+        // Group videos by series (so each series only queries TMDB once) or standalone movie
+        let mut targets: Vec<(String, Option<i32>, Vec<String>)> = Vec::new();
+        let mut seen_series = HashSet::<String>::new();
+        for m in self.media_items.iter().filter(|m| m.media_type == "video") {
+            if m.backdrop_path.is_some() && m.overview.is_some() {
+                continue;
+            }
+            if let Some(ref sname) = m.series_name {
+                let key = sname.to_lowercase();
+                if seen_series.insert(key) {
+                    let ids: Vec<String> = self
+                        .media_items
+                        .iter()
+                        .filter(|x| {
+                            x.series_name
+                                .as_deref()
+                                .is_some_and(|s| s.eq_ignore_ascii_case(sname))
+                        })
+                        .map(|x| x.id.clone())
+                        .collect();
+                    targets.push((sname.clone(), m.year, ids));
+                }
+            } else {
+                targets.push((m.title.clone(), m.year, vec![m.id.clone()]));
+            }
+        }
+        if targets.is_empty() {
+            self.set_toast(
+                if self.is_vi {
+                    "Toàn bộ kho phim đã có đủ thông tin TMDB."
+                } else {
+                    "All videos already have TMDB metadata."
+                },
+                false,
+            );
+            cx.notify();
+            return;
+        }
+        let total = targets.len();
+        self.tmdb_busy = true;
+        self.tmdb_sync_progress = Some((0, total));
+        let cache = self.cache_dir.clone();
+        let db = self.db.clone();
+        let rt = self.rt.clone();
+        let vi = self.is_vi;
+        let lang = if vi { "vi" } else { "en" };
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let mut updated_groups = 0usize;
+            for (idx, (title, year, ids)) in targets.into_iter().enumerate() {
+                let key_c = api_key.clone();
+                let cache_c = cache.clone();
+                let db_c = db.clone();
+                let primary_id = ids[0].clone();
+                let ids_bg = ids.clone();
+                let ok = rt
+                    .spawn(async move {
+                        let meta = fetch_tmdb_metadata(
+                            &title,
+                            year,
+                            &key_c,
+                            &cache_c,
+                            &primary_id,
+                            Some(lang),
+                        )
+                        .await?;
+                        let (dom, acc) = meta
+                            .poster_path
+                            .as_deref()
+                            .map(|p| extract_dominant_colors(Path::new(p)))
+                            .unwrap_or((None, None));
+                        if let Some(ref d) = db_c {
+                            for target_id in &ids_bg {
+                                let _ = d.update_cinema_tmdb_metadata(
+                                    target_id,
+                                    meta.poster_path.as_deref(),
+                                    meta.backdrop_path.as_deref(),
+                                    meta.overview.as_deref(),
+                                    meta.rating,
+                                    meta.year,
+                                    dom.as_deref(),
+                                    acc.as_deref(),
+                                );
+                            }
+                        }
+                        Ok::<(), String>(())
+                    })
+                    .await
+                    .is_ok_and(|r| r.is_ok());
+                if ok {
+                    updated_groups += 1;
+                }
+                let _ = this.update(cx, |s, cx| {
+                    s.tmdb_sync_progress = Some((idx + 1, total));
+                    for id in &ids {
+                        s.invalidate_media_image_caches(id);
+                    }
+                    cx.notify();
+                });
+            }
+
+            let _ = this.update(cx, |s, cx| {
+                s.tmdb_busy = false;
+                s.tmdb_sync_progress = None;
+                if let Some(ref d) = s.db {
+                    s.media_items = d.get_all_media(None).unwrap_or_default();
+                }
+                s.set_toast(
+                    if vi {
+                        format!("Đã đồng bộ TMDB cho {updated_groups}/{total} phim/bộ.")
+                    } else {
+                        format!("Synced TMDB metadata for {updated_groups}/{total} titles.")
+                    },
+                    false,
+                );
                 cx.notify();
             });
         })
@@ -3468,13 +4653,19 @@ impl PlayerStore {
                     channels: None,
                     video_width: None,
                     video_height: None,
+                    video_fps: None,
                     video_codec: None,
                     video_pix_fmt: None,
+                    color_transfer: None,
                     audio_codec: Some("HLS/Stream".into()),
                     container: Some("m3u8".into()),
                     audio_tracks: Vec::new(),
                     subtitle_tracks: Vec::new(),
+                    chapters: Vec::new(),
                     artwork_path: entry.logo,
+                    backdrop_path: None,
+                    overview: None,
+                    rating: None,
                     dominant_color: None,
                     accent_color: None,
                     lyrics_path: None,
@@ -3806,9 +4997,7 @@ impl PlayerStore {
                 self.sync_smtc_playback();
             }
             for rid in &removed_ids {
-                if let Some(old_thumb) = self.art_thumb_cache.remove(rid) {
-                    self.retired_ui_images.push(old_thumb);
-                }
+                self.invalidate_media_image_caches(rid);
             }
             self.folders = db.list_folders().unwrap_or_default();
             self.media_items = db.get_all_media(None).unwrap_or_default();
@@ -4030,12 +5219,16 @@ impl PlayerStore {
 }
 
 fn load_small_thumb_from_path(path: &str) -> Option<Arc<RenderImage>> {
+    load_resized_image_from_path(path, 48, 48)
+}
+
+fn load_resized_image_from_path(path: &str, w: u32, h: u32) -> Option<Arc<RenderImage>> {
     let dyn_img = image::open(path).ok()?;
     let thumb = dyn_img
-        .resize_to_fill(48, 48, image::imageops::FilterType::Triangle)
+        .resize_to_fill(w, h, image::imageops::FilterType::Triangle)
         .to_rgba8();
-    let (w, h) = thumb.dimensions();
-    rgba_to_render_image(w, h, thumb.into_raw())
+    let (tw, th) = thumb.dimensions();
+    rgba_to_render_image(tw, th, thumb.into_raw())
 }
 
 fn load_art_pair_from_path(path: &str) -> (Option<Arc<RenderImage>>, Option<VinylArtBuffer>) {
@@ -4046,8 +5239,9 @@ fn load_art_pair_from_path(path: &str) -> (Option<Arc<RenderImage>>, Option<Viny
     let (w, h) = rgba.dimensions();
     let render_img = rgba_to_render_image(w, h, rgba.into_raw());
 
+    // High-resolution 512x512 square RGBA copy for crisp HiDPI rotating Vinyl Bloom disc
     let thumb = dyn_img
-        .resize_to_fill(128, 128, image::imageops::FilterType::Triangle)
+        .resize_to_fill(512, 512, image::imageops::FilterType::CatmullRom)
         .to_rgba8();
     let (tw, th) = thumb.dimensions();
     let vinyl = Some(VinylArtBuffer {
@@ -4117,13 +5311,19 @@ mod tests {
             night_mode: true,
             crossfade_secs: 25,
             custom_ffmpeg_path: Some(r"C:\ffmpeg\bin\ffmpeg.exe".into()),
-            cinema_quality: CinemaQuality::FullHd1080,
+            cinema_quality: CinemaQuality::Qhd1440,
             cinema_aspect: CinemaAspectRatio::Ratio21_9,
+            cinema_hdr_tonemap: false,
+            cinema_picture: PictureSettings::from_preset(PicturePreset::Vivid),
+            cinema_show_remaining_time: true,
+            cinema_sidebar_collapsed: true,
             subtitle_style: SubtitleStyleConfig {
                 font_size_px: 80.0,
                 bg_opacity: 5.0,
                 color: SubtitleColorPreset::CinemaGold,
+                secondary_color: SubtitleColorPreset::AuroraMint,
                 position: SubtitlePosition::Top,
+                render_mode: SubtitleRenderMode::GlassPill,
             },
             tmdb_api_key: Some("demo_tmdb_key".into()),
             auto_watch_folders: false,
@@ -4136,11 +5336,23 @@ mod tests {
         assert_eq!(parsed.crossfade_secs, 12);
         assert_eq!(parsed.cinema_aspect, CinemaAspectRatio::Ratio21_9);
         assert!(parsed.minimize_to_tray);
-        assert_eq!(parsed.cinema_quality, CinemaQuality::FullHd1080);
-        assert!((parsed.subtitle_style.font_size_px - 28.0).abs() < 1e-5);
+        assert_eq!(parsed.cinema_quality, CinemaQuality::Qhd1440);
+        assert!(!parsed.cinema_hdr_tonemap);
+        assert_eq!(parsed.cinema_picture.preset, PicturePreset::Vivid);
+        assert!(parsed.cinema_show_remaining_time);
+        assert!(parsed.cinema_sidebar_collapsed);
+        assert!((parsed.subtitle_style.font_size_px - 32.0).abs() < 1e-5);
         assert!((parsed.subtitle_style.bg_opacity - 0.96).abs() < 1e-5);
         assert_eq!(parsed.subtitle_style.color, SubtitleColorPreset::CinemaGold);
+        assert_eq!(
+            parsed.subtitle_style.secondary_color,
+            SubtitleColorPreset::AuroraMint
+        );
         assert_eq!(parsed.subtitle_style.position, SubtitlePosition::Top);
+        assert_eq!(
+            parsed.subtitle_style.render_mode,
+            SubtitleRenderMode::GlassPill
+        );
         assert_eq!(parsed.tmdb_api_key.as_deref(), Some("demo_tmdb_key"));
         assert!(!parsed.auto_watch_folders);
     }

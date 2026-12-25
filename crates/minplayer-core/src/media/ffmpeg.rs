@@ -1,4 +1,4 @@
-use crate::models::{AudioTrackInfo, StoryboardInfo, SubtitleTrackInfo};
+use crate::models::{AudioTrackInfo, ChapterInfo, StoryboardInfo, SubtitleTrackInfo};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -36,10 +36,12 @@ pub struct ProbeResult {
     pub video_fps: Option<f32>,
     pub video_codec: Option<String>,
     pub video_pix_fmt: Option<String>,
+    pub color_transfer: Option<String>,
     pub audio_codec: Option<String>,
     pub container: Option<String>,
     pub audio_tracks: Vec<AudioTrackInfo>,
     pub subtitle_tracks: Vec<SubtitleTrackInfo>,
+    pub chapters: Vec<ChapterInfo>,
     pub title_tag: Option<String>,
     pub artist_tag: Option<String>,
     pub album_tag: Option<String>,
@@ -51,6 +53,14 @@ pub struct ProbeResult {
 struct FfprobeJson {
     streams: Option<Vec<FfprobeStream>>,
     format: Option<FfprobeFormat>,
+    chapters: Option<Vec<FfprobeChapter>>,
+}
+
+#[derive(Deserialize)]
+struct FfprobeChapter {
+    start_time: Option<String>,
+    end_time: Option<String>,
+    tags: Option<std::collections::HashMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +74,7 @@ struct FfprobeStream {
     codec_type: Option<String>,
     codec_name: Option<String>,
     pix_fmt: Option<String>,
+    color_transfer: Option<String>,
     width: Option<i32>,
     height: Option<i32>,
     avg_frame_rate: Option<String>,
@@ -212,6 +223,7 @@ impl FfmpegToolkit {
             "json",
             "-show_format",
             "-show_streams",
+            "-show_chapters",
         ])
         .arg(path);
         #[cfg(target_os = "windows")]
@@ -305,6 +317,7 @@ impl FfmpegToolkit {
                         {
                             res.video_codec = Some(codec_name);
                             res.video_pix_fmt = s.pix_fmt;
+                            res.color_transfer = s.color_transfer;
                             res.video_width = s.width;
                             res.video_height = s.height;
                             res.video_fps = s
@@ -332,10 +345,15 @@ impl FfmpegToolkit {
                         audio_idx += 1;
                     }
                     "subtitle" => {
-                        if matches!(
+                        let is_text = matches!(
                             codec_name.as_str(),
                             "subrip" | "srt" | "ass" | "ssa" | "webvtt" | "mov_text" | "text"
-                        ) {
+                        );
+                        let is_bitmap = matches!(
+                            codec_name.as_str(),
+                            "hdmv_pgs_subtitle" | "pgssub" | "dvd_subtitle" | "dvb_subtitle" | "xsub"
+                        );
+                        if is_text || is_bitmap {
                             res.subtitle_tracks.push(SubtitleTrackInfo {
                                 index: sub_idx,
                                 stream_index: s.index,
@@ -343,12 +361,48 @@ impl FfmpegToolkit {
                                 language: lang,
                                 title,
                                 external_path: None,
+                                is_bitmap,
                             });
                             sub_idx += 1;
                         }
                     }
                     _ => {}
                 }
+            }
+        }
+
+        if let Some(chapters) = parsed.chapters {
+            for (idx, ch) in chapters.into_iter().enumerate() {
+                let start_ms = ch
+                    .start_time
+                    .as_deref()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|s| (s * 1000.0).round() as i64)
+                    .unwrap_or(0)
+                    .max(0);
+                let end_ms = ch
+                    .end_time
+                    .as_deref()
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map(|s| (s * 1000.0).round() as i64)
+                    .unwrap_or(start_ms)
+                    .max(start_ms);
+                let ch_title = ch
+                    .tags
+                    .as_ref()
+                    .and_then(|t| {
+                        t.iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case("title"))
+                            .map(|(_, v)| v.trim().to_string())
+                            .filter(|v| !v.is_empty())
+                    })
+                    .unwrap_or_else(|| format!("Chapter {}", idx + 1));
+                res.chapters.push(ChapterInfo {
+                    index: idx,
+                    start_ms,
+                    end_ms,
+                    title: ch_title,
+                });
             }
         }
         Some(res)
@@ -472,13 +526,17 @@ impl FfmpegToolkit {
         std::fs::create_dir_all(&sprite_dir).map_err(|e| e.to_string())?;
 
         let dur_sec = (duration_ms as f64 / 1000.0).max(1.0);
-        let requested = max_frames.clamp(1, 25);
+        let requested = max_frames.clamp(1, 24);
         let total_frames = requested.min((dur_sec.ceil() as u32).max(1));
-        let columns = total_frames.clamp(1, 6);
+        let columns = if total_frames <= 6 {
+            total_frames.max(1)
+        } else {
+            4
+        };
         let actual_rows = total_frames.div_ceil(columns).max(1);
         let interval_sec = (dur_sec / total_frames as f64).max(1.0);
-        let frame_width = 160u32;
-        let frame_height = 90u32;
+        let frame_width = 200u32;
+        let frame_height = 112u32;
         let sprite_path = Self::storyboard_file_path_for(cache_dir, media_id, total_frames);
 
         if !sprite_path.exists() {
@@ -623,6 +681,13 @@ mod tests {
         )
         .unwrap();
 
+        let meta_path = tmp.join("chapters.ffmeta");
+        std::fs::write(
+            &meta_path,
+            ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=Intro\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1500\nEND=3000\ntitle=Main Scene\n",
+        )
+        .unwrap();
+
         let mkv_path = tmp.join("sample.mkv");
         let mut gen_cmd = Command::new(&tk.ffmpeg_bin);
         gen_cmd
@@ -642,7 +707,17 @@ mod tests {
                 "-i",
             ])
             .arg(&srt_path)
+            .arg("-i")
+            .arg(&meta_path)
             .args([
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-map",
+                "2:s:0",
+                "-map_metadata",
+                "3",
                 "-c:v",
                 "libx264",
                 "-g",
@@ -679,6 +754,10 @@ mod tests {
         assert_eq!(probed.audio_tracks.len(), 1);
         assert_eq!(probed.subtitle_tracks.len(), 1);
         assert_eq!(probed.subtitle_tracks[0].language.as_deref(), Some("vie"));
+        assert!(!probed.subtitle_tracks[0].is_bitmap);
+        assert_eq!(probed.chapters.len(), 2);
+        assert_eq!(probed.chapters[0].title, "Intro");
+        assert_eq!(probed.chapters[1].title, "Main Scene");
 
         let poster_path = tmp.join("poster.jpg");
         assert!(tk.extract_video_poster(&mkv_path, &poster_path, probed.duration_ms));

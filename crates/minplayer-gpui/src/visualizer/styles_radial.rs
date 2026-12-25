@@ -4,12 +4,13 @@
 //! 9. OrbitalRings — 4 tilted 3D harmonic plasma orbits with silky swirled light trails
 
 use super::dsp::{DspSnapshot, NUM_BINS};
-use super::hdr_buffer::{HdrCanvas, VinylArtBuffer, WarpMode};
+use super::hdr_buffer::{HdrCanvas, WarpMode};
 use super::palette::{ResolvedPalette, lerp_rgb};
 use std::f32::consts::TAU;
 
 #[derive(Clone, Copy)]
 pub struct ShockwaveRing {
+    /// Normalized radius relative to `min(width, height)` (`0.2..1.0`) so HDR underlay & HiDPI GPU match 1:1.
     pub radius: f32,
     pub speed: f32,
     pub life: f32,
@@ -44,8 +45,8 @@ pub fn render_solar_halo(
 
     if dsp.beat_onset && shockwaves.len() < 8 {
         shockwaves.push(ShockwaveRing {
-            radius: base_r * 0.95,
-            speed: min_dim * (0.52 + dsp.bass * 0.45),
+            radius: 0.21 + dsp.sub_bass * 0.04,
+            speed: 0.52 + dsp.bass * 0.45,
             life: 1.0,
             color_t: (dsp.time * 0.22).fract(),
         });
@@ -101,23 +102,24 @@ pub fn render_solar_halo(
     let close_col = pal.sample_scaled(0.0, dsp.time, 0.65);
     canvas.add_aa_segment(prev_x, prev_y, first_x, first_y, 1.5, close_col);
 
-    // Expanding beat shockwave rings
+    // Expanding beat shockwave rings (normalized radius -> exact pixel radius on underlay)
     shockwaves.retain_mut(|sw| {
         sw.radius += sw.speed * dt;
         sw.life -= dt * 1.35;
-        if sw.life <= 0.0 || sw.radius > w.max(h) * 0.75 {
+        let r_px = sw.radius * min_dim;
+        if sw.life <= 0.0 || r_px > w.max(h) * 0.80 {
             return false;
         }
         let segs = 48usize;
-        let col = pal.sample_scaled(sw.color_t, dsp.time, sw.life * 1.1);
+        let col = pal.sample_scaled(sw.color_t, dsp.time, sw.life * 1.05);
         for s in 0..segs {
             let a0 = (s as f32 / segs as f32) * TAU;
             let a1 = ((s + 1) as f32 / segs as f32) * TAU;
             canvas.add_aa_segment(
-                cx + a0.cos() * sw.radius,
-                cy + a0.sin() * sw.radius,
-                cx + a1.cos() * sw.radius,
-                cy + a1.sin() * sw.radius,
+                cx + a0.cos() * r_px,
+                cy + a0.sin() * r_px,
+                cx + a1.cos() * r_px,
+                cy + a1.sin() * r_px,
                 1.6 + sw.life * 1.5,
                 col,
             );
@@ -130,16 +132,15 @@ pub fn render_vinyl_bloom(
     canvas: &mut HdrCanvas,
     dsp: &DspSnapshot,
     pal: &ResolvedPalette,
-    art: Option<&VinylArtBuffer>,
     vinyl_angle: f32,
     trail: f32,
     is_compact: bool,
 ) {
-    let decay = (0.48 + trail * 0.34).clamp(0.25, 0.82);
+    let decay = (0.44 + trail * 0.32).clamp(0.22, 0.76);
     canvas.fade_and_warp(
         decay,
         WarpMode::RadialZoom {
-            zoom: 1.012 + dsp.beat_pulse * 0.015,
+            zoom: 1.014 + dsp.beat_pulse * 0.016,
             swirl: 0.0,
         },
     );
@@ -149,59 +150,44 @@ pub fn render_vinyl_bloom(
     let cx = w * 0.5;
     let cy = h * 0.5;
     let min_dim = w.min(h);
-    let disc_r = min_dim * (if is_compact { 0.30 } else { 0.275 }) * (1.0 + dsp.beat_pulse * 0.045);
-    let max_spike = min_dim * (if is_compact { 0.20 } else { 0.23 });
+    let disc_r = min_dim * (if is_compact { 0.30 } else { 0.275 }) * (1.0 + dsp.beat_pulse * 0.035);
+    let max_spike = min_dim * (if is_compact { 0.19 } else { 0.22 });
 
-    // Ambient bass halo behind the vinyl record
-    let halo_c = pal.sample_scaled(0.3, dsp.time, 0.16 + dsp.sub_bass * 0.30 + dsp.beat_pulse * 0.22);
-    canvas.add_glow_dot(cx, cy, disc_r * 1.48, halo_c, 0.0);
+    // Ambient bass halo radiating from behind the crisp 512px GPU vinyl disc
+    let halo_c = pal.sample_scaled(0.3, dsp.time, 0.22 + dsp.sub_bass * 0.38 + dsp.beat_pulse * 0.28);
+    canvas.add_glow_dot(cx, cy, disc_r * 1.52, halo_c, 0.0);
 
-    // 72 needle-sharp symmetric laser spikes radiating around the vinyl circumference
+    // Soft bloom energy spikes feeding HDR light trails behind the crisp 96-ray GPU needles
     let spikes = if is_compact { 44 } else { 72 };
     for i in 0..spikes {
         let t = i as f32 / spikes as f32;
         let sym_t = if t < 0.5 { t * 2.0 } else { (1.0 - t) * 2.0 };
         let b_idx = ((sym_t * (NUM_BINS - 1) as f32) as usize).min(NUM_BINS - 1);
         let amp = dsp.bins[b_idx];
-        let peak = dsp.peaks[b_idx];
         let angle = t * TAU - std::f32::consts::FRAC_PI_2;
 
         let r0 = disc_r + 2.5;
-        let r1 = r0 + max_spike * (0.06 + amp * 0.98);
-        let x0 = cx + angle.cos() * r0;
-        let y0 = cy + angle.sin() * r0;
-        let x1 = cx + angle.cos() * r1;
-        let y1 = cy + angle.sin() * r1;
-
+        let r1 = r0 + max_spike * (0.05 + amp * 0.96);
         let col = pal.sample(sym_t, dsp.time);
-        let gain = 0.85 + amp * 1.15 + dsp.beat_pulse * 0.3;
+        let gain = 0.65 + amp * 0.95 + dsp.beat_pulse * 0.25;
         canvas.add_aa_segment(
-            x0,
-            y0,
-            x1,
-            y1,
-            if is_compact { 1.3 } else { 1.85 },
+            cx + angle.cos() * r0,
+            cy + angle.sin() * r0,
+            cx + angle.cos() * r1,
+            cy + angle.sin() * r1,
+            if is_compact { 1.4 } else { 2.0 },
             [col[0] * gain, col[1] * gain, col[2] * gain],
         );
-
-        // Floating radial peak star dot
-        if !is_compact && peak > 0.16 {
-            let rp = r0 + max_spike * (0.08 + peak * 0.98) + 3.5;
-            let px = cx + angle.cos() * rp;
-            let py = cy + angle.sin() * rp;
-            let pc = lerp_rgb(col, [1.3, 1.3, 1.35], 0.65);
-            canvas.add_glow_dot(px, py, 2.2, pc, 0.55);
-        }
     }
 
-    // Counter-rotating luminous energy arcs framing the vinyl
+    // Subtle glowing trails for counter-rotating kinetic arcs
     if !is_compact {
-        let arc_r = disc_r + max_spike * 0.72 + dsp.bass * 12.0;
+        let arc_r = disc_r + max_spike * 0.74 + dsp.bass * 12.0;
         for arc in 0..2 {
             let start = -vinyl_angle * 1.35 + arc as f32 * std::f32::consts::PI;
             let segs = 22usize;
             let span = 1.25f32;
-            let col = pal.sample_scaled(0.2 + arc as f32 * 0.55, dsp.time, 0.55 + dsp.mid * 0.65);
+            let col = pal.sample_scaled(0.2 + arc as f32 * 0.55, dsp.time, 0.40 + dsp.mid * 0.50);
             for s in 0..segs {
                 let a0 = start + (s as f32 / segs as f32) * span;
                 let a1 = start + ((s + 1) as f32 / segs as f32) * span;
@@ -210,15 +196,12 @@ pub fn render_vinyl_bloom(
                     cy + a0.sin() * arc_r,
                     cx + a1.cos() * arc_r,
                     cy + a1.sin() * arc_r,
-                    1.6,
+                    1.8,
                     col,
                 );
             }
         }
     }
-
-    // Crisp rotating Album Art / Borealis Vinyl disc drawn on top of inner spikes
-    canvas.blit_vinyl_disc(cx, cy, disc_r, vinyl_angle, art, pal, dsp.time, dsp.beat_pulse);
 }
 
 pub fn render_orbital_rings(

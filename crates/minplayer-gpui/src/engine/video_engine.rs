@@ -1,5 +1,7 @@
-//! Native In-App Cinema Pro Video Engine (FFmpeg BGRA Pipe + Speed-Adaptive FPS + Pooled Buffers +
-//! Audio Master Clock Sync + Zero-VRAM-Leak GPUI Canvas + Aspect Ratio + Screenshot + Storyboard Slicer).
+//! Native In-App Cinema Pro Video Engine (Zero-DLL FFmpeg BGRA Pipe + Native FPS up to 60fps +
+//! 720p/1080p/1440p/4K Quality + Auto HDR10/HLG→SDR Tone-Mapping + 0ms BGRA Picture Grading &
+//! Rotation/Zoom + PGS/VobSub/ASS Burn-In + Pooled Buffers + Audio Master Clock Sync +
+//! Instant Forward Frame-Step + Zero-VRAM-Leak GPUI Canvas + 16-Frame Hover Storyboard Slicer).
 
 use minplayer_core::models::StoryboardInfo;
 use minstudio_gpui::{
@@ -13,7 +15,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
 use std::thread::JoinHandle;
@@ -25,34 +27,63 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const MAX_BUFFERED_FRAMES: usize = 4;
-/// Base target frame rate for FFmpeg video filter (`fps=30`).
-/// When `speed > 1.0`, output FPS scales down (`30 / speed`) so pipe bandwidth stays <= 30 real FPS.
+const MAX_BUFFERED_FRAMES: usize = 6;
+/// Default fallback FPS when FFprobe cannot read source frame rate.
 pub const VIDEO_TARGET_FPS: f32 = 30.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CinemaQuality {
-    #[default]
     Hd720,
+    #[default]
     FullHd1080,
+    Qhd1440,
+    Native4K,
 }
 
 impl CinemaQuality {
-    pub const ALL: [Self; 2] = [Self::Hd720, Self::FullHd1080];
+    pub const ALL: [Self; 4] = [
+        Self::Hd720,
+        Self::FullHd1080,
+        Self::Qhd1440,
+        Self::Native4K,
+    ];
 
     pub const fn max_width(self) -> u32 {
         match self {
             Self::Hd720 => 1280,
             Self::FullHd1080 => 1920,
+            Self::Qhd1440 => 2560,
+            Self::Native4K => 3840,
+        }
+    }
+
+    pub const fn max_fps(self) -> f32 {
+        match self {
+            Self::Hd720 | Self::FullHd1080 | Self::Qhd1440 => 60.0,
+            // 4K BGRA is ~33 MB/frame; cap real-time output at 30fps to preserve smooth pipe bandwidth
+            Self::Native4K => 30.0,
         }
     }
 
     pub const fn label(self, vi: bool) -> &'static str {
         match (self, vi) {
-            (Self::Hd720, true) => "720p Mượt",
-            (Self::Hd720, false) => "720p Smooth",
-            (Self::FullHd1080, true) => "1080p Siêu nét",
-            (Self::FullHd1080, false) => "1080p Crisp",
+            (Self::Hd720, true) => "720p Nhẹ",
+            (Self::Hd720, false) => "720p Light",
+            (Self::FullHd1080, true) => "1080p Chuẩn",
+            (Self::FullHd1080, false) => "1080p Auto",
+            (Self::Qhd1440, true) => "1440p QHD",
+            (Self::Qhd1440, false) => "1440p QHD",
+            (Self::Native4K, true) => "4K Gốc",
+            (Self::Native4K, false) => "4K Native",
+        }
+    }
+
+    pub const fn short_badge(self) -> &'static str {
+        match self {
+            Self::Hd720 => "720p",
+            Self::FullHd1080 => "1080p",
+            Self::Qhd1440 => "1440p",
+            Self::Native4K => "4K",
         }
     }
 }
@@ -68,6 +99,14 @@ pub enum CinemaAspectRatio {
 }
 
 impl CinemaAspectRatio {
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Ratio16_9,
+        Self::Ratio4_3,
+        Self::Ratio21_9,
+        Self::Fill,
+    ];
+
     pub const fn next(self) -> Self {
         match self {
             Self::Auto => Self::Ratio16_9,
@@ -91,6 +130,158 @@ impl CinemaAspectRatio {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PicturePreset {
+    #[default]
+    Standard,
+    CinemaDark,
+    Vivid,
+    Warm,
+}
+
+impl PicturePreset {
+    pub const ALL: [Self; 4] = [Self::Standard, Self::CinemaDark, Self::Vivid, Self::Warm];
+
+    pub const fn label(self, vi: bool) -> &'static str {
+        match (self, vi) {
+            (Self::Standard, true) => "Chuẩn",
+            (Self::Standard, false) => "Standard",
+            (Self::CinemaDark, true) => "Rạp tối",
+            (Self::CinemaDark, false) => "Cinema Dark",
+            (Self::Vivid, true) => "Sống động",
+            (Self::Vivid, false) => "Vivid",
+            (Self::Warm, true) => "Ấm áp",
+            (Self::Warm, false) => "Warm",
+        }
+    }
+}
+
+/// Real-time 0ms BGRA color grading & transform parameters (applied directly in memory with zero FFmpeg restart).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PictureSettings {
+    pub preset: PicturePreset,
+    pub brightness: f32,  // -0.45..=0.45 (0.0 default)
+    pub contrast: f32,    // 0.50..=1.80 (1.0 default)
+    pub saturation: f32,  // 0.00..=2.00 (1.0 default)
+    pub gamma: f32,       // 0.60..=1.80 (1.0 default)
+    pub warmth: f32,      // -0.25..=0.25 (0.0 default)
+    pub zoom: f32,        // 1.00..=2.00 (1.0 default)
+    pub rotation_deg: u16, // 0, 90, 180, 270
+}
+
+impl Default for PictureSettings {
+    fn default() -> Self {
+        Self {
+            preset: PicturePreset::Standard,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            gamma: 1.0,
+            warmth: 0.0,
+            zoom: 1.0,
+            rotation_deg: 0,
+        }
+    }
+}
+
+impl PictureSettings {
+    pub fn from_preset(preset: PicturePreset) -> Self {
+        match preset {
+            PicturePreset::Standard => Self::default(),
+            PicturePreset::CinemaDark => Self {
+                preset,
+                brightness: -0.04,
+                contrast: 1.12,
+                saturation: 1.04,
+                gamma: 0.94,
+                warmth: 0.04,
+                zoom: 1.0,
+                rotation_deg: 0,
+            },
+            PicturePreset::Vivid => Self {
+                preset,
+                brightness: 0.02,
+                contrast: 1.15,
+                saturation: 1.28,
+                gamma: 1.02,
+                warmth: 0.0,
+                zoom: 1.0,
+                rotation_deg: 0,
+            },
+            PicturePreset::Warm => Self {
+                preset,
+                brightness: 0.01,
+                contrast: 1.05,
+                saturation: 1.08,
+                gamma: 0.98,
+                warmth: 0.14,
+                zoom: 1.0,
+                rotation_deg: 0,
+            },
+        }
+    }
+
+    pub fn clamp_all(&mut self) {
+        self.brightness = self.brightness.clamp(-0.45, 0.45);
+        self.contrast = self.contrast.clamp(0.5, 1.8);
+        self.saturation = self.saturation.clamp(0.0, 2.0);
+        self.gamma = self.gamma.clamp(0.6, 1.8);
+        self.warmth = self.warmth.clamp(-0.25, 0.25);
+        self.zoom = self.zoom.clamp(1.0, 2.0);
+        self.rotation_deg = match self.rotation_deg % 360 {
+            90 => 90,
+            180 => 180,
+            270 => 270,
+            _ => 0,
+        };
+    }
+
+    pub fn rotate_cw(&mut self) {
+        self.rotation_deg = (self.rotation_deg + 90) % 360;
+    }
+
+    pub fn is_pixel_identity(&self) -> bool {
+        self.brightness.abs() < 0.005
+            && (self.contrast - 1.0).abs() < 0.005
+            && (self.saturation - 1.0).abs() < 0.005
+            && (self.gamma - 1.0).abs() < 0.005
+            && self.warmth.abs() < 0.005
+            && self.rotation_deg == 0
+    }
+}
+
+/// Optional FFmpeg filter burn-in mode for Blu-ray bitmap subtitles (PGS/VobSub/DVB-Sub)
+/// or complex styled ASS/SSA anime tracks.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum BurnInSubtitle {
+    #[default]
+    None,
+    /// Overlay an embedded bitmap subtitle stream (`0:<stream_index>`) directly onto video frames.
+    BitmapStream(usize),
+    /// Render an embedded text/ASS stream using libass `subtitles=` filter (`sub_idx` is 0-based subtitle index).
+    EmbeddedAss {
+        media_path: PathBuf,
+        sub_index: usize,
+    },
+    /// Render an external `.ass`/`.ssa`/`.srt` file using libass `subtitles=` filter.
+    ExternalAss(PathBuf),
+}
+
+#[derive(Debug, Clone)]
+pub struct VideoDecodeParams {
+    pub ffmpeg_bin: String,
+    pub source: String,
+    pub start_ms: i64,
+    pub src_w: u32,
+    pub src_h: u32,
+    pub src_fps: Option<f32>,
+    pub quality: CinemaQuality,
+    pub speed: f32,
+    pub hdr_tonemap: bool,
+    pub burn_in: BurnInSubtitle,
+}
+
 /// Computes even target `(width, height)` scaled down to `max_width` preserving aspect ratio.
 pub fn compute_scaled_video_dims(src_w: u32, src_h: u32, max_w: u32) -> (u32, u32) {
     let sw = src_w.max(16);
@@ -102,13 +293,159 @@ pub fn compute_scaled_video_dims(src_w: u32, src_h: u32, max_w: u32) -> (u32, u3
     (even_w, even_h)
 }
 
-/// Computes adaptive FFmpeg CFR filter rate so playback speed > 1.0x never chokes pipe bandwidth.
-pub fn effective_decoder_fps(speed: f32) -> f32 {
+/// Computes native source-preserving CFR rate up to 60fps (clamped by quality ceiling and playback speed).
+pub fn effective_decoder_fps(
+    src_fps: Option<f32>,
+    speed: f32,
+    quality: CinemaQuality,
+) -> f32 {
+    let native = src_fps
+        .filter(|v| v.is_finite() && *v >= 10.0)
+        .unwrap_or(VIDEO_TARGET_FPS)
+        .clamp(12.0, quality.max_fps());
     let sp = speed.clamp(0.5, 2.0);
     if sp > 1.02 {
-        (VIDEO_TARGET_FPS / sp).clamp(12.0, VIDEO_TARGET_FPS)
+        (native / sp).clamp(12.0, quality.max_fps())
     } else {
-        VIDEO_TARGET_FPS
+        native
+    }
+}
+
+/// Checks once per process whether the installed FFmpeg supports `zscale` + `tonemap` for true HDR→SDR.
+fn ffmpeg_supports_zscale_tonemap(ffmpeg_bin: &str) -> bool {
+    static CACHED: OnceLock<bool> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        let mut cmd = Command::new(ffmpeg_bin);
+        cmd.args(["-hide_banner", "-filters"]);
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let Ok(out) = cmd.output() else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        text.contains(" zscale ") && text.contains(" tonemap ")
+    })
+}
+
+/// Escapes a Windows/POSIX file path for FFmpeg's `subtitles='...'` filter expression.
+fn escape_ffmpeg_filter_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push('/'),
+            ':' => out.push_str("\\:"),
+            '\'' => out.push_str("\\'"),
+            '[' => out.push_str("\\["),
+            ']' => out.push_str("\\]"),
+            ',' => out.push_str("\\,"),
+            ';' => out.push_str("\\;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Applies real-time 0ms BGRA color grading (LUT + saturation + warmth) and 90°/180°/270° rotation.
+pub fn apply_picture_grading_bgra(
+    src_w: u32,
+    src_h: u32,
+    raw_bgra: &[u8],
+    settings: PictureSettings,
+) -> (u32, u32, Vec<u8>) {
+    if settings.is_pixel_identity() {
+        return (src_w, src_h, raw_bgra.to_vec());
+    }
+
+    let inv_gamma = 1.0 / settings.gamma.clamp(0.6, 1.8);
+    let contrast = settings.contrast.clamp(0.5, 1.8);
+    let brightness = settings.brightness.clamp(-0.45, 0.45);
+    let warmth = settings.warmth.clamp(-0.25, 0.25);
+    let sat = settings.saturation.clamp(0.0, 2.0);
+    let do_sat = (sat - 1.0).abs() >= 0.005;
+
+    // Precompute per-channel 256-entry LUT (microseconds!)
+    let mut lut_r = [0u8; 256];
+    let mut lut_g = [0u8; 256];
+    let mut lut_b = [0u8; 256];
+    for i in 0..256usize {
+        let mut v = (i as f32 / 255.0).powf(inv_gamma);
+        v = (v - 0.5) * contrast + 0.5 + brightness;
+        let vr = (v + warmth * 0.45).clamp(0.0, 1.0);
+        let vg = (v + warmth * 0.06).clamp(0.0, 1.0);
+        let vb = (v - warmth * 0.48).clamp(0.0, 1.0);
+        lut_r[i] = (vr * 255.0).round() as u8;
+        lut_g[i] = (vg * 255.0).round() as u8;
+        lut_b[i] = (vb * 255.0).round() as u8;
+    }
+
+    let mut graded = vec![0u8; raw_bgra.len()];
+    let (src_px, _) = raw_bgra.as_chunks::<4>();
+    let (dst_px, _) = graded.as_chunks_mut::<4>();
+
+    if !do_sat {
+        for (s, d) in src_px.iter().zip(dst_px.iter_mut()) {
+            d[0] = lut_b[s[0] as usize];
+            d[1] = lut_g[s[1] as usize];
+            d[2] = lut_r[s[2] as usize];
+            d[3] = 255;
+        }
+    } else {
+        for (s, d) in src_px.iter().zip(dst_px.iter_mut()) {
+            let b = lut_b[s[0] as usize] as f32;
+            let g = lut_g[s[1] as usize] as f32;
+            let r = lut_r[s[2] as usize] as f32;
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            d[0] = (luma + (b - luma) * sat).clamp(0.0, 255.0) as u8;
+            d[1] = (luma + (g - luma) * sat).clamp(0.0, 255.0) as u8;
+            d[2] = (luma + (r - luma) * sat).clamp(0.0, 255.0) as u8;
+            d[3] = 255;
+        }
+    }
+
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    match settings.rotation_deg % 360 {
+        90 => {
+            let mut rot = vec![0u8; graded.len()];
+            for y in 0..sh {
+                for x in 0..sw {
+                    let src_idx = (y * sw + x) * 4;
+                    let nx = sh - 1 - y;
+                    let ny = x;
+                    let dst_idx = (ny * sh + nx) * 4;
+                    rot[dst_idx..dst_idx + 4].copy_from_slice(&graded[src_idx..src_idx + 4]);
+                }
+            }
+            (src_h, src_w, rot)
+        }
+        180 => {
+            let mut rot = vec![0u8; graded.len()];
+            let total = sw * sh;
+            for i in 0..total {
+                let s = i * 4;
+                let d = (total - 1 - i) * 4;
+                rot[d..d + 4].copy_from_slice(&graded[s..s + 4]);
+            }
+            (src_w, src_h, rot)
+        }
+        270 => {
+            let mut rot = vec![0u8; graded.len()];
+            for y in 0..sh {
+                for x in 0..sw {
+                    let src_idx = (y * sw + x) * 4;
+                    let nx = y;
+                    let ny = sw - 1 - x;
+                    let dst_idx = (ny * sh + nx) * 4;
+                    rot[dst_idx..dst_idx + 4].copy_from_slice(&graded[src_idx..src_idx + 4]);
+                }
+            }
+            (src_h, src_w, rot)
+        }
+        _ => (src_w, src_h, graded),
     }
 }
 
@@ -137,13 +474,18 @@ pub struct VideoFrame {
     pub bgra: Vec<u8>,
 }
 
-/// Stateful GPUI video texture surface with guaranteed zero DirectX 11 VRAM leaks (`window.drop_image`).
+/// Stateful GPUI video texture surface with guaranteed zero DirectX 11 VRAM leaks (`window.drop_image`)
+/// and 0ms live picture grading re-render (even while paused!).
 pub struct VideoSurface {
     pub current_image: Option<Arc<RenderImage>>,
     pub aspect_ratio: f32,
+    pub picture: PictureSettings,
     current_painted: bool,
     retired_images: Vec<Arc<RenderImage>>,
-    last_snapshot: Option<(u32, u32, Vec<u8>)>,
+    /// Unmodified raw BGRA frame kept for instant 0ms re-grading and screenshots.
+    last_raw_frame: Option<(u32, u32, Vec<u8>)>,
+    /// Final graded BGRA frame matching what is shown on screen (used for screenshot export).
+    last_graded_snapshot: Option<(u32, u32, Vec<u8>)>,
 }
 
 impl VideoSurface {
@@ -151,9 +493,11 @@ impl VideoSurface {
         Self {
             current_image: None,
             aspect_ratio: 16.0 / 9.0,
+            picture: PictureSettings::default(),
             current_painted: false,
             retired_images: Vec::new(),
-            last_snapshot: None,
+            last_raw_frame: None,
+            last_graded_snapshot: None,
         }
     }
 
@@ -164,37 +508,82 @@ impl VideoSurface {
             self.retired_images.push(old);
         }
         self.current_painted = false;
-        self.last_snapshot = None;
+        self.last_raw_frame = None;
+        self.last_graded_snapshot = None;
+    }
+
+    /// Updates picture settings and immediately re-grades the current paused/live frame at 0ms latency!
+    pub fn set_picture_settings(&mut self, mut settings: PictureSettings) {
+        settings.clamp_all();
+        let pixel_changed = settings.brightness != self.picture.brightness
+            || settings.contrast != self.picture.contrast
+            || settings.saturation != self.picture.saturation
+            || settings.gamma != self.picture.gamma
+            || settings.warmth != self.picture.warmth
+            || settings.rotation_deg != self.picture.rotation_deg;
+        self.picture = settings;
+        if pixel_changed
+            && let Some((w, h, raw)) = self.last_raw_frame.clone()
+        {
+            self.upload_graded_frame(w, h, &raw);
+        }
     }
 
     pub fn push_frame(&mut self, width: u32, height: u32, bgra: Vec<u8>) {
-        if width > 0 && height > 0 {
-            self.aspect_ratio = width as f32 / height as f32;
-        }
-        self.last_snapshot = Some((width, height, bgra.clone()));
-        if let Some(img) = bgra_to_render_image(width, height, bgra) {
-            let was_painted = self.current_painted;
-            self.current_painted = false;
-            if let Some(prev) = self.current_image.replace(img)
-                && was_painted
-            {
-                // Only images actually painted into GPUI's DX11 sprite atlas need `window.drop_image`.
-                self.retired_images.push(prev);
+        if self.picture.is_pixel_identity() {
+            if width > 0 && height > 0 {
+                self.aspect_ratio = width as f32 / height as f32;
             }
+            self.last_raw_frame = Some((width, height, bgra.clone()));
+            self.last_graded_snapshot = Some((width, height, bgra.clone()));
+            if let Some(img) = bgra_to_render_image(width, height, bgra) {
+                self.replace_image(img);
+            }
+        } else {
+            self.upload_graded_frame(width, height, &bgra);
+            self.last_raw_frame = Some((width, height, bgra));
         }
     }
 
-    pub fn take_paint_payload(&mut self) -> (Option<Arc<RenderImage>>, f32, Vec<Arc<RenderImage>>) {
+    fn upload_graded_frame(&mut self, width: u32, height: u32, raw_bgra: &[u8]) {
+        let (gw, gh, graded) = apply_picture_grading_bgra(width, height, raw_bgra, self.picture);
+        if gw > 0 && gh > 0 {
+            self.aspect_ratio = gw as f32 / gh as f32;
+        }
+        self.last_graded_snapshot = Some((gw, gh, graded.clone()));
+        if let Some(img) = bgra_to_render_image(gw, gh, graded) {
+            self.replace_image(img);
+        }
+    }
+
+    fn replace_image(&mut self, img: Arc<RenderImage>) {
+        let was_painted = self.current_painted;
+        self.current_painted = false;
+        if let Some(prev) = self.current_image.replace(img)
+            && was_painted
+        {
+            self.retired_images.push(prev);
+        }
+    }
+
+    pub fn take_paint_payload(
+        &mut self,
+    ) -> (Option<Arc<RenderImage>>, f32, f32, Vec<Arc<RenderImage>>) {
         let retired = std::mem::take(&mut self.retired_images);
         if self.current_image.is_some() {
             self.current_painted = true;
         }
-        (self.current_image.clone(), self.aspect_ratio, retired)
+        (
+            self.current_image.clone(),
+            self.aspect_ratio,
+            self.picture.zoom,
+            retired,
+        )
     }
 
-    /// Saves the currently displayed Cinema frame as a PNG into `Pictures\MinPlayer`.
+    /// Saves the currently displayed (graded) Cinema frame as a PNG into `Pictures\MinPlayer`.
     pub fn save_screenshot_png(&self, title: &str) -> Result<PathBuf, String> {
-        let Some((w, h, ref bgra)) = self.last_snapshot else {
+        let Some((w, h, ref bgra)) = self.last_graded_snapshot else {
             return Err("Chưa có khung hình video đang hiển thị để chụp.".into());
         };
         if bgra.len() < (w as usize) * (h as usize) * 4 {
@@ -266,6 +655,9 @@ pub struct VideoEngine {
     decoder_thread: Option<JoinHandle<()>>,
     generation: u64,
     pub active: bool,
+    pub active_fps: f32,
+    pub active_dims: (u32, u32),
+    pub hdr_tonemap_active: bool,
 }
 
 impl Drop for VideoEngine {
@@ -285,25 +677,28 @@ impl VideoEngine {
             decoder_thread: None,
             generation: 0,
             active: false,
+            active_fps: VIDEO_TARGET_FPS,
+            active_dims: (1280, 720),
+            hdr_tonemap_active: false,
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn start(
-        &mut self,
-        ffmpeg_bin: &str,
-        source: &str,
-        start_ms: i64,
-        src_w: u32,
-        src_h: u32,
-        quality: CinemaQuality,
-        speed: f32,
-    ) {
+    pub fn set_picture_settings(&self, settings: PictureSettings) {
+        if let Ok(mut surf) = self.surface.lock() {
+            surf.set_picture_settings(settings);
+        }
+    }
+
+    pub fn start(&mut self, params: VideoDecodeParams) {
         self.stop();
         self.generation = self.generation.wrapping_add(1);
         let stream_gen = self.generation;
-        let (out_w, out_h) = compute_scaled_video_dims(src_w, src_h, quality.max_width());
-        let out_fps = effective_decoder_fps(speed);
+        let (out_w, out_h) =
+            compute_scaled_video_dims(params.src_w, params.src_h, params.quality.max_width());
+        let out_fps = effective_decoder_fps(params.src_fps, params.speed, params.quality);
+        self.active_fps = out_fps;
+        self.active_dims = (out_w, out_h);
+        self.hdr_tonemap_active = params.hdr_tonemap;
 
         if let Ok(mut q) = self.queue.lock() {
             q.frames.clear();
@@ -320,19 +715,19 @@ impl VideoEngine {
         let child_bg = child_slot.clone();
         let queue_bg = self.queue.clone();
         let pool_bg = self.free_buffers.clone();
-        let ff_bin = ffmpeg_bin.to_string();
-        let src = source.to_string();
 
         let handle = std::thread::Builder::new()
             .name("minplayer-video-decode".into())
             .spawn(move || {
                 run_ffmpeg_video_decoder(
-                    &ff_bin,
-                    &src,
-                    start_ms.max(0),
+                    &params.ffmpeg_bin,
+                    &params.source,
+                    params.start_ms.max(0),
                     out_w,
                     out_h,
                     out_fps,
+                    params.hdr_tonemap,
+                    &params.burn_in,
                     stream_gen,
                     queue_bg,
                     pool_bg,
@@ -346,6 +741,24 @@ impl VideoEngine {
         self.decoder_child = child_slot;
         self.decoder_thread = handle;
         self.active = true;
+    }
+
+    /// Instant forward single-frame step using already-buffered frames in memory (zero FFmpeg restart).
+    /// Returns `Some(pts_ms)` if a buffered frame was immediately presented.
+    pub fn step_forward_buffered(&mut self) -> Option<i64> {
+        if !self.active {
+            return None;
+        }
+        let frame = self
+            .queue
+            .lock()
+            .ok()
+            .and_then(|mut q| q.frames.pop_front())?;
+        let pts = frame.pts_ms;
+        if let Ok(mut surf) = self.surface.lock() {
+            surf.push_frame(frame.width, frame.height, frame.bgra);
+        }
+        Some(pts)
     }
 
     /// Synchronizes queued video frames to `master_clock_ms`.
@@ -461,19 +874,16 @@ impl VideoEngine {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_ffmpeg_video_decoder(
+pub fn build_ffmpeg_video_args(
     ffmpeg_bin: &str,
     source: &str,
     start_ms: i64,
     out_w: u32,
     out_h: u32,
     fps: f32,
-    generation: u64,
-    queue: Arc<Mutex<VideoFrameQueue>>,
-    free_buffers: Arc<Mutex<Vec<Vec<u8>>>>,
-    child_slot: Arc<Mutex<Option<Child>>>,
-    stop: Arc<AtomicBool>,
-) {
+    hdr_tonemap: bool,
+    burn_in: &BurnInSubtitle,
+) -> Vec<String> {
     let is_http = source.starts_with("http://") || source.starts_with("https://");
     let mut args = vec![
         "-hide_banner".into(),
@@ -496,21 +906,125 @@ fn run_ffmpeg_video_decoder(
         args.push("-ss".into());
         args.push(format!("{:.3}", start_ms as f64 / 1000.0));
     }
+    args.extend(["-i".into(), source.to_string()]);
+
+    let mut base_chain = vec![
+        format!("fps={fps:.3}:round=near"),
+        format!("scale={out_w}:{out_h}:flags=bilinear"),
+    ];
+    if hdr_tonemap {
+        if ffmpeg_supports_zscale_tonemap(ffmpeg_bin) {
+            base_chain.push(
+                "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+                    .into(),
+            );
+        } else {
+            // Safe fallback when FFmpeg lacks libzimg
+            base_chain.push("eq=contrast=1.10:saturation=1.20:gamma=1.06".into());
+        }
+    }
+
+    match burn_in {
+        BurnInSubtitle::BitmapStream(sub_stream_idx) => {
+            let pre_vf = base_chain.join(",");
+            let fc = format!(
+                "[0:V:0]{pre_vf},setpts=PTS-STARTPTS[vid];[0:{sub_stream_idx}]scale={out_w}:{out_h},setpts=PTS-STARTPTS[sub];[vid][sub]overlay=shortest=1:eof_action=pass[out]"
+            );
+            args.extend([
+                "-filter_complex".into(),
+                fc,
+                "-map".into(),
+                "[out]".into(),
+                "-an".into(),
+            ]);
+        }
+        BurnInSubtitle::EmbeddedAss {
+            media_path,
+            sub_index,
+        } => {
+            let esc = escape_ffmpeg_filter_path(media_path);
+            let mut vf_parts = base_chain;
+            if start_ms > 50 && !is_http {
+                let sec = start_ms as f64 / 1000.0;
+                vf_parts.push(format!("setpts=PTS+{sec:.3}/TB"));
+            }
+            vf_parts.push(format!("subtitles='{esc}':si={sub_index}"));
+            vf_parts.push("setpts=PTS-STARTPTS".into());
+            args.extend([
+                "-map".into(),
+                "0:V:0".into(),
+                "-an".into(),
+                "-vf".into(),
+                vf_parts.join(","),
+            ]);
+        }
+        BurnInSubtitle::ExternalAss(sub_path) => {
+            let esc = escape_ffmpeg_filter_path(sub_path);
+            let mut vf_parts = base_chain;
+            if start_ms > 50 && !is_http {
+                let sec = start_ms as f64 / 1000.0;
+                vf_parts.push(format!("setpts=PTS+{sec:.3}/TB"));
+            }
+            vf_parts.push(format!("subtitles='{esc}'"));
+            vf_parts.push("setpts=PTS-STARTPTS".into());
+            args.extend([
+                "-map".into(),
+                "0:V:0".into(),
+                "-an".into(),
+                "-vf".into(),
+                vf_parts.join(","),
+            ]);
+        }
+        BurnInSubtitle::None => {
+            let mut vf_parts = vec!["setpts=PTS-STARTPTS".to_string()];
+            vf_parts.extend(base_chain);
+            args.extend([
+                "-map".into(),
+                "0:V:0".into(),
+                "-an".into(),
+                "-sn".into(),
+                "-vf".into(),
+                vf_parts.join(","),
+            ]);
+        }
+    }
+
     args.extend([
-        "-i".into(),
-        source.to_string(),
-        "-map".into(),
-        "0:V:0".into(),
-        "-an".into(),
-        "-sn".into(),
-        "-vf".into(),
-        format!("setpts=PTS-STARTPTS,fps={fps:.2},scale={out_w}:{out_h}:flags=bilinear"),
         "-pix_fmt".into(),
         "bgra".into(),
         "-f".into(),
         "rawvideo".into(),
         "pipe:1".into(),
     ]);
+    args
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_ffmpeg_video_decoder(
+    ffmpeg_bin: &str,
+    source: &str,
+    start_ms: i64,
+    out_w: u32,
+    out_h: u32,
+    fps: f32,
+    hdr_tonemap: bool,
+    burn_in: &BurnInSubtitle,
+    generation: u64,
+    queue: Arc<Mutex<VideoFrameQueue>>,
+    free_buffers: Arc<Mutex<Vec<Vec<u8>>>>,
+    child_slot: Arc<Mutex<Option<Child>>>,
+    stop: Arc<AtomicBool>,
+) {
+    let args = build_ffmpeg_video_args(
+        ffmpeg_bin,
+        source,
+        start_ms,
+        out_w,
+        out_h,
+        fps,
+        hdr_tonemap,
+        burn_in,
+    );
 
     let mut cmd = Command::new(ffmpeg_bin);
     cmd.args(&args)
@@ -550,19 +1064,17 @@ fn run_ffmpeg_video_decoder(
             if len < MAX_BUFFERED_FRAMES {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(6));
+            std::thread::sleep(Duration::from_millis(5));
         }
         if stop.load(Ordering::Relaxed) {
             break;
         }
 
-        // Recycle pre-allocated BGRA frame buffers to avoid 8 MB/frame allocator churn
+        // Recycle pre-allocated BGRA frame buffers to eliminate per-frame allocator churn
         let mut buf = free_buffers
             .lock()
             .ok()
-            .and_then(|mut pool| {
-                pool.pop().filter(|v| v.len() == frame_bytes)
-            })
+            .and_then(|mut pool| pool.pop().filter(|v| v.len() == frame_bytes))
             .unwrap_or_else(|| vec![0u8; frame_bytes]);
 
         if stdout.read_exact(&mut buf).is_err() {
@@ -602,7 +1114,7 @@ fn run_ffmpeg_video_decoder(
     }
 }
 
-/// Paints the live GPUI Cinema Pro video canvas respecting aspect ratio and freeing retired GPU images.
+/// Paints the live GPUI Cinema Pro video canvas respecting aspect ratio, 0ms zoom, and freeing retired GPU images.
 pub fn render_video_canvas(
     surface: Arc<Mutex<VideoSurface>>,
     corner_radius: f32,
@@ -617,9 +1129,9 @@ pub fn render_video_canvas(
             if bw < 8.0 || bh < 8.0 {
                 return;
             }
-            let (current, src_aspect, retired) = match surface.lock() {
+            let (current, src_aspect, zoom, retired) = match surface.lock() {
                 Ok(mut guard) => guard.take_paint_payload(),
-                Err(_) => (None, 16.0 / 9.0, Vec::new()),
+                Err(_) => (None, 16.0 / 9.0, 1.0, Vec::new()),
             };
             for old in retired {
                 let _ = window.drop_image(old);
@@ -631,8 +1143,8 @@ pub fn render_video_canvas(
             if let Some(img) = current {
                 let ox: f32 = bounds.origin.x.into();
                 let oy: f32 = bounds.origin.y.into();
-                let dest = if aspect_mode == CinemaAspectRatio::Fill {
-                    bounds
+                let (base_w, base_h) = if aspect_mode == CinemaAspectRatio::Fill {
+                    (bw, bh)
                 } else {
                     let target_aspect = match aspect_mode {
                         CinemaAspectRatio::Auto => src_aspect.max(0.1),
@@ -642,16 +1154,19 @@ pub fn render_video_canvas(
                         CinemaAspectRatio::Fill => bw / bh.max(1.0),
                     };
                     let container_aspect = bw / bh;
-                    let (draw_w, draw_h) = if container_aspect > target_aspect {
+                    if container_aspect > target_aspect {
                         (bh * target_aspect, bh)
                     } else {
                         (bw, bw / target_aspect.max(0.1))
-                    };
-                    Bounds::new(
-                        point(px(ox + (bw - draw_w) * 0.5), px(oy + (bh - draw_h) * 0.5)),
-                        size(px(draw_w), px(draw_h)),
-                    )
+                    }
                 };
+                let z = zoom.clamp(1.0, 2.0);
+                let draw_w = base_w * z;
+                let draw_h = base_h * z;
+                let dest = Bounds::new(
+                    point(px(ox + (bw - draw_w) * 0.5), px(oy + (bh - draw_h) * 0.5)),
+                    size(px(draw_w), px(draw_h)),
+                );
                 let _ = window.paint_image(dest, dest, radii, img, 0, false);
             }
         },
@@ -711,11 +1226,40 @@ mod tests {
     #[test]
     fn scaled_dims_and_adaptive_speed_fps_preserve_bandwidth() {
         assert_eq!(compute_scaled_video_dims(3840, 2160, 1280), (1280, 720));
+        assert_eq!(compute_scaled_video_dims(3840, 2160, 2560), (2560, 1440));
         assert_eq!(compute_scaled_video_dims(1920, 800, 1280), (1280, 532));
         assert_eq!(compute_scaled_video_dims(640, 360, 1280), (640, 360));
-        assert!((effective_decoder_fps(1.0) - 30.0).abs() < 0.01);
-        assert!((effective_decoder_fps(2.0) - 15.0).abs() < 0.01);
-        assert!((effective_decoder_fps(0.5) - 30.0).abs() < 0.01);
+        assert!(
+            (effective_decoder_fps(Some(60.0), 1.0, CinemaQuality::FullHd1080) - 60.0).abs()
+                < 0.01
+        );
+        assert!(
+            (effective_decoder_fps(Some(60.0), 1.0, CinemaQuality::Native4K) - 30.0).abs() < 0.01
+        );
+        assert!(
+            (effective_decoder_fps(Some(24.0), 2.0, CinemaQuality::FullHd1080) - 12.0).abs()
+                < 0.01
+        );
+        assert!(
+            (effective_decoder_fps(None, 0.5, CinemaQuality::FullHd1080) - 30.0).abs() < 0.01
+        );
+    }
+
+    #[test]
+    fn picture_grading_lut_and_rotation_work_at_zero_latency() {
+        // 2x1 BGRA image: left pixel dark gray, right pixel bright green
+        let raw = vec![50, 50, 50, 255, 20, 200, 20, 255];
+        let (w, h, id) = apply_picture_grading_bgra(2, 1, &raw, PictureSettings::default());
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(id, raw);
+
+        let mut vivid = PictureSettings::from_preset(PicturePreset::Vivid);
+        vivid.brightness = 0.15;
+        vivid.rotation_deg = 90;
+        let (rw, rh, rotated) = apply_picture_grading_bgra(2, 1, &raw, vivid);
+        assert_eq!((rw, rh), (1, 2));
+        assert_eq!(rotated.len(), 8);
+        assert!(rotated[1] > 50, "brightness boost should raise luma");
     }
 
     #[test]
@@ -748,7 +1292,7 @@ mod tests {
             "-f",
             "lavfi",
             "-i",
-            "color=c=0x10b981:s=320x180:d=1.5:r=10",
+            "color=c=0x10b981:s=320x180:d=1.5:r=24",
             "-c:v",
             "libx264",
             "-pix_fmt",
@@ -778,7 +1322,9 @@ mod tests {
                 0,
                 160,
                 90,
-                VIDEO_TARGET_FPS,
+                24.0,
+                false,
+                &BurnInSubtitle::None,
                 1,
                 q_clone,
                 pool,
@@ -819,21 +1365,20 @@ mod tests {
         // Painted frames retire cleanly; unpainted frames never bloat retired_images
         let mut surf = VideoSurface::new();
         surf.push_frame(16, 16, vec![128; 16 * 16 * 4]);
-        let (cur1, _aspect, ret1) = surf.take_paint_payload();
+        let (cur1, _aspect, _zoom, ret1) = surf.take_paint_payload();
         assert!(cur1.is_some());
         assert!(ret1.is_empty());
-        // Pushing 5 frames while unpainted only retires the single painted frame!
         for _ in 0..5 {
             surf.push_frame(16, 16, vec![128; 16 * 16 * 4]);
         }
-        let (cur2, _, ret2) = surf.take_paint_payload();
+        let (cur2, _, _, ret2) = surf.take_paint_payload();
         assert!(cur2.is_some());
         assert_eq!(ret2.len(), 1);
 
         let sb = tk
-            .generate_storyboard(&mkv, "green1", &tmp, 1500, 6, None)
+            .generate_storyboard(&mkv, "green1", &tmp, 1500, 16, None)
             .unwrap();
-        let thumbs = slice_storyboard_thumbnails(&sb, 6);
+        let thumbs = slice_storyboard_thumbnails(&sb, 16);
         assert!(!thumbs.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);

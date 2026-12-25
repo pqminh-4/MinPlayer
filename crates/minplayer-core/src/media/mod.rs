@@ -77,6 +77,16 @@ pub fn cleanup_cached_media_files(cache_dir: &Path, media_id: &str, artwork_path
             let _ = std::fs::remove_file(candidate);
         }
     }
+    let art_prefix = format!("{media_id}_");
+    if let Ok(entries) = std::fs::read_dir(&art_cache) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && name.starts_with(&art_prefix)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 
     let sb_dir = cache_dir.join("storyboards");
     let sb_prefix = format!("{media_id}_");

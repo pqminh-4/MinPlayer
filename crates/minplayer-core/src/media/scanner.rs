@@ -215,6 +215,7 @@ fn find_sidecar_subtitles(video_path: &Path, start_index: usize) -> Vec<Subtitle
                             .unwrap_or_else(|| "External Subtitle".to_string()),
                     ),
                     external_path: Some(p.to_string_lossy().to_string()),
+                    is_bitmap: false,
                 });
                 idx += 1;
             }
@@ -342,12 +343,15 @@ pub fn index_single_file_with_id(
     let mut channels = None;
     let mut video_width = None;
     let mut video_height = None;
+    let mut video_fps = None;
     let mut video_codec = None;
     let mut video_pix_fmt = None;
+    let mut color_transfer = None;
     let mut audio_codec = None;
     let mut container = Some(ext.clone());
     let mut audio_tracks = Vec::new();
     let mut subtitle_tracks = Vec::new();
+    let mut chapters = Vec::new();
     let mut artwork_path: Option<String> = None;
     let mut lyrics_path = None;
 
@@ -434,14 +438,17 @@ pub fn index_single_file_with_id(
             channels = probe.channels;
             video_width = probe.video_width;
             video_height = probe.video_height;
+            video_fps = probe.video_fps;
             video_codec = probe.video_codec;
             video_pix_fmt = probe.video_pix_fmt;
+            color_transfer = probe.color_transfer;
             audio_codec = probe.audio_codec;
             if let Some(c) = probe.container {
                 container = Some(c);
             }
             audio_tracks = probe.audio_tracks;
             subtitle_tracks = probe.subtitle_tracks;
+            chapters = probe.chapters;
             if let Some(t) = probe.title_tag
                 && !t.is_empty() && !t.eq_ignore_ascii_case("untitled") {
                     title = t;
@@ -501,13 +508,19 @@ pub fn index_single_file_with_id(
         channels,
         video_width,
         video_height,
+        video_fps,
         video_codec,
         video_pix_fmt,
+        color_transfer,
         audio_codec,
         container,
         audio_tracks,
         subtitle_tracks,
+        chapters,
         artwork_path,
+        backdrop_path: None,
+        overview: None,
+        rating: None,
         dominant_color,
         accent_color,
         lyrics_path,

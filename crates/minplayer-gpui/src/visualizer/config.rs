@@ -275,20 +275,46 @@ impl VisualizerQuality {
 
     pub const fn dimensions(self) -> (u32, u32) {
         match self {
-            Self::Performance => (480, 240),
-            Self::Balanced => (640, 320),
-            Self::Ultra => (960, 480),
+            Self::Performance => (480, 270),
+            Self::Balanced => (640, 360),
+            Self::Ultra => (880, 496),
         }
+    }
+
+    /// Computes exact aspect-ratio-matched underlay dimensions for any viewport (Normal / Full Stage / Ultrawide).
+    /// Prevents 2:1 stretching distortion on circular & 3D styles while keeping 60 FPS smooth.
+    pub fn aspect_matched_dimensions(self, viewport_w: f32, viewport_h: f32) -> (u32, u32) {
+        let max_edge = match self {
+            Self::Performance => 480.0f32,
+            Self::Balanced => 640.0f32,
+            Self::Ultra => 880.0f32,
+        };
+        let vw = viewport_w.max(64.0);
+        let vh = viewport_h.max(64.0);
+        let aspect = (vw / vh).clamp(0.45, 4.5);
+        let (rw, rh) = if aspect >= 1.0 {
+            let w = max_edge;
+            let h = (w / aspect).clamp(128.0, max_edge);
+            (w, h)
+        } else {
+            let h = max_edge;
+            let w = (h * aspect).clamp(128.0, max_edge);
+            (w, h)
+        };
+        // Round to multiples of 8 for clean 1/4-res bloom alignment
+        let w = (((rw / 8.0).round() as u32) * 8).max(128);
+        let h = (((rh / 8.0).round() as u32) * 8).max(96);
+        (w, h)
     }
 
     pub const fn label(self, is_vi: bool) -> &'static str {
         match (self, is_vi) {
-            (Self::Performance, true) => "Tiết kiệm (480p)",
-            (Self::Performance, false) => "Eco (480p)",
-            (Self::Balanced, true) => "Cân bằng (640p)",
-            (Self::Balanced, false) => "Balanced (640p)",
-            (Self::Ultra, true) => "Siêu nét (960p)",
-            (Self::Ultra, false) => "Ultra (960p)",
+            (Self::Performance, true) => "Tiết kiệm · Vector HiDPI",
+            (Self::Performance, false) => "Eco · Vector HiDPI",
+            (Self::Balanced, true) => "Cân bằng · OLED HiDPI",
+            (Self::Balanced, false) => "Balanced · OLED HiDPI",
+            (Self::Ultra, true) => "Siêu nét · Ultra OLED",
+            (Self::Ultra, false) => "Ultra · Studio OLED",
         }
     }
 }
