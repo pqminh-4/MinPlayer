@@ -62,19 +62,37 @@ pub fn read_allowed_text_file(
     Ok(decode_text_bytes(&bytes))
 }
 
-/// Remove cached artwork (only if located inside cache_dir), storyboard sprite, and extracted VTTs for a media item.
+/// Remove cached artwork (only if located inside cache_dir), storyboard sprites, and extracted VTTs for a media item.
 pub fn cleanup_cached_media_files(cache_dir: &Path, media_id: &str, artwork_path: Option<&str>) {
+    let art_cache = cache_dir.join("artwork");
     if let Some(art) = artwork_path {
         let art_path = Path::new(art);
-        let art_cache = cache_dir.join("artwork");
         if art_path.starts_with(&art_cache) && art_path.is_file() {
             let _ = std::fs::remove_file(art_path);
         }
     }
+    for ext in ["jpg", "png", "webp"] {
+        let candidate = art_cache.join(format!("{media_id}.{ext}"));
+        if candidate.is_file() {
+            let _ = std::fs::remove_file(candidate);
+        }
+    }
 
-    let sb_path = ffmpeg::FfmpegToolkit::storyboard_file_path(cache_dir, media_id);
-    if sb_path.is_file() {
-        let _ = std::fs::remove_file(sb_path);
+    let sb_dir = cache_dir.join("storyboards");
+    let sb_prefix = format!("{media_id}_");
+    let sb_legacy = sb_dir.join(format!("{media_id}.jpg"));
+    if sb_legacy.is_file() {
+        let _ = std::fs::remove_file(sb_legacy);
+    }
+    if let Ok(entries) = std::fs::read_dir(&sb_dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && name.starts_with(&sb_prefix)
+                && name.ends_with(".jpg")
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     let sub_dir = cache_dir.join("subtitles");

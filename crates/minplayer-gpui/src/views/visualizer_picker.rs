@@ -337,11 +337,8 @@ pub fn render_visualizer_toolbar(
                         .text_size(px(10.5))
                         .font_semibold()
                         .text_color(ink_light)
-                        .on_click(move |_, _, cx| {
-                            st_stage.update(cx, |s, cx| {
-                                s.full_stage_mode = !s.full_stage_mode;
-                                cx.notify();
-                            });
+                        .on_click(move |_, win, cx| {
+                            st_stage.update(cx, |s, cx| s.toggle_full_stage(win, cx));
                         })
                         .child(if in_full_stage {
                             if vi { "Thoát Full Stage" } else { "Exit Stage" }

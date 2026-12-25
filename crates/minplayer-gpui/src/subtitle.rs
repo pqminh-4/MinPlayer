@@ -110,12 +110,23 @@ pub fn parse_subtitles(raw: &str) -> Vec<SubtitleCue> {
     cues
 }
 
-/// Returns the active subtitle text at `position_ms` adjusted by `offset_ms`.
-pub fn active_subtitle(cues: &[SubtitleCue], position_ms: i64, offset_ms: i64) -> Option<&str> {
-    let t = position_ms + offset_ms;
-    cues.iter()
-        .find(|c| t >= c.start_ms && t <= c.end_ms)
-        .map(|c| c.text.as_str())
+/// Returns all active subtitle cues at `position_ms` adjusted by `delay_ms`.
+/// Positive `delay_ms` delays subtitles (they appear later), matching VLC/MPV & v1.2.1.
+pub fn active_subtitle(cues: &[SubtitleCue], position_ms: i64, delay_ms: i64) -> Option<String> {
+    let t = position_ms - delay_ms;
+    let mut matched = Vec::new();
+    for c in cues {
+        if t >= c.start_ms && t <= c.end_ms {
+            matched.push(c.text.as_str());
+        } else if c.start_ms > t {
+            break;
+        }
+    }
+    if matched.is_empty() {
+        None
+    } else {
+        Some(matched.join("\n"))
+    }
 }
 
 #[cfg(test)]
@@ -123,13 +134,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_srt_and_matches_offset() {
-        let srt = "1\n00:00:01,500 --> 00:00:04,000\nXin chào <i>MinPlayer</i>!\n\n2\n00:00:05,000 --> 00:00:07,250\nCực quang xanh\n";
+    fn parses_srt_and_matches_delay_and_overlapping_cues() {
+        let srt = "1\n00:00:01,500 --> 00:00:04,000\nXin chào <i>MinPlayer</i>!\n\n2\n00:00:02,000 --> 00:00:03,500\nHội thoại song song\n\n3\n00:00:05,000 --> 00:00:07,250\nCực quang xanh\n";
         let cues = parse_subtitles(srt);
-        assert_eq!(cues.len(), 2);
+        assert_eq!(cues.len(), 3);
         assert_eq!(cues[0].text, "Xin chào MinPlayer!");
-        assert_eq!(active_subtitle(&cues, 2000, 0), Some("Xin chào MinPlayer!"));
-        assert_eq!(active_subtitle(&cues, 4800, 300), Some("Cực quang xanh"));
+        assert_eq!(
+            active_subtitle(&cues, 2500, 0).as_deref(),
+            Some("Xin chào MinPlayer!\nHội thoại song song")
+        );
+        // Positive delay +300ms delays cue 3 (starts at 5000ms) until position_ms = 5300ms
+        assert_eq!(active_subtitle(&cues, 5100, 300), None);
+        assert_eq!(
+            active_subtitle(&cues, 5300, 300).as_deref(),
+            Some("Cực quang xanh")
+        );
+        // Negative delay -300ms shows cue 3 earlier at 4800ms
+        assert_eq!(
+            active_subtitle(&cues, 4800, -300).as_deref(),
+            Some("Cực quang xanh")
+        );
         assert_eq!(active_subtitle(&cues, 4500, 0), None);
     }
 
@@ -152,6 +176,9 @@ mod tests {
         let cues = parse_subtitles(&decoded);
         assert_eq!(cues.len(), 1);
         assert_eq!(cues[0].text, "Phụ đề UTF-16 Tiếng Việt");
-        assert_eq!(active_subtitle(&cues, 3000, 0), Some("Phụ đề UTF-16 Tiếng Việt"));
+        assert_eq!(
+            active_subtitle(&cues, 3000, 0).as_deref(),
+            Some("Phụ đề UTF-16 Tiếng Việt")
+        );
     }
 }

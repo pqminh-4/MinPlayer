@@ -6,7 +6,8 @@ use crate::views::controls::{interactive_horizontal_bar, interactive_seek_bar};
 use crate::visualizer::render_visualizer_canvas;
 use minstudio_gpui::button::{Button, ButtonVariants};
 use minstudio_gpui::{
-    AppId, PillTone, aether_pill, aether_titlebar, app_logo, set_window_topmost, specular_top_rim,
+    AppId, PillTone, aether_pill, aether_titlebar, app_logo, apply_window_backdrop,
+    set_window_topmost, specular_top_rim,
     fonts::{FONT_DISPLAY, FONT_MONO, FONT_UI},
     gpui_kit::{
         Context, Entity, IntoElement, ObjectFit, ParentElement, Render, Styled, StyledImage,
@@ -18,13 +19,18 @@ use minstudio_gpui::{
 
 pub struct MiniPlayerView {
     store: Entity<PlayerStore>,
+    last_backdrop_rev: u64,
     _sub: Subscription,
     _release_sub: Subscription,
 }
 
 impl MiniPlayerView {
     pub fn new(store: Entity<PlayerStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let topmost = store.read(cx).mini_topmost;
+        let (topmost, mode, pref, rev) = {
+            let s = store.read(cx);
+            (s.mini_topmost, s.theme_mode, s.backdrop_pref, s.backdrop_revision)
+        };
+        let _ = apply_window_backdrop(mode, pref, window);
         set_window_topmost(window, topmost);
         let sub = cx.observe(&store, |_, _, cx| cx.notify());
         let release_sub = cx.on_release(|view: &mut Self, cx| {
@@ -35,6 +41,7 @@ impl MiniPlayerView {
         });
         Self {
             store,
+            last_backdrop_rev: rev,
             _sub: sub,
             _release_sub: release_sub,
         }
@@ -42,7 +49,15 @@ impl MiniPlayerView {
 }
 
 impl Render for MiniPlayerView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (mode, pref, rev) = {
+            let s = self.store.read(cx);
+            (s.theme_mode, s.backdrop_pref, s.backdrop_revision)
+        };
+        if rev != self.last_backdrop_rev {
+            self.last_backdrop_rev = rev;
+            let _ = apply_window_backdrop(mode, pref, window);
+        }
         let s = self.store.read(cx);
         let t = s.theme();
         let vi = s.is_vi;
@@ -253,6 +268,7 @@ impl Render for MiniPlayerView {
                             .child(active_lrc),
                     )
                     .child(interactive_seek_bar(
+                        201,
                         &t,
                         ratio,
                         5.0,
@@ -340,12 +356,13 @@ impl Render for MiniPlayerView {
                                         })
                                     })
                                     .child(div().w(px(54.0)).child(interactive_horizontal_bar(
+                                        202,
                                         &t,
-                                        eff_vol,
+                                        (eff_vol / 2.0).clamp(0.0, 1.0),
                                         4.0,
                                         14.0,
                                         move |r, cx| {
-                                            st_vol.update(cx, |s, cx| s.set_volume(r, cx));
+                                            st_vol.update(cx, |s, cx| s.set_volume(r * 2.0, cx));
                                         },
                                     ))),
                             ),

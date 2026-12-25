@@ -233,7 +233,6 @@ impl Database {
             last_played_at: row.get("last_played_at")?,
             added_at: row.get("added_at")?,
             file_mtime: row.get("file_mtime")?,
-            needs_transcode: row.get::<_, i32>("needs_transcode")? != 0,
         })
     }
 
@@ -386,7 +385,7 @@ impl Database {
                 merged.last_played_at,
                 merged.added_at,
                 merged.file_mtime,
-                if merged.needs_transcode { 1 } else { 0 },
+                0i32,
             ],
         )
         .map_err(|e| format!("Failed to upsert media item: {e}"))?;
@@ -463,6 +462,7 @@ impl Database {
         Ok(items)
     }
 
+    #[cfg(test)]
     pub fn get_media_by_id(&self, id: &str) -> Result<Option<MediaItem>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
@@ -747,20 +747,41 @@ impl Database {
         Ok(())
     }
 
-    pub fn record_play(&self, media_id: &str, duration_listened_ms: i64) -> Result<(), String> {
+    /// Records actual listening duration in `play_history`, optionally incrementing `play_count`
+    /// (so pausing/resuming mid-song records accurate duration without inflating `play_count`).
+    pub fn record_listen_session(
+        &self,
+        media_id: &str,
+        duration_listened_ms: i64,
+        increment_play_count: bool,
+    ) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let now = Utc::now().timestamp_millis();
-        conn.execute(
-            "UPDATE media_items SET play_count = play_count + 1, last_played_at = ?2 WHERE id = ?1",
-            params![media_id, now],
-        )
-        .map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO play_history (media_id, played_at, duration_listened_ms) VALUES (?1, ?2, ?3)",
-            params![media_id, now, duration_listened_ms],
-        )
-        .map_err(|e| e.to_string())?;
+        if increment_play_count {
+            conn.execute(
+                "UPDATE media_items SET play_count = play_count + 1, last_played_at = ?2 WHERE id = ?1",
+                params![media_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute(
+                "UPDATE media_items SET last_played_at = ?2 WHERE id = ?1",
+                params![media_id, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        if duration_listened_ms > 0 {
+            conn.execute(
+                "INSERT INTO play_history (media_id, played_at, duration_listened_ms) VALUES (?1, ?2, ?3)",
+                params![media_id, now, duration_listened_ms],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         Ok(())
+    }
+
+    pub fn record_play(&self, media_id: &str, duration_listened_ms: i64) -> Result<(), String> {
+        self.record_listen_session(media_id, duration_listened_ms, true)
     }
 
     pub fn toggle_favorite(&self, media_id: &str) -> Result<bool, String> {
@@ -875,6 +896,27 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(pl)
+    }
+
+    pub fn update_smart_playlist(
+        &self,
+        id: &str,
+        name: &str,
+        smart_rule: &serde_json::Value,
+    ) -> Result<(), String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Playlist name cannot be empty".into());
+        }
+        let rule_json = serde_json::to_string(smart_rule).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
+        conn.execute(
+            "UPDATE playlists SET name = ?2, smart_rules_json = ?3, updated_at = ?4 WHERE id = ?1 AND is_smart = 1",
+            params![id, trimmed, rule_json, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn rename_playlist(&self, id: &str, name: &str) -> Result<(), String> {
@@ -996,7 +1038,12 @@ impl Database {
 
         let mut top_artists = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT COALESCE(artist, 'Unknown'), SUM(play_count) as p, SUM(play_count * duration_ms) FROM media_items WHERE media_type = 'audio' AND play_count > 0 GROUP BY COALESCE(artist, 'Unknown') ORDER BY p DESC LIMIT 8",
+            "SELECT COALESCE(m.artist, 'Unknown') as artist_name, SUM(m.play_count) as p, \
+             COALESCE((SELECT SUM(h.duration_listened_ms) FROM play_history h \
+                       JOIN media_items m2 ON m2.id = h.media_id \
+                       WHERE m2.media_type = 'audio' AND COALESCE(m2.artist, 'Unknown') = COALESCE(m.artist, 'Unknown')), 0) as listened_ms \
+             FROM media_items m WHERE m.media_type = 'audio' AND m.play_count > 0 \
+             GROUP BY COALESCE(m.artist, 'Unknown') ORDER BY p DESC, listened_ms DESC LIMIT 8",
         )
             && let Ok(rows) = stmt.query_map([], |r| {
                 Ok(TopArtistStat {
@@ -1069,6 +1116,7 @@ impl Database {
         .map_err(|e| e.to_string())
     }
 
+    #[cfg(test)]
     pub fn get_all_settings(&self) -> Result<HashMap<String, String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
@@ -1130,7 +1178,6 @@ mod tests {
             last_played_at: None,
             added_at: Utc::now().timestamp_millis(),
             file_mtime: Some(1000),
-            needs_transcode: false,
         }
     }
 
@@ -1247,8 +1294,13 @@ mod tests {
         assert!(db.list_playlists().unwrap()[0].item_ids.is_empty());
 
         db.record_play(&track.id, 125_000).unwrap();
+        // Pause-only session should add listened duration WITHOUT incrementing play_count!
+        db.record_listen_session(&track.id, 30_000, false).unwrap();
+        let reloaded_track = db.get_media_by_id(&track.id).unwrap().unwrap();
+        assert_eq!(reloaded_track.play_count, 1);
         let insights = db.get_insights().unwrap();
-        assert_eq!(insights.total_duration_ms, 125_000);
+        assert_eq!(insights.total_duration_ms, 155_000);
+        assert_eq!(insights.top_artists[0].duration_ms, 155_000);
         assert_eq!(insights.total_stream_count, 1);
         assert!(!insights.top_genres.is_empty());
         assert!(!insights.recent_activity.is_empty());

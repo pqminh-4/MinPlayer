@@ -54,10 +54,11 @@ mod win_impl {
         atomic::{AtomicU64, Ordering},
         mpsc::Sender,
     };
-    use windows::Foundation::TypedEventHandler;
+    use windows::Foundation::{TimeSpan, TypedEventHandler};
     use windows::Media::{
         MediaPlaybackStatus, MediaPlaybackType, SystemMediaTransportControls,
         SystemMediaTransportControlsButton, SystemMediaTransportControlsButtonPressedEventArgs,
+        SystemMediaTransportControlsTimelineProperties,
     };
     use windows::Storage::StorageFile;
     use windows::Storage::Streams::RandomAccessStreamReference;
@@ -142,6 +143,28 @@ mod win_impl {
                 MediaPlaybackStatus::Paused
             };
             let _ = self.controls.SetPlaybackStatus(status);
+        }
+
+        pub fn update_timeline(&self, position_ms: i64, duration_ms: i64) {
+            if duration_ms <= 0 {
+                return;
+            }
+            if let Ok(props) = SystemMediaTransportControlsTimelineProperties::new() {
+                // WinRT TimeSpan is in 100-nanosecond ticks (1 ms = 10_000 ticks)
+                let start = TimeSpan { Duration: 0 };
+                let end = TimeSpan {
+                    Duration: duration_ms.max(0).saturating_mul(10_000),
+                };
+                let pos = TimeSpan {
+                    Duration: position_ms.clamp(0, duration_ms).saturating_mul(10_000),
+                };
+                let _ = props.SetStartTime(start);
+                let _ = props.SetMinSeekTime(start);
+                let _ = props.SetEndTime(end);
+                let _ = props.SetMaxSeekTime(end);
+                let _ = props.SetPosition(pos);
+                let _ = self.controls.UpdateTimelineProperties(&props);
+            }
         }
 
         pub fn update_metadata(&self, meta: &SmtcMetadata) {
@@ -261,6 +284,15 @@ impl SmtcController {
         }
         #[cfg(not(target_os = "windows"))]
         let _ = meta;
+    }
+
+    pub fn update_timeline(&self, position_ms: i64, duration_ms: i64) {
+        #[cfg(target_os = "windows")]
+        if let Some(n) = &self.native {
+            n.update_timeline(position_ms, duration_ms);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = (position_ms, duration_ms);
     }
 
     pub fn drain_commands(&self) -> Vec<SmtcCommand> {

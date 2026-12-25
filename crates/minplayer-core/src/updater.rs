@@ -1,7 +1,7 @@
-//! Cryptographically verified Ed25519 (Minisign) Native Auto-Updater for MinPlayer.
+//! Cryptographically verified Ed25519 (Minisign) Native Auto-Updater for MinPlayer v4.
 //!
 //! Reads the canonical GitHub Releases `latest.json` manifest (shared seamlessly with
-//! legacy Tauri v1.x installs and Pure Rust Iced v2.x installs), downloads the Windows x64
+//! legacy Tauri v1.x, Iced v2.x, and Pure Rust GPUI v4 installs), downloads the Windows x64
 //! NSIS installer, verifies its Ed25519 Minisign signature in Rust before execution, and
 //! launches a silent self-restarting per-user upgrade (`/S /R`).
 
@@ -16,8 +16,10 @@ use minisign_verify::{PublicKey, Signature};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
-/// Canonical Ed25519 Minisign public key matching GitHub secret `TAURI_SIGNING_PRIVATE_KEY`.
-pub const MINPLAYER_UPDATER_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkyMjkzRTE3RUI0QjYyNEEKUldSS1lrdnJGejRwa3MxbnY3eFBMcDhSdHB0RGlYZGpVN2pmS1YzOExTSkNHQ0JKNmJLT1h4WUUK";
+/// Canonical Ed25519 Minisign public key matching GitHub secret `TAURI_SIGNING_PRIVATE_KEY`
+/// (loaded from the single workspace source of truth `assets/updater-pubkey.b64`).
+pub const MINPLAYER_UPDATER_PUBKEY_B64: &str =
+    include_str!("../../../assets/updater-pubkey.b64");
 pub const MINPLAYER_UPDATER_ENDPOINT: &str =
     "https://github.com/pqminh-4/MinPlayer/releases/latest/download/latest.json";
 
@@ -113,7 +115,25 @@ async fn fetch_manifest(current_version: &str) -> Result<ReleaseManifest, String
         .map_err(|e| format!("Invalid update manifest JSON: {e}"))
 }
 
+/// Removes leftover `MinPlayer_Update_*.exe` installers from `%TEMP%` after prior upgrades.
+pub fn cleanup_old_temp_installers() {
+    let temp = std::env::temp_dir();
+    if let Ok(entries) = std::fs::read_dir(&temp) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && let Some(name) = entry.file_name().to_str()
+                && name.starts_with("MinPlayer_Update_")
+                && name.ends_with(".exe")
+            {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
 /// Evaluates a parsed `latest.json` manifest string against an explicit `current_version`.
+#[cfg(test)]
 pub fn evaluate_manifest_json(
     current_version: &str,
     manifest_json: &str,
@@ -184,7 +204,6 @@ pub async fn download_and_install_update(current_version: &str) -> Result<bool, 
         return Err(format!("Installer download HTTP {}", resp.status()));
     }
 
-    let total_bytes = resp.content_length().unwrap_or(0);
     let safe_ver = latest.replace(|c: char| !c.is_alphanumeric() && c != '.', "_");
     let installer_path: PathBuf = std::env::temp_dir().join(format!(
         "MinPlayer_Update_{}_{}.exe",
@@ -194,7 +213,6 @@ pub async fn download_and_install_update(current_version: &str) -> Result<bool, 
 
     let mut file = std::fs::File::create(&installer_path)
         .map_err(|e| format!("Không thể tạo tệp cài đặt tạm: {e}"))?;
-    let mut raw_buf: Vec<u8> = Vec::with_capacity(total_bytes.min(128 * 1024 * 1024) as usize);
 
     while let Some(chunk) = resp
         .chunk()
@@ -209,20 +227,25 @@ pub async fn download_and_install_update(current_version: &str) -> Result<bool, 
             let _ = std::fs::remove_file(&installer_path);
             return Err(format!("Lỗi ghi tệp cài đặt: {e}"));
         }
-        raw_buf.extend_from_slice(&chunk);
     }
     let _ = file.flush();
     drop(file);
 
-    // Cryptographically verify Ed25519 Minisign signature BEFORE executing anything!
-    let verify_res = tokio::task::spawn_blocking(move || pubkey.verify(&raw_buf, &signature, false))
-        .await
-        .map_err(|e| format!("Signature verify task failed: {e}"))?;
+    // Cryptographically verify Ed25519 Minisign signature from disk BEFORE executing anything!
+    let verify_path = installer_path.clone();
+    let verify_res = tokio::task::spawn_blocking(move || {
+        let bytes = std::fs::read(&verify_path).map_err(|e| format!("Read temp installer failed: {e}"))?;
+        pubkey
+            .verify(&bytes, &signature, false)
+            .map_err(|e| format!("{e:?}"))
+    })
+    .await
+    .map_err(|e| format!("Signature verify task failed: {e}"))?;
 
     if let Err(err) = verify_res {
         let _ = std::fs::remove_file(&installer_path);
         return Err(format!(
-            "Xác thực chữ ký số Ed25519 thất bại ({err:?}). Đã hủy cài đặt để bảo vệ hệ thống."
+            "Xác thực chữ ký số Ed25519 thất bại ({err}). Đã hủy cài đặt để bảo vệ hệ thống."
         ));
     }
 

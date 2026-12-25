@@ -1,17 +1,26 @@
-//! Interactive GPUI controls (click & drag Seek Bar, Volume Bar, and Vertical EQ Sliders).
+//! Interactive GPUI controls (click & pointer-captured drag Seek Bar, Volume Bar, and Vertical EQ Sliders).
 
 use minstudio_gpui::{
     AetherTheme,
     gpui_kit::{
         App, Bounds, Corners, DispatchPhase, IntoElement, MouseButton, MouseDownEvent,
-        MouseMoveEvent, Styled, canvas, fill, linear_color_stop, linear_gradient, point, px, size,
+        MouseMoveEvent, MouseUpEvent, Styled, canvas, fill, linear_color_stop, linear_gradient,
+        point, px, size,
     },
 };
+use std::cell::Cell;
 use std::rc::Rc;
 
-/// Interactive horizontal seek bar separating instant click commits (`on_commit`) from
-/// debounced drag scrubbing (`on_scrub`) to prevent decoder churn during rapid mouse drags.
+thread_local! {
+    /// Tracks which slider currently holds pointer capture across 60 FPS re-renders so
+    /// dragging never breaks when the cursor leaves the 14px hit track vertically.
+    static ACTIVE_DRAG_ID: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Interactive horizontal seek bar with pointer-captured drag scrubbing (`on_scrub`) and
+/// crisp commit on mouse release (`on_commit`), preventing premature decoder restarts on mouse-down.
 pub fn interactive_seek_bar(
+    drag_id: u64,
     t: &AetherTheme,
     ratio: f32,
     bar_height: f32,
@@ -77,12 +86,13 @@ pub fn interactive_seek_bar(
                 .border_color(thumb_border),
             );
 
-            let cb_down = cb_commit.clone();
+            let cb_down = cb_scrub.clone();
             window.on_mouse_event(move |ev: &MouseDownEvent, phase, _win, cx| {
                 if phase == DispatchPhase::Bubble
                     && ev.button == MouseButton::Left
                     && bounds.contains(&ev.position)
                 {
+                    ACTIVE_DRAG_ID.with(|cell| cell.set(drag_id));
                     let rel_x: f32 = (ev.position.x - bounds.origin.x).into();
                     let next = (rel_x / w).clamp(0.0, 1.0);
                     cb_down(next, cx);
@@ -94,11 +104,25 @@ pub fn interactive_seek_bar(
             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _win, cx| {
                 if phase == DispatchPhase::Bubble
                     && ev.pressed_button == Some(MouseButton::Left)
-                    && bounds.contains(&ev.position)
+                    && ACTIVE_DRAG_ID.with(|cell| cell.get() == drag_id)
                 {
                     let rel_x: f32 = (ev.position.x - bounds.origin.x).into();
                     let next = (rel_x / w).clamp(0.0, 1.0);
                     cb_move(next, cx);
+                    cx.stop_propagation();
+                }
+            });
+
+            let cb_up = cb_commit.clone();
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _win, cx| {
+                if phase == DispatchPhase::Bubble
+                    && ev.button == MouseButton::Left
+                    && ACTIVE_DRAG_ID.with(|cell| cell.get() == drag_id)
+                {
+                    ACTIVE_DRAG_ID.with(|cell| cell.set(0));
+                    let rel_x: f32 = (ev.position.x - bounds.origin.x).into();
+                    let next = (rel_x / w).clamp(0.0, 1.0);
+                    cb_up(next, cx);
                     cx.stop_propagation();
                 }
             });
@@ -109,8 +133,9 @@ pub fn interactive_seek_bar(
     .cursor_pointer()
 }
 
-/// Interactive horizontal progress/seek/volume bar with click and left-drag support.
+/// Interactive horizontal progress/volume bar with click and pointer-captured drag support.
 pub fn interactive_horizontal_bar(
+    drag_id: u64,
     t: &AetherTheme,
     ratio: f32,
     bar_height: f32,
@@ -138,7 +163,6 @@ pub fn interactive_horizontal_bar(
             let track_y = oy + (h - bar_height) * 0.5;
             let rad = Corners::all(px(bar_height * 0.5));
 
-            // Track background
             window.paint_quad(
                 fill(
                     Bounds::new(point(px(ox), px(track_y)), size(px(w), px(bar_height))),
@@ -147,7 +171,6 @@ pub fn interactive_horizontal_bar(
                 .corner_radii(rad),
             );
 
-            // Filled gradient portion
             let fill_w = (w * ratio).clamp(0.0, w);
             if fill_w > 0.5 {
                 window.paint_quad(
@@ -163,7 +186,6 @@ pub fn interactive_horizontal_bar(
                 );
             }
 
-            // Crisp thumb indicator
             let thumb_d = (bar_height + 5.0).min(hit_height - 1.0).max(8.0);
             let tx = (ox + fill_w - thumb_d * 0.5).clamp(ox, ox + w - thumb_d);
             let ty = oy + (h - thumb_d) * 0.5;
@@ -177,13 +199,13 @@ pub fn interactive_horizontal_bar(
                 .border_color(thumb_border),
             );
 
-            // Click & drag mouse handlers
             let cb_down = cb.clone();
             window.on_mouse_event(move |ev: &MouseDownEvent, phase, _win, cx| {
                 if phase == DispatchPhase::Bubble
                     && ev.button == MouseButton::Left
                     && bounds.contains(&ev.position)
                 {
+                    ACTIVE_DRAG_ID.with(|cell| cell.set(drag_id));
                     let rel_x: f32 = (ev.position.x - bounds.origin.x).into();
                     let next = (rel_x / w).clamp(0.0, 1.0);
                     cb_down(next, cx);
@@ -195,12 +217,21 @@ pub fn interactive_horizontal_bar(
             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _win, cx| {
                 if phase == DispatchPhase::Bubble
                     && ev.pressed_button == Some(MouseButton::Left)
-                    && bounds.contains(&ev.position)
+                    && ACTIVE_DRAG_ID.with(|cell| cell.get() == drag_id)
                 {
                     let rel_x: f32 = (ev.position.x - bounds.origin.x).into();
                     let next = (rel_x / w).clamp(0.0, 1.0);
                     cb_move(next, cx);
                     cx.stop_propagation();
+                }
+            });
+
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _win, _cx| {
+                if phase == DispatchPhase::Bubble
+                    && ev.button == MouseButton::Left
+                    && ACTIVE_DRAG_ID.with(|cell| cell.get() == drag_id)
+                {
+                    ACTIVE_DRAG_ID.with(|cell| cell.set(0));
                 }
             });
         },
@@ -210,8 +241,10 @@ pub fn interactive_horizontal_bar(
     .cursor_pointer()
 }
 
-/// Interactive vertical slider for 10-band EQ (`ratio` 0.0 = -12 dB bottom, 1.0 = +12 dB top).
+/// Interactive vertical slider for 10-band EQ (`ratio` 0.0 = -12 dB bottom, 1.0 = +12 dB top)
+/// with pointer capture so vertical drags stay rock-solid even outside the narrow column.
 pub fn interactive_vertical_slider(
+    drag_id: u64,
     t: &AetherTheme,
     ratio: f32,
     enabled: bool,
@@ -249,7 +282,6 @@ pub fn interactive_vertical_slider(
             let track_w = 4.5;
             let track_x = ox + (w - track_w) * 0.5;
 
-            // Vertical rail
             window.paint_quad(
                 fill(
                     Bounds::new(
@@ -261,14 +293,12 @@ pub fn interactive_vertical_slider(
                 .corner_radii(Corners::all(px(track_w * 0.5))),
             );
 
-            // 0 dB center reference tick
             let mid_y = oy + pad_y + usable_h * 0.5;
             window.paint_quad(fill(
                 Bounds::new(point(px(ox + 2.0), px(mid_y - 0.5)), size(px(w - 4.0), px(1.0))),
                 zero_line,
             ));
 
-            // Active filled bar from bottom up to thumb
             let thumb_y = oy + pad_y + (1.0 - ratio) * usable_h;
             let bar_h = (oy + pad_y + usable_h - thumb_y).max(2.0);
             window.paint_quad(
@@ -283,7 +313,6 @@ pub fn interactive_vertical_slider(
                 .corner_radii(Corners::all(px(track_w * 0.5))),
             );
 
-            // Circular thumb
             let thumb_d = 9.5;
             window.paint_quad(
                 fill(
@@ -304,6 +333,7 @@ pub fn interactive_vertical_slider(
                     && ev.button == MouseButton::Left
                     && bounds.contains(&ev.position)
                 {
+                    ACTIVE_DRAG_ID.with(|cell| cell.set(drag_id));
                     let rel_y: f32 = (ev.position.y - bounds.origin.y).into();
                     let next = (1.0 - ((rel_y - pad_y) / usable_h)).clamp(0.0, 1.0);
                     cb_down(next, cx);
@@ -315,12 +345,21 @@ pub fn interactive_vertical_slider(
             window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _win, cx| {
                 if phase == DispatchPhase::Bubble
                     && ev.pressed_button == Some(MouseButton::Left)
-                    && bounds.contains(&ev.position)
+                    && ACTIVE_DRAG_ID.with(|cell| cell.get() == drag_id)
                 {
                     let rel_y: f32 = (ev.position.y - bounds.origin.y).into();
                     let next = (1.0 - ((rel_y - pad_y) / usable_h)).clamp(0.0, 1.0);
                     cb_move(next, cx);
                     cx.stop_propagation();
+                }
+            });
+
+            window.on_mouse_event(move |ev: &MouseUpEvent, phase, _win, _cx| {
+                if phase == DispatchPhase::Bubble
+                    && ev.button == MouseButton::Left
+                    && ACTIVE_DRAG_ID.with(|cell| cell.get() == drag_id)
+                {
+                    ACTIVE_DRAG_ID.with(|cell| cell.set(0));
                 }
             });
         },

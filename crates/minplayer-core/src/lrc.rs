@@ -49,11 +49,14 @@ fn parse_lrc_timestamp(tag: &str) -> Option<i64> {
     };
     let secs: i64 = sec_str.trim().parse().ok()?;
     let frac_clean = frac_str.trim();
+    if !frac_clean.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let frac_ms: i64 = match frac_clean.len() {
         0 => 0,
         1 => frac_clean.parse::<i64>().ok()? * 100,
         2 => frac_clean.parse::<i64>().ok()? * 10,
-        _ => frac_clean[..3].parse::<i64>().ok()?,
+        _ => frac_clean.get(..3)?.parse::<i64>().ok()?,
     };
     Some(mins * 60_000 + secs * 1_000 + frac_ms)
 }
@@ -84,5 +87,14 @@ mod tests {
         assert_eq!(lines[1].timestamp_ms, 12250);
         assert_eq!(active_lrc_index(&lines, 6000), Some(0));
         assert_eq!(active_lrc_index(&lines, 13000), Some(1));
+    }
+
+    #[test]
+    fn malformed_utf8_fractional_timestamp_never_panics() {
+        let malformed = "[00:01.ế] Dòng lỗi UTF-8\n[00:02.á1] Dòng lỗi 2\n[00:03.50] Dòng hợp lệ\n";
+        let lines = parse_lrc_lines(malformed);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].timestamp_ms, 3500);
+        assert_eq!(lines[0].text, "Dòng hợp lệ");
     }
 }

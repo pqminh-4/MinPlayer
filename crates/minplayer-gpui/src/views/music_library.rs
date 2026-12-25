@@ -2,7 +2,9 @@
 //! Interactive 2-Pane Playlists, Persisted M3U Streams, Full Insights & Bilingual Settings views.
 
 use crate::engine::video_engine::CinemaQuality;
-use crate::state::{APP_VERSION, PlayerStore, PlayerTab, backdrop_label, format_ms};
+use crate::state::{
+    APP_VERSION, PlayerStore, PlayerTab, backdrop_label, format_ms, is_likely_video_stream,
+};
 use crate::views::visualizer_picker::{
     render_visualizer_picker_overlay, render_visualizer_toolbar,
 };
@@ -531,8 +533,9 @@ pub fn render_music_stage_view(store_entity: &Entity<PlayerStore>, cx: &App) -> 
                                         } else {
                                             "Immersive Stage"
                                         })
-                                        .on_click(move |_, _, cx| {
-                                            st_open_stage.update(cx, |s, cx| s.toggle_full_stage(cx));
+                                        .on_click(move |_, win, cx| {
+                                            st_open_stage
+                                                .update(cx, |s, cx| s.toggle_full_stage(win, cx));
                                         }),
                                 ),
                         ),
@@ -588,28 +591,97 @@ pub fn render_music_stage_view(store_entity: &Entity<PlayerStore>, cx: &App) -> 
                         .child(render_visualizer_toolbar(store_entity, false, cx)),
                 ),
         )
-        .child(
+        .child({
+            let st_lrc_pick = store_entity.clone();
+            let st_lrc_reload = store_entity.clone();
+            let st_lrc_m = store_entity.clone();
+            let st_lrc_p = store_entity.clone();
+            let lrc_off = store.lyric_offset_ms;
             aether_card(&t)
-                .h(px(126.0))
+                .h(px(134.0))
                 .flex_shrink_0()
                 .bg(t.card_bg)
                 .justify_center()
                 .items_center()
-                .gap_1p5()
+                .gap_1()
                 .child(
                     div()
-                        .font_family(FONT_MONO)
-                        .text_size(px(9.5))
-                        .font_semibold()
-                        .text_color(t.text_muted)
-                        .child(if vi {
-                            "LỜI BÀI HÁT ĐỒNG BỘ · LRCLIB KARAOKE (NHẤN DÒNG ĐỂ TUA NHANH)"
-                        } else {
-                            "SYNCED LRCLIB KARAOKE LYRICS (CLICK ANY LINE TO SEEK)"
-                        }),
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .font_semibold()
+                                .text_color(t.text_muted)
+                                .child(if vi {
+                                    "LỜI BÀI HÁT ĐỒNG BỘ · LRCLIB (NHẤN DÒNG ĐỂ TUA)"
+                                } else {
+                                    "SYNCED LRCLIB KARAOKE LYRICS (CLICK LINE TO SEEK)"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("lrc-off-m")
+                                        .xsmall()
+                                        .compact()
+                                        .label("-0.25s")
+                                        .on_click(move |_, _, cx| {
+                                            st_lrc_m.update(cx, |s, cx| {
+                                                s.adjust_lyric_offset(-250, cx)
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.5))
+                                        .text_color(if lrc_off != 0 {
+                                            t.accent_text
+                                        } else {
+                                            t.text_muted
+                                        })
+                                        .child(format!("{:+.2}s", lrc_off as f32 / 1000.0)),
+                                )
+                                .child(
+                                    Button::new("lrc-off-p")
+                                        .xsmall()
+                                        .compact()
+                                        .label("+0.25s")
+                                        .on_click(move |_, _, cx| {
+                                            st_lrc_p.update(cx, |s, cx| {
+                                                s.adjust_lyric_offset(250, cx)
+                                            });
+                                        }),
+                                )
+                                .child(
+                                    Button::new("lrc-pick")
+                                        .xsmall()
+                                        .label("+ .lrc")
+                                        .on_click(move |_, _, cx| {
+                                            st_lrc_pick.update(cx, |s, cx| s.pick_external_lrc(cx));
+                                        }),
+                                )
+                                .child(
+                                    Button::new("lrc-reload")
+                                        .xsmall()
+                                        .compact()
+                                        .label("↻")
+                                        .on_click(move |_, _, cx| {
+                                            st_lrc_reload.update(cx, |s, cx| s.reload_lyrics(cx));
+                                        }),
+                                ),
+                        ),
                 )
-                .child(render_lyrics_lines(false)),
-        )
+                .child(render_lyrics_lines(false))
+        })
         .child(if picker_open {
             render_visualizer_picker_overlay(store_entity, cx).into_any_element()
         } else {
@@ -621,6 +693,7 @@ pub fn render_music_stage_view(store_entity: &Entity<PlayerStore>, cx: &App) -> 
 pub fn render_playlists_view(
     store_entity: &Entity<PlayerStore>,
     playlist_input: &Entity<InputState>,
+    playlist_rename_input: &Entity<InputState>,
     smart_genre_input: &Entity<InputState>,
     smart_artist_input: &Entity<InputState>,
     cx: &App,
@@ -629,6 +702,8 @@ pub fn render_playlists_view(
     let t = store.theme();
     let vi = store.is_vi;
     let playlists = store.playlists.clone();
+    let renaming_id = store.renaming_playlist_id.clone();
+    let editing_smart_id = store.editing_smart_playlist_id.clone();
     let selected_id = store
         .selected_playlist_id
         .clone()
@@ -996,7 +1071,13 @@ pub fn render_playlists_view(
                                     Button::new("sb-save")
                                         .small()
                                         .primary()
-                                        .label(if vi {
+                                        .label(if editing_smart_id.is_some() {
+                                            if vi {
+                                                "Cập nhật Smart Playlist"
+                                            } else {
+                                                "Update Smart Playlist"
+                                            }
+                                        } else if vi {
                                             "+ Lưu Smart Playlist"
                                         } else {
                                             "+ Save Smart Playlist"
@@ -1185,6 +1266,11 @@ pub fn render_playlists_view(
                             let pl_id_add = pl.id.clone();
                             let pl_id_play = pl.id.clone();
                             let pl_id_items = pl.id.clone();
+                            let pl_id_ren = pl.id.clone();
+                            let pl_id_ren_save = pl.id.clone();
+                            let pl_name_ren = pl.name.clone();
+                            let pl_for_edit = pl.clone();
+                            let is_renaming = renaming_id.as_deref() == Some(pl.id.as_str());
                             let is_smart = pl.is_smart;
                             let smart_summary = pl
                                 .smart_rule
@@ -1193,6 +1279,15 @@ pub fn render_playlists_view(
                                 .map(|r| r.summary(vi));
                             let st_add = store_entity.clone();
                             let st_play = store_entity.clone();
+                            let st_ren_open = store_entity.clone();
+                            let st_ren_save = store_entity.clone();
+                            let st_ren_cancel = store_entity.clone();
+                            let st_edit_smart = store_entity.clone();
+                            let inp_ren_open = playlist_rename_input.clone();
+                            let inp_ren_save = playlist_rename_input.clone();
+                            let inp_ed_name = playlist_input.clone();
+                            let inp_ed_genre = smart_genre_input.clone();
+                            let inp_ed_artist = smart_artist_input.clone();
                             div()
                                 .size_full()
                                 .flex()
@@ -1205,7 +1300,49 @@ pub fn render_playlists_view(
                                         .items_center()
                                         .justify_between()
                                         .gap_2()
-                                        .child(
+                                        .child(if is_renaming {
+                                            div()
+                                                .flex_1()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .child(Input::new(playlist_rename_input)),
+                                                )
+                                                .child(
+                                                    Button::new("pl-ren-ok")
+                                                        .xsmall()
+                                                        .primary()
+                                                        .label(if vi { "Lưu" } else { "Save" })
+                                                        .on_click(move |_, _, cx| {
+                                                            let next = inp_ren_save
+                                                                .read(cx)
+                                                                .value()
+                                                                .to_string();
+                                                            st_ren_save.update(cx, |s, cx| {
+                                                                s.rename_playlist(
+                                                                    &pl_id_ren_save,
+                                                                    &next,
+                                                                    cx,
+                                                                )
+                                                            });
+                                                        }),
+                                                )
+                                                .child(
+                                                    Button::new("pl-ren-cancel")
+                                                        .xsmall()
+                                                        .label("×")
+                                                        .on_click(move |_, _, cx| {
+                                                            st_ren_cancel.update(cx, |s, cx| {
+                                                                s.renaming_playlist_id = None;
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                                .into_any_element()
+                                        } else {
                                             div()
                                                 .flex()
                                                 .items_center()
@@ -1228,13 +1365,57 @@ pub fn render_playlists_view(
                                                     .into_any_element()
                                                 } else {
                                                     div().into_any_element()
-                                                }),
-                                        )
+                                                })
+                                                .into_any_element()
+                                        })
                                         .child(
                                             div()
                                                 .flex()
                                                 .gap_1p5()
-                                                .child(if !is_smart {
+                                                .child(
+                                                    Button::new("pl-detail-rename")
+                                                        .small()
+                                                        .label(if vi { "Đổi tên" } else { "Rename" })
+                                                        .on_click(move |_, win, cx| {
+                                                            let cur_name = pl_name_ren.clone();
+                                                            inp_ren_open.update(cx, |st, cx| {
+                                                                st.set_value(cur_name, win, cx)
+                                                            });
+                                                            st_ren_open.update(cx, |s, cx| {
+                                                                s.renaming_playlist_id =
+                                                                    Some(pl_id_ren.clone());
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                )
+                                                .child(if is_smart {
+                                                    Button::new("pl-detail-edit-smart")
+                                                        .small()
+                                                        .label(if vi {
+                                                            "Sửa quy tắc"
+                                                        } else {
+                                                            "Edit Rules"
+                                                        })
+                                                        .on_click(move |_, win, cx| {
+                                                            let (nm, gn, ar) = st_edit_smart
+                                                                .update(cx, |s, cx| {
+                                                                    s.begin_edit_smart_playlist(
+                                                                        &pl_for_edit,
+                                                                        cx,
+                                                                    )
+                                                                });
+                                                            inp_ed_name.update(cx, |st, cx| {
+                                                                st.set_value(nm, win, cx)
+                                                            });
+                                                            inp_ed_genre.update(cx, |st, cx| {
+                                                                st.set_value(gn, win, cx)
+                                                            });
+                                                            inp_ed_artist.update(cx, |st, cx| {
+                                                                st.set_value(ar, win, cx)
+                                                            });
+                                                        })
+                                                        .into_any_element()
+                                                } else {
                                                     Button::new("pl-detail-add")
                                                         .small()
                                                         .label(if vi {
@@ -1244,12 +1425,12 @@ pub fn render_playlists_view(
                                                         })
                                                         .on_click(move |_, _, cx| {
                                                             st_add.update(cx, |s, cx| {
-                                                                s.add_current_to_playlist(&pl_id_add, cx)
+                                                                s.add_current_to_playlist(
+                                                                    &pl_id_add, cx,
+                                                                )
                                                             });
                                                         })
                                                         .into_any_element()
-                                                } else {
-                                                    div().into_any_element()
                                                 })
                                                 .child(
                                                     Button::new("pl-detail-play")
@@ -1522,6 +1703,8 @@ pub fn render_streams_view(
                             let play_item = item.clone();
                             let del_id = item.id.clone();
                             let url = item.stream_url.clone().unwrap_or_default();
+                            let looks_video =
+                                is_likely_video_stream(&url, item.genre.as_deref());
                             div()
                                 .px_3()
                                 .py_2()
@@ -1541,10 +1724,29 @@ pub fn render_streams_view(
                                         .flex_col()
                                         .child(
                                             div()
-                                                .text_xs()
-                                                .font_semibold()
-                                                .truncate()
-                                                .child(item.title),
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_semibold()
+                                                        .truncate()
+                                                        .child(item.title),
+                                                )
+                                                .child(aether_pill(
+                                                    &t,
+                                                    if looks_video {
+                                                        "IPTV / Video"
+                                                    } else {
+                                                        "Radio Audio"
+                                                    },
+                                                    if looks_video {
+                                                        PillTone::Accent
+                                                    } else {
+                                                        PillTone::Neutral
+                                                    },
+                                                )),
                                         )
                                         .child(
                                             div()
@@ -1617,6 +1819,19 @@ pub fn render_insights_view(store_entity: &Entity<PlayerStore>, cx: &App) -> imp
         .as_ref()
         .map(|d| d.recent_activity.clone())
         .unwrap_or_default();
+    let history_rows: Vec<(minplayer_core::models::MediaItem, i64)> = store
+        .play_history
+        .iter()
+        .filter_map(|h| {
+            store
+                .media_items
+                .iter()
+                .find(|m| m.id == h.media_id)
+                .cloned()
+                .map(|m| (m, h.duration_listened_ms))
+        })
+        .take(12)
+        .collect();
 
     div()
         .id("insights-scroll")
@@ -1730,9 +1945,9 @@ pub fn render_insights_view(store_entity: &Entity<PlayerStore>, cx: &App) -> imp
                                 .children(top_artists.into_iter().take(8).map(|a| {
                                     let ratio = a.plays as f32 / max_p as f32;
                                     let play_lbl = if vi {
-                                        format!("{} lượt", a.plays)
+                                        format!("{} lượt · {}", a.plays, format_ms(a.duration_ms))
                                     } else {
-                                        format!("{} plays", a.plays)
+                                        format!("{} plays · {}", a.plays, format_ms(a.duration_ms))
                                     };
                                     div()
                                         .flex()
@@ -1876,6 +2091,77 @@ pub fn render_insights_view(store_entity: &Entity<PlayerStore>, cx: &App) -> imp
                         .into_any_element()
                 }),
         )
+        // Recent Play History (backed by `db.get_play_history(30)`)
+        .child(
+            aether_card(&t)
+                .child(
+                    div()
+                        .font_family(FONT_DISPLAY)
+                        .font_bold()
+                        .text_sm()
+                        .child(if vi {
+                            "Lịch sử nghe gần đây"
+                        } else {
+                            "Recent Listening History"
+                        }),
+                )
+                .child(if history_rows.is_empty() {
+                    div()
+                        .text_xs()
+                        .text_color(t.text_muted)
+                        .child(if vi {
+                            "Chưa có lịch sử phát nào gần đây."
+                        } else {
+                            "No recent playback history yet."
+                        })
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .children(history_rows.into_iter().enumerate().map(|(i, (item, dur_ms))| {
+                            let st = store_entity.clone();
+                            let play_it = item.clone();
+                            div()
+                                .id(("hist-row", i))
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded(px(6.0))
+                                .bg(t.inset_bg)
+                                .border_1()
+                                .border_color(t.divider)
+                                .cursor_pointer()
+                                .hover(|s| s.border_color(t.accent_border))
+                                .on_click(move |_, _, cx| {
+                                    st.update(cx, |s, cx| s.play_item(play_it.clone(), cx));
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_semibold()
+                                        .truncate()
+                                        .child(format!(
+                                            "{} — {}",
+                                            item.title,
+                                            item.artist.as_deref().unwrap_or("MinPlayer")
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.0))
+                                        .text_color(t.accent_text)
+                                        .child(format_ms(dur_ms)),
+                                )
+                        }))
+                        .into_any_element()
+                }),
+        )
 }
 
 pub fn render_settings_view(
@@ -1897,6 +2183,17 @@ pub fn render_settings_view(
     let cinema_quality = store.cinema_quality;
     let sub_style = store.subtitle_style;
     let tmdb_configured = store.tmdb_api_key.is_some();
+    let tmdb_masked = store.tmdb_api_key.as_deref().map(|k| {
+        let chars: Vec<char> = k.chars().collect();
+        if chars.len() > 4 {
+            let tail: String = chars[chars.len() - 4..].iter().collect();
+            format!("••••{tail}")
+        } else {
+            "••••".to_string()
+        }
+    });
+    let minimize_to_tray = store.minimize_to_tray;
+    let crossfade_secs = store.crossfade_secs;
     let smtc_active = store.smtc.is_active();
     let (ffmpeg_ok, ffmpeg_status) = store
         .ffmpeg
@@ -1936,8 +2233,16 @@ pub fn render_settings_view(
         }
     });
     let has_update = store.update_check.as_ref().is_some_and(|u| u.available);
+    let update_notes = store
+        .update_check
+        .as_ref()
+        .and_then(|u| u.release_notes.clone())
+        .filter(|n| !n.trim().is_empty());
 
     let st_lang = store_entity.clone();
+    let st_tray = store_entity.clone();
+    let st_xf_m = store_entity.clone();
+    let st_xf_p = store_entity.clone();
     let st_scan = store_entity.clone();
     let st_rescan = store_entity.clone();
     let st_watch = store_entity.clone();
@@ -2056,6 +2361,72 @@ pub fn render_settings_view(
                                         cx.notify();
                                     });
                                 }),
+                        )
+                        .child({
+                            let mut b = Button::new("toggle-tray").label(if minimize_to_tray {
+                                if vi {
+                                    "Khay hệ thống: Thu nhỏ khi đóng"
+                                } else {
+                                    "System Tray: Minimize on Close"
+                                }
+                            } else if vi {
+                                "Khay hệ thống: Thoát khi đóng"
+                            } else {
+                                "System Tray: Quit on Close"
+                            });
+                            if minimize_to_tray {
+                                b = b.primary().outline();
+                            }
+                            b.on_click(move |_, _, cx| {
+                                st_tray.update(cx, |s, cx| s.toggle_minimize_to_tray(cx));
+                            })
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new("set-xf-m")
+                                        .small()
+                                        .compact()
+                                        .label("-")
+                                        .on_click(move |_, _, cx| {
+                                            st_xf_m.update(cx, |s, cx| {
+                                                s.set_crossfade_secs(
+                                                    s.crossfade_secs.saturating_sub(2),
+                                                    cx,
+                                                )
+                                            });
+                                        }),
+                                )
+                                .child(aether_pill(
+                                    &t,
+                                    if crossfade_secs == 0 {
+                                        "Crossfade: Gapless".to_string()
+                                    } else {
+                                        format!("Crossfade: {crossfade_secs}s")
+                                    },
+                                    if crossfade_secs > 0 {
+                                        PillTone::Accent
+                                    } else {
+                                        PillTone::Neutral
+                                    },
+                                ))
+                                .child(
+                                    Button::new("set-xf-p")
+                                        .small()
+                                        .compact()
+                                        .label("+")
+                                        .on_click(move |_, _, cx| {
+                                            st_xf_p.update(cx, |s, cx| {
+                                                s.set_crossfade_secs(
+                                                    (s.crossfade_secs + 2).min(12),
+                                                    cx,
+                                                )
+                                            });
+                                        }),
+                                ),
                         ),
                 ),
         )
@@ -2353,12 +2724,16 @@ pub fn render_settings_view(
                         })
                         .child(aether_pill(
                             &t,
-                            if tmdb_configured {
-                                if vi { "Đã cấu hình" } else { "Configured" }
+                            if let Some(masked) = tmdb_masked {
+                                if vi {
+                                    format!("Đã lưu ({masked})")
+                                } else {
+                                    format!("Saved ({masked})")
+                                }
                             } else if vi {
-                                "Chưa cấu hình"
+                                "Chưa cấu hình".to_string()
                             } else {
-                                "Not Set"
+                                "Not Set".to_string()
                             },
                             if tmdb_configured { PillTone::Ok } else { PillTone::Neutral },
                         )),
@@ -2445,6 +2820,18 @@ pub fn render_settings_view(
                                 div().into_any_element()
                             }),
                     ),
-            ),
+            )
+            .children(update_notes.map(|notes| {
+                div()
+                    .mt_2()
+                    .p_2p5()
+                    .rounded(px(7.0))
+                    .bg(t.inset_bg)
+                    .border_1()
+                    .border_color(t.divider)
+                    .text_size(px(11.0))
+                    .text_color(t.text_secondary)
+                    .child(notes)
+            })),
         )
 }

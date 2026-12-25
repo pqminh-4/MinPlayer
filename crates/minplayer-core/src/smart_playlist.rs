@@ -19,14 +19,6 @@ pub enum SmartSortBy {
 }
 
 impl SmartSortBy {
-    pub const ALL: [Self; 5] = [
-        Self::MostPlayed,
-        Self::RecentlyAdded,
-        Self::RecentlyPlayed,
-        Self::TitleAsc,
-        Self::Longest,
-    ];
-
     pub const fn next(self) -> Self {
         match self {
             Self::MostPlayed => Self::RecentlyAdded,
@@ -342,7 +334,6 @@ mod tests {
             last_played_at: None,
             added_at,
             file_mtime: None,
-            needs_transcode: false,
         }
     }
 

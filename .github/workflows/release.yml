@@ -32,6 +32,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --workspace
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -ExecutionPolicy Bypass -File ./scripts/test-local-updater.ps1 -PubkeyConsistencyOnly
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Ensure NSIS is available
         shell: pwsh
@@ -72,7 +74,7 @@ jobs:
             }
             $manifest = @{
               version = $ver
-              notes = "MinPlayer v${ver} — Pure Rust GPUI 0.3 DirectX 11: Native WASAPI Render & 0ms Realtime 10-Band Biquad EQ, Direct Engine FFT Aurora Visualizer v3, In-App Cinema Pro GPUI Video Canvas + Keyframe Storyboard + Glass Subtitles + A-B Loop, Windows 11 SMTC, Smart Playlists + Custom Rule Builder, TMDB Posters, Folder Watcher, Drag & Drop & Ed25519 Auto-Updater"
+              notes = "MinPlayer v${ver} — Pure Rust GPUI 0.3 DirectX 11: Gapless 0ms & Equal-Power Crossfade, Volume Boost 200%, Balance, Night Mode, 9 EQ Presets, Sleep Fade-Out, Win32 System Tray (Alt+Shift+M) & Single-Instance Open With IPC, SMTC Timeline, True OS Fullscreen + Cinema Auto-Hiding HUD / Aspect Ratio / Screenshot / Audio Delay / Series & IPTV Video, Drag-Reorder Queue, Library Grouping & Hardened Stability/VRAM"
               pub_date = $pubDate
               platforms = @{
                 "windows-x86_64" = $entry
@@ -100,14 +102,14 @@ jobs:
         with:
           name: "MinPlayer ${{ github.ref_name }}"
           body: |
-            ## MinPlayer ${{ github.ref_name }} — Pure Rust Native Audio/Video Engine · GPUI 0.3 · MinDesign v4 (`Aether Studio Pro`)
+            ## MinPlayer ${{ github.ref_name }} — Pure Rust GPUI 0.3 · Full-Stack Audio/Cinema Pro, System Tray & Stability Upgrade
 
             ### Điểm nổi bật trong bản phát hành này
-            - **Native WASAPI Render & Realtime 10-Band Biquad EQ (0ms):** Thay thế hoàn toàn tiến trình ngoài `ffplay` bằng Audio Engine thuần Rust chạy trực tiếp trên **Windows WASAPI `IAudioRenderClient`**, xử lý **Equalizer 10 băng tần RBJ Biquad + Preamp + Soft Limiter** theo thời gian thực không ngắt nhạc (kèm chế độ `Custom EQ`), âm lượng/tắt tiếng mượt không click/pop, tự phục hồi khi đổi thiết bị âm thanh và tự nối lại HTTP(S) cho kênh M3U.
-            - **Native In-App Cinema Pro GPUI Video Canvas:** Render khung hình video trực tiếp trong cửa sổ ứng dụng (chuẩn 30 FPS CFR chống trôi VFR, đồng bộ **0ms** với WASAPI Audio Master Clock, hỗ trợ cả video không có âm thanh, giải phóng VRAM DirectX 11 chuẩn `window.drop_image()`), chọn chất lượng **720p Mượt / 1080p Siêu nét**, **Toàn khung Phim (`F` / `Esc`)**, **Storyboard khung hình thật** bấm để tua tức thì, **A-B Loop**, đa rãnh tiếng, phụ đề nhúng & ngoài `.srt`/`.vtt`/`.ass` (UTF-8/UTF-16 BOM, chỉnh độ trễ `±100ms`, tùy biến **cỡ chữ / nền kính / màu / vị trí**) và tải **Poster TMDB**.
-            - **Aurora Visualizer v3 — Direct Engine FFT (60 FPS):** Nhận stereo PCM trực tiếp từ Audio Engine nội bộ (tự fallback Windows WASAPI Loopback), **FFT 2048 điểm**, phát hiện nhịp Beat & đỉnh rơi trọng lực với **12 kiểu sóng nhạc × 8 bảng màu HDR** (trích xuất màu bìa nhạc thật), chế độ **Full Stage Đắm chìm** kèm lời **LRCLIB Karaoke** đồng bộ.
-            - **Windows 11 SMTC, Smart Playlists, Auto-Watch & Kéo-Thả:** Điều khiển bằng phím media phần cứng & **Windows 11 Media Flyout** kèm ảnh bìa tải bất đồng bộ MTA; **Smart Playlists** (4 preset 1 chạm + bộ tạo quy tắc tùy chỉnh & tóm tắt tiêu chí); **Tự động theo dõi thư mục (`notify` v9)** có debounce 1.4s; **Kéo-thả trực tiếp** nhạc/phim/phụ đề/M3U/thư mục vào cửa sổ; **Mini-Player** nâng cấp (ảnh bìa + Mute/Âm lượng + A-B); **Command Palette `Ctrl+K`** & tìm kiếm toàn văn **SQLite FTS5**; tách riêng dữ liệu người dùng (`%APPDATA%\MinPlayer`) có tự di chuyển an toàn.
-            - **Bộ cài Pure Rust GPUI `MinSetup v4` (`MinPlayer-MinSetup-v*.exe`) & Cập nhật Ed25519:** Cài đặt Per-User không hỏi UAC, tự đăng ký **Windows Open With (12 định dạng)**, gỡ cài đặt sạch giữ nguyên dữ liệu người dùng trừ khi chọn xóa, và tự động cập nhật ký số **Ed25519 (`latest.json`)**.
+            - **Audio Engine & DSP 0ms thế hệ mới:** Bổ sung **Gapless 0ms & Equal-Power Crossfade (0–12s)** qua bộ đệm Dual-Deck PCM, **Volume Boost 0–200%**, **Stereo Balance**, **Night Mode (nén động 4:1)**, **Audio Delay (`J`/`K`)** đồng bộ video, **9 Preset EQ** (`Jazz`, `Classical`, `R&B`) và **Sleep Timer Fade-out 10 giây cuối** (15–120 phút & nhập tùy chỉnh).
+            - **Cinema Pro nâng cấp toàn diện:** Chuyển sang **Toàn màn hình OS thực (`F`/`Esc`)** kèm **HUD tự ẩn theo chuột**, **Tỉ lệ khung hình (`Auto`/`16:9`/`4:3`/`21:9`/`Fill`)**, **Chụp ảnh khung hình (`S`)**, **Tiếp tục xem (Continue Watching)** & **Nhóm Series / Mùa / Tập**, hỗ trợ **IPTV / Video Stream M3U**, dải tốc độ **0.5x–2.0x** thích ứng FPS tối ưu băng thông, sửa đúng dấu độ trễ phụ đề (`G`/`H`) & hiển thị nhiều dòng phụ đề chồng thời gian.
+            - **Tích hợp Windows 11 Native:** Thêm **Win32 System Tray** song ngữ VI/EN (tùy chọn thu nhỏ xuống khay hệ thống khi bấm X), phím nóng toàn cục **`Alt+Shift+M`** bật/tắt Mini-Player, **Single-Instance Mutex + Named Pipe IPC** chuyển tiếp tệp Windows Open With vào cửa sổ đang mở, **SMTC Timeline Properties** và tự kiểm tra cập nhật **Ed25519** ẩn lúc khởi động kèm Release Notes.
+            - **Thư viện, Hàng chờ, Lời bài hát & Thống kê chính xác:** Nhóm Thư viện theo **Album / Nghệ sĩ / Thể loại** kèm ảnh bìa cache & tiến trình quét trực tiếp; **Hàng chờ kéo-thả** + **Lưu thành Playlist**; **Command Palette (`Ctrl+K`)** điều hướng `↑↓`/`Enter`; nạp tệp `.lrc` ngoài / chỉnh độ trễ `±0.25s`; đổi tên Playlist & chỉnh sửa luật Smart Playlist; sửa chính xác lượt phát và **thời lượng nghe thực** theo nghệ sĩ kèm **Lịch sử phát gần đây**.
+            - **Độ ổn định, Hiệu năng & Bộ cài `MinSetup v4`:** Vá panic UTF-8 trong bộ phân tích LRC, diệt ngay tiến trình FFmpeg thừa (`Child::kill()`) & chống rò rỉ VRAM DirectX 11 khi ẩn cửa sổ, tối ưu thanh trượt pointer-capture không mất kéo; đăng ký đủ **12 định dạng Open With** trong cả `MinSetup` lẫn NSIS, hợp nhất khóa Ed25519 về nguồn duy nhất `assets/updater-pubkey.b64` và tinh gọn tài nguyên nhúng.
           files: |
             dist-release/MinPlayer-MinSetup-v*.exe
             dist-release/MinPlayer_*_x64-setup.exe

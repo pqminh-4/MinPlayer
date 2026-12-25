@@ -27,9 +27,8 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $pubPath = "$KeyPath.pub"
 if (Test-Path $pubPath) {
   Write-Host ""
-  Write-Host "=== PUBLIC KEY (sync into MINPLAYER_UPDATER_PUBKEY_B64 & MINISIGN_PUBKEY_B64) ===" -ForegroundColor Cyan
-  Write-Host "1. crates/minplayer-core/src/updater.rs  -> MINPLAYER_UPDATER_PUBKEY_B64" -ForegroundColor DarkCyan
-  Write-Host "2. crates/minplayer-setup/src/installer.rs -> MINISIGN_PUBKEY_B64" -ForegroundColor DarkCyan
+  Write-Host "=== PUBLIC KEY (write into single source of truth: assets/updater-pubkey.b64) ===" -ForegroundColor Cyan
+  Write-Host "  Shared by crates/minplayer-core/src/updater.rs & crates/minplayer-setup/src/installer.rs" -ForegroundColor DarkCyan
   Get-Content $pubPath
   Write-Host ""
   Write-Host "=== NEXT STEP FOR GITHUB ACTIONS (pqminh-4/MinPlayer) ===" -ForegroundColor Green

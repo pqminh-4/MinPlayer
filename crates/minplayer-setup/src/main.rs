@@ -38,6 +38,7 @@ struct MinPlayerSetupView {
     step: SetupWizardStep,
     scope: SetupInstallScope,
     install_dir: String,
+    initial_folder: Option<String>,
     existing_version: Option<String>,
     free_disk_bytes: u64,
 
@@ -54,6 +55,7 @@ struct MinPlayerSetupView {
     logs: Vec<String>,
     error_message: Option<String>,
     rx: Option<Receiver<ProgressUpdate>>,
+    folder_rx: Option<Receiver<(bool, Option<String>)>>,
     rt: tokio::runtime::Runtime,
 }
 
@@ -112,6 +114,7 @@ impl MinPlayerSetupView {
             step,
             scope: SetupInstallScope::CurrentUser,
             install_dir,
+            initial_folder: None,
             existing_version,
             free_disk_bytes,
             create_desktop_shortcut: true,
@@ -124,6 +127,7 @@ impl MinPlayerSetupView {
             logs: Vec::new(),
             error_message: None,
             rx: None,
+            folder_rx: None,
             rt,
         }
     }
@@ -171,7 +175,35 @@ impl MinPlayerSetupView {
         if finished {
             self.rx = None;
         }
+        let mut folder_done = false;
+        if let Some(frx) = &self.folder_rx {
+            while let Ok((is_install_dir, chosen)) = frx.try_recv() {
+                folder_done = true;
+                if let Some(path) = chosen {
+                    changed = true;
+                    if is_install_dir {
+                        self.install_dir = path;
+                        self.free_disk_bytes = get_free_disk_bytes(&self.install_dir);
+                    } else {
+                        self.initial_folder = Some(path);
+                    }
+                }
+            }
+        }
+        if folder_done {
+            self.folder_rx = None;
+        }
         changed
+    }
+
+    fn theme_seed_key(&self) -> &'static str {
+        match self.theme_mode {
+            ThemeMode::VisionGlass => "vision-glass",
+            ThemeMode::VisionGlassLight => "vision-light",
+            ThemeMode::ObsidianAurora => "obsidian",
+            ThemeMode::LuminousPearl => "luminous-pearl",
+            ThemeMode::OpticalLite => "optical-lite",
+        }
     }
 
     fn start_install(&mut self) {
@@ -194,9 +226,9 @@ impl MinPlayerSetupView {
             start_with_windows: self.start_with_windows,
             register_open_with: self.register_open_with,
             launch_after_install: self.launch_after_install,
-            theme: "vision-glass".into(),
+            theme: self.theme_seed_key().into(),
             language: if self.english { "en".into() } else { "vi".into() },
-            initial_folder: None,
+            initial_folder: self.initial_folder.clone(),
         };
         let english = self.english;
         self.rt.spawn(async move {
@@ -242,18 +274,28 @@ impl MinPlayerSetupView {
         });
     }
 
-    fn pick_install_dir(&mut self) {
-        if let Some(folder) = rfd::FileDialog::new()
-            .set_title(if self.english {
+    fn pick_folder_async(&mut self, is_install_dir: bool) {
+        let title = if is_install_dir {
+            if self.english {
                 "Choose MinPlayer Install Folder"
             } else {
                 "Chọn thư mục cài đặt MinPlayer"
-            })
-            .pick_folder()
-        {
-            self.install_dir = folder.to_string_lossy().to_string();
-            self.free_disk_bytes = get_free_disk_bytes(&self.install_dir);
-        }
+            }
+        } else if self.english {
+            "Choose Initial Music / Video Folder (Optional)"
+        } else {
+            "Chọn thư mục Nhạc / Phim quét lần đầu (Tùy chọn)"
+        };
+        let (tx, rx) = mpsc::channel();
+        self.folder_rx = Some(rx);
+        self.rt.spawn(async move {
+            let chosen = rfd::AsyncFileDialog::new()
+                .set_title(title)
+                .pick_folder()
+                .await
+                .map(|h| h.path().to_string_lossy().to_string());
+            let _ = tx.send((is_install_dir, chosen));
+        });
     }
 
     fn checkbox_row(
@@ -440,10 +482,78 @@ impl Render for MinPlayerSetupView {
                                             Button::new("setup-browse")
                                                 .label(if en { "Browse…" } else { "Chọn…" })
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.pick_install_dir();
+                                                    this.pick_folder_async(true);
                                                     cx.notify();
                                                 })),
                                         ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .pt_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(t.text_muted)
+                                                .child(if en {
+                                                    "Initial Media:"
+                                                } else {
+                                                    "Thư mục Media:"
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .px_2()
+                                                .py_1()
+                                                .rounded(px(6.0))
+                                                .bg(t.inset_bg)
+                                                .border_1()
+                                                .border_color(t.divider)
+                                                .font_family(FONT_MONO)
+                                                .text_size(px(10.5))
+                                                .text_color(if self.initial_folder.is_some() {
+                                                    t.text_primary
+                                                } else {
+                                                    t.text_muted
+                                                })
+                                                .truncate()
+                                                .child(
+                                                    self.initial_folder.clone().unwrap_or_else(
+                                                        || {
+                                                            if en {
+                                                                "Optional — auto-scan on first launch"
+                                                                    .into()
+                                                            } else {
+                                                                "Tùy chọn — tự quét khi mở app lần đầu"
+                                                                    .into()
+                                                            }
+                                                        },
+                                                    ),
+                                                ),
+                                        )
+                                        .child(
+                                            Button::new("setup-browse-media")
+                                                .xsmall()
+                                                .label(if en { "Pick…" } else { "Chọn…" })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.pick_folder_async(false);
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .children(self.initial_folder.as_ref().map(|_| {
+                                            Button::new("setup-clear-media")
+                                                .xsmall()
+                                                .compact()
+                                                .label("×")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.initial_folder = None;
+                                                    cx.notify();
+                                                }))
+                                        })),
                                 ),
                         )
                         // Compact Windows 11 Integration Card
@@ -914,6 +1024,14 @@ impl Render for MinPlayerSetupView {
     }
 }
 
+fn attach_parent_console_for_cli() {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn run_smoke_test() {
     assert!(!app_logo_png_bytes(AppId::MinPlayer).is_empty());
     assert!(decode_embedded_public_key().is_ok());
@@ -928,6 +1046,7 @@ fn run_smoke_test() {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--smoke-test") {
+        attach_parent_console_for_cli();
         run_smoke_test();
         return;
     }

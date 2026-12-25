@@ -30,7 +30,7 @@ Unicode True
 
 !define APP_NAME "MinPlayer"
 !ifndef APP_VERSION
-  !define APP_VERSION "4.1.0"
+  !define APP_VERSION "4.2.0"
 !endif
 !define APP_PUBLISHER "Phan Quốc Minh · MinStudio"
 !define APP_EXE "MinPlayer.exe"
@@ -132,6 +132,41 @@ Section "MinPlayer v4 Pure Rust GPUI" SecMain
     WriteRegDWORD HKCU "${UNINST_KEY}" "EstimatedSize" "$0"
     WriteRegDWORD HKCU "${UNINST_KEY}" "NoModify" 1
     WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
+
+    ; Register Windows Open With per-user media file associations (12 formats, zero UAC)
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}" "FriendlyAppName" "MinPlayer v4 — Aether Studio Pro"
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\DefaultIcon" "" '"$INSTDIR\${APP_EXE}",0'
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".mp3" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".flac" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".wav" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".ogg" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".opus" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".m4a" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".aac" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".mp4" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".mkv" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".webm" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".avi" ""
+    WriteRegStr HKCU "Software\Classes\Applications\${APP_EXE}\SupportedTypes" ".mov" ""
+
+    WriteRegStr HKCU "Software\Classes\MinPlayer.MediaFile" "" "MinPlayer Media File"
+    WriteRegStr HKCU "Software\Classes\MinPlayer.MediaFile\DefaultIcon" "" '"$INSTDIR\${APP_EXE}",0'
+    WriteRegStr HKCU "Software\Classes\MinPlayer.MediaFile\shell\open\command" "" '"$INSTDIR\${APP_EXE}" "%1"'
+
+    WriteRegStr HKCU "Software\Classes\.mp3\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.flac\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.wav\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.ogg\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.opus\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.m4a\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.aac\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.mp4\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.mkv\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.webm\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.avi\OpenWithProgids" "MinPlayer.MediaFile" ""
+    WriteRegStr HKCU "Software\Classes\.mov\OpenWithProgids" "MinPlayer.MediaFile" ""
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
     ${If} $AutoRelaunch == "1"
         Exec '"$INSTDIR\${APP_EXE}"'

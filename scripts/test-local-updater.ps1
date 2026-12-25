@@ -14,19 +14,35 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $updaterRs = [System.IO.File]::ReadAllText((Join-Path $repoRoot "crates\minplayer-core\src\updater.rs"))
 $setupRs = [System.IO.File]::ReadAllText((Join-Path $repoRoot "crates\minplayer-setup\src\installer.rs"))
 $rootCargo = [System.IO.File]::ReadAllText((Join-Path $repoRoot "Cargo.toml"))
+$sharedPubFile = Join-Path $repoRoot "assets\updater-pubkey.b64"
 
-$corePub = [regex]::Match($updaterRs, 'MINPLAYER_UPDATER_PUBKEY_B64:\s*&str\s*=\s*"([^"]+)"').Groups[1].Value
-$setupPub = [regex]::Match($setupRs, 'MINISIGN_PUBKEY_B64:\s*&str\s*=\s*"([^"]+)"').Groups[1].Value
+function Resolve-EmbeddedPubkey([string]$sourceText, [string]$fileLabel) {
+  $includeMatch = [regex]::Match($sourceText, 'include_str!\(\s*"([^"]+updater-pubkey\.b64)"\s*\)')
+  if ($includeMatch.Success) {
+    if (-not (Test-Path $sharedPubFile)) {
+      throw "$fileLabel references assets\updater-pubkey.b64, but $sharedPubFile does not exist!"
+    }
+    return ([System.IO.File]::ReadAllText($sharedPubFile)).Trim()
+  }
+  $litMatch = [regex]::Match($sourceText, '(?:MINPLAYER_UPDATER_PUBKEY_B64|MINISIGN_PUBKEY_B64):\s*&str\s*=\s*"([^"]+)"')
+  if ($litMatch.Success) {
+    return $litMatch.Groups[1].Value.Trim()
+  }
+  throw "Failed to extract embedded Ed25519 public key from $fileLabel!"
+}
+
+$corePub = Resolve-EmbeddedPubkey $updaterRs "crates\minplayer-core\src\updater.rs"
+$setupPub = Resolve-EmbeddedPubkey $setupRs "crates\minplayer-setup\src\installer.rs"
 $version = [regex]::Match($rootCargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
 
 if (-not $corePub -or -not $setupPub) {
-  throw "Failed to extract embedded Ed25519 public keys from Rust source files!"
+  throw "Embedded Ed25519 public key is empty!"
 }
-if ($corePub.Trim() -ne $setupPub.Trim()) {
+if ($corePub -ne $setupPub) {
   throw "Pubkey mismatch between minplayer-core/src/updater.rs and minplayer-setup/src/installer.rs!"
 }
 
-Write-Host "OK: Embedded Ed25519 pubkey matches across minplayer-core and minplayer-setup (v$version)." -ForegroundColor Green
+Write-Host "OK: Embedded Ed25519 pubkey matches single source of truth across minplayer-core and minplayer-setup (v$version)." -ForegroundColor Green
 
 if ($PubkeyConsistencyOnly) {
   exit 0

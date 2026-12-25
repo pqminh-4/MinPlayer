@@ -8,7 +8,9 @@
 use crate::engine::audio_engine::{AudioEngine, AudioEngineEvent};
 use crate::engine::folder_watcher::FolderWatcher;
 use crate::engine::smtc::{SmtcCommand, SmtcController, SmtcMetadata};
-use crate::engine::video_engine::{CinemaQuality, VideoEngine, slice_storyboard_thumbnails};
+use crate::engine::video_engine::{
+    CinemaAspectRatio, CinemaQuality, VideoEngine, slice_storyboard_thumbnails,
+};
 use crate::subtitle::{SubtitleCue, active_subtitle, parse_subtitles};
 use crate::visualizer::{
     AudioTap, DspAnalyzer, VISUALIZER_SETTINGS_KEY, VinylArtBuffer, VisualizerConfig,
@@ -24,21 +26,29 @@ use minplayer_core::media::scanner::{
 use minplayer_core::media::{
     cleanup_cached_media_files, decode_text_bytes, read_allowed_text_file,
 };
-use minplayer_core::models::{InsightsData, LibraryFolder, MediaItem, Playlist};
+use minplayer_core::models::{
+    InsightsData, LibraryFolder, MediaItem, PlayHistoryEntry, Playlist, ScanProgressEvent,
+};
 use minplayer_core::online::{fetch_tmdb_poster, lookup_lyrics, parse_m3u_content};
 use minplayer_core::paths::AppPaths;
 use minplayer_core::smart_playlist::{SmartPlaylistRule, evaluate_smart_playlist};
-use minplayer_core::updater::{UpdateCheckResult, check_for_updates, download_and_install_update};
+use minplayer_core::updater::{
+    UpdateCheckResult, check_for_updates, cleanup_old_temp_installers, download_and_install_update,
+};
 use minstudio_gpui::{
     AetherTheme, AppId, BackdropPreference, BackdropStatus, MoodId, ThemeMode,
     gpui_kit::{Context, RenderImage, Window},
     rgba_to_render_image,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::Instant;
+use std::sync::{
+    Arc, Mutex, RwLock,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
 pub const APP_PREFS_SETTINGS_KEY: &str = "app_preferences_v4";
@@ -113,6 +123,53 @@ impl LibraryFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryGroupMode {
+    Tracks,
+    Albums,
+    Artists,
+    Genres,
+}
+
+impl LibraryGroupMode {
+    pub const ALL: [Self; 4] = [Self::Tracks, Self::Albums, Self::Artists, Self::Genres];
+
+    pub const fn label(self, vi: bool) -> &'static str {
+        match (self, vi) {
+            (Self::Tracks, true) => "Danh sách",
+            (Self::Tracks, false) => "Tracks",
+            (Self::Albums, true) => "Album",
+            (Self::Albums, false) => "Albums",
+            (Self::Artists, true) => "Nghệ sĩ",
+            (Self::Artists, false) => "Artists",
+            (Self::Genres, true) => "Thể loại",
+            (Self::Genres, false) => "Genres",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CinemaShelfTab {
+    All,
+    Series,
+    Continue,
+}
+
+impl CinemaShelfTab {
+    pub const ALL: [Self; 3] = [Self::All, Self::Series, Self::Continue];
+
+    pub const fn label(self, vi: bool) -> &'static str {
+        match (self, vi) {
+            (Self::All, true) => "Tất cả phim",
+            (Self::All, false) => "All Videos",
+            (Self::Series, true) => "Phim bộ",
+            (Self::Series, false) => "Series",
+            (Self::Continue, true) => "Xem tiếp",
+            (Self::Continue, false) => "Continue",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompanionTab {
     Equalizer,
     Queue,
@@ -146,7 +203,7 @@ impl RepeatMode {
     }
 }
 
-/// 10-Band Audiophile Graphic Equalizer (`32Hz..16kHz`) with 6 curated presets.
+/// 10-Band Audiophile Graphic Equalizer (`32Hz..16kHz`) with 9 curated presets.
 pub const EQ_FREQUENCIES: [&str; 10] = [
     "32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
 ];
@@ -158,19 +215,25 @@ pub enum EqPreset {
     BorealisHiFi,
     DeepBass,
     VocalAir,
+    Electronic,
     Cinema,
     Acoustic,
+    RockArena,
+    ClassicalHall,
     Custom,
 }
 
 impl EqPreset {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::BorealisHiFi,
         Self::Flat,
         Self::DeepBass,
         Self::VocalAir,
+        Self::Electronic,
         Self::Cinema,
         Self::Acoustic,
+        Self::RockArena,
+        Self::ClassicalHall,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -179,8 +242,11 @@ impl EqPreset {
             Self::BorealisHiFi => "Borealis Hi-Fi",
             Self::DeepBass => "Sub Bass",
             Self::VocalAir => "Vocal Air",
+            Self::Electronic => "EDM",
             Self::Cinema => "Cinema",
             Self::Acoustic => "Acoustic",
+            Self::RockArena => "Rock",
+            Self::ClassicalHall => "Classical",
             Self::Custom => "Custom",
         }
     }
@@ -191,8 +257,11 @@ impl EqPreset {
             Self::BorealisHiFi => [3.2, 2.4, 0.8, -0.4, 0.0, 1.2, 2.4, 3.0, 3.8, 2.8],
             Self::DeepBass => [6.5, 5.2, 3.4, 1.2, -0.5, -0.8, 0.0, 0.8, 1.2, 0.5],
             Self::VocalAir => [-2.0, -1.0, 0.5, 2.2, 3.6, 4.0, 3.2, 2.0, 1.4, 1.0],
+            Self::Electronic => [5.0, 4.5, 2.0, 0.0, -1.5, 1.0, 2.5, 4.0, 5.0, 4.5],
             Self::Cinema => [4.8, 3.5, 1.5, 0.0, 1.8, 2.4, 1.6, 2.2, 3.0, 2.0],
             Self::Acoustic => [2.2, 1.6, 1.0, 0.4, 1.4, 1.8, 2.4, 2.6, 2.0, 1.4],
+            Self::RockArena => [4.0, 3.0, 1.0, -1.0, -1.5, 1.5, 3.5, 4.5, 4.0, 3.0],
+            Self::ClassicalHall => [1.0, 1.5, 1.0, 0.0, 0.0, 0.5, 1.5, 2.5, 3.5, 4.0],
         }
     }
 }
@@ -329,11 +398,16 @@ pub struct AppPreferences {
     pub eq_preset: EqPreset,
     pub eq_gains_db: [f32; 10],
     pub eq_preamp_db: f32,
+    pub stereo_balance: f32,
+    pub night_mode: bool,
+    pub crossfade_secs: u32,
     pub custom_ffmpeg_path: Option<String>,
     pub cinema_quality: CinemaQuality,
+    pub cinema_aspect: CinemaAspectRatio,
     pub subtitle_style: SubtitleStyleConfig,
     pub tmdb_api_key: Option<String>,
     pub auto_watch_folders: bool,
+    pub minimize_to_tray: bool,
 }
 
 impl Default for AppPreferences {
@@ -352,11 +426,16 @@ impl Default for AppPreferences {
             eq_preset: EqPreset::BorealisHiFi,
             eq_gains_db: EqPreset::BorealisHiFi.gains_db(),
             eq_preamp_db: 1.8,
+            stereo_balance: 0.0,
+            night_mode: false,
+            crossfade_secs: 0,
             custom_ffmpeg_path: None,
             cinema_quality: CinemaQuality::Hd720,
+            cinema_aspect: CinemaAspectRatio::Auto,
             subtitle_style: SubtitleStyleConfig::default(),
             tmdb_api_key: None,
             auto_watch_folders: true,
+            minimize_to_tray: false,
         }
     }
 }
@@ -369,9 +448,11 @@ impl AppPreferences {
     pub fn from_json(raw: &str) -> Self {
         serde_json::from_str::<Self>(raw)
             .map(|mut p| {
-                p.volume = p.volume.clamp(0.0, 1.0);
+                p.volume = p.volume.clamp(0.0, 2.0);
                 p.playback_speed = p.playback_speed.clamp(0.5, 2.0);
                 p.eq_preamp_db = p.eq_preamp_db.clamp(-12.0, 12.0);
+                p.stereo_balance = p.stereo_balance.clamp(-1.0, 1.0);
+                p.crossfade_secs = p.crossfade_secs.min(12);
                 for g in &mut p.eq_gains_db {
                     *g = g.clamp(-12.0, 12.0);
                 }
@@ -482,6 +563,7 @@ pub struct DroppedPathsSummary {
     pub folders: Vec<PathBuf>,
     pub media_files: Vec<PathBuf>,
     pub subtitle_files: Vec<PathBuf>,
+    pub lrc_files: Vec<PathBuf>,
     pub m3u_files: Vec<PathBuf>,
 }
 
@@ -503,11 +585,35 @@ pub fn classify_dropped_paths(paths: &[PathBuf]) -> DroppedPathsSummary {
             out.media_files.push(p.clone());
         } else if matches!(low.as_str(), "srt" | "vtt" | "ass" | "ssa") {
             out.subtitle_files.push(p.clone());
+        } else if low == "lrc" {
+            out.lrc_files.push(p.clone());
         } else if matches!(low.as_str(), "m3u" | "m3u8") {
             out.m3u_files.push(p.clone());
         }
     }
     out
+}
+
+/// Heuristic to detect whether an online M3U stream URL carries video (IPTV/HLS/MP4/TS).
+pub fn is_likely_video_stream(url: &str, group: Option<&str>) -> bool {
+    let low = url.to_ascii_lowercase();
+    let path_part = low.split('?').next().unwrap_or(&low);
+    if path_part.ends_with(".mp4")
+        || path_part.ends_with(".mkv")
+        || path_part.ends_with(".webm")
+        || path_part.ends_with(".ts")
+        || path_part.ends_with(".m3u8")
+    {
+        return true;
+    }
+    if let Some(g) = group {
+        let gl = g.to_ascii_lowercase();
+        if gl.contains("tv") || gl.contains("movie") || gl.contains("cinema") || gl.contains("video")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Filters CLI file paths passed via Windows Open With to supported media files on disk.
@@ -573,33 +679,53 @@ pub struct PlayerStore {
     pub folder_watcher: FolderWatcher,
     stream_loaded: bool,
     silent_video_clock: bool,
+    stream_video_active: bool,
     pending_seek_at: Option<Instant>,
     retired_ui_images: Vec<Arc<RenderImage>>,
+    art_thumb_cache: HashMap<String, Arc<RenderImage>>,
     last_tick_at: Instant,
+    last_smtc_timeline_at: Instant,
     session_listened_ms: i64,
+    current_play_counted: bool,
+    preloaded_next_item: Option<MediaItem>,
+    subtitle_cancel: Arc<AtomicBool>,
+    storyboard_cancel: Arc<AtomicBool>,
+    scan_progress_rx: Option<mpsc::Receiver<ScanProgressEvent>>,
+    pending_scan_folders: Vec<PathBuf>,
     shuffle_history: Vec<String>,
     shuffle_counter: u64,
     pub pending_seed_folder: Option<PathBuf>,
+    pub pending_quit_for_update: bool,
 
     // Theme & i18n
     pub theme_mode: ThemeMode,
     pub backdrop_pref: BackdropPreference,
     pub backdrop_status: BackdropStatus,
+    pub backdrop_revision: u64,
     pub mood: Option<MoodId>,
     pub is_vi: bool,
+    pub minimize_to_tray: bool,
 
     // Navigation, Library Filter & overlays
     pub active_tab: PlayerTab,
     pub library_filter: LibraryFilter,
+    pub library_group_mode: LibraryGroupMode,
+    pub selected_group: Option<String>,
+    pub cinema_shelf_tab: CinemaShelfTab,
+    pub selected_series: Option<String>,
     pub selected_playlist_id: Option<String>,
+    pub renaming_playlist_id: Option<String>,
+    pub editing_smart_playlist_id: Option<String>,
     pub smart_builder_open: bool,
     pub smart_draft: SmartPlaylistRule,
     pub companion_open: bool,
     pub companion_tab: CompanionTab,
     pub full_stage_mode: bool,
     pub cinema_fullscreen: bool,
+    pub cinema_hud_last_active: Instant,
     pub sleep_modal_open: bool,
     pub command_palette_open: bool,
+    pub cmd_selected_idx: usize,
     pub mini_player_open: bool,
     pub mini_topmost: bool,
 
@@ -607,8 +733,10 @@ pub struct PlayerStore {
     pub media_items: Vec<MediaItem>,
     pub folders: Vec<LibraryFolder>,
     pub playlists: Vec<Playlist>,
+    pub play_history: Vec<PlayHistoryEntry>,
     pub insights: Option<InsightsData>,
     pub scanning: bool,
+    pub scan_progress: Option<ScanProgressEvent>,
     pub tmdb_api_key: Option<String>,
     pub tmdb_busy: bool,
     pub auto_watch_folders: bool,
@@ -625,6 +753,9 @@ pub struct PlayerStore {
     pub shuffle: bool,
     pub repeat: RepeatMode,
     pub playback_speed: f32,
+    pub stereo_balance: f32,
+    pub night_mode: bool,
+    pub crossfade_secs: u32,
     pub ab_loop_a_ms: Option<i64>,
     pub ab_loop_b_ms: Option<i64>,
 
@@ -648,11 +779,15 @@ pub struct PlayerStore {
     pub lrc_lines: Vec<LrcLine>,
     pub plain_lyrics: Option<String>,
     pub lyrics_source: String,
+    pub lyric_offset_ms: i64,
 
     // Cinema Pro (Native GPUI Video, Multi-Audio, Subtitles + Glass Customization, Real Storyboard)
     pub cinema_quality: CinemaQuality,
+    pub cinema_aspect: CinemaAspectRatio,
     pub selected_audio_track: usize,
+    pub audio_delay_ms: i64,
     pub selected_subtitle_track: Option<usize>,
+    pub subtitle_loading: bool,
     pub external_subtitle_name: Option<String>,
     pub subtitle_cues: Vec<SubtitleCue>,
     pub subtitle_offset_ms: i64,
@@ -669,10 +804,13 @@ pub struct PlayerStore {
     pub update_busy: bool,
     pub update_status: Option<String>,
     pub toast: Option<(String, bool)>,
+    toast_expires_at: Option<Instant>,
 }
 
 impl Drop for PlayerStore {
     fn drop(&mut self) {
+        self.subtitle_cancel.store(true, Ordering::Relaxed);
+        self.storyboard_cancel.store(true, Ordering::Relaxed);
         self.flush_listening_session(false);
         self.audio_engine.stop();
         self.video_engine.stop();
@@ -682,6 +820,8 @@ impl Drop for PlayerStore {
 
 impl PlayerStore {
     pub fn new() -> Self {
+        cleanup_old_temp_installers();
+
         let rt = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -694,47 +834,59 @@ impl PlayerStore {
         let seed = paths.consume_setup_seed();
         let cache_dir = paths.cache_dir.clone();
 
-        let (db, media_items, folders, playlists, insights, viz_config, mut prefs, mut toast) =
-            match Database::open(&paths.db_path) {
-                Ok(db) => {
-                    let items = db.get_all_media(None).unwrap_or_default();
-                    let folders = db.list_folders().unwrap_or_default();
-                    let playlists = db.list_playlists().unwrap_or_default();
-                    let insights = db.get_insights().ok();
-                    let saved_viz = db
-                        .get_setting(VISUALIZER_SETTINGS_KEY)
-                        .ok()
-                        .flatten()
-                        .map(|raw| VisualizerConfig::from_json(&raw))
-                        .unwrap_or_default();
-                    let saved_prefs = db
-                        .get_setting(APP_PREFS_SETTINGS_KEY)
-                        .ok()
-                        .flatten()
-                        .map(|raw| AppPreferences::from_json(&raw))
-                        .unwrap_or_default();
-                    (
-                        Some(db),
-                        items,
-                        folders,
-                        playlists,
-                        insights,
-                        saved_viz,
-                        saved_prefs,
-                        None,
-                    )
-                }
-                Err(e) => (
+        let (
+            db,
+            media_items,
+            folders,
+            playlists,
+            play_history,
+            insights,
+            viz_config,
+            mut prefs,
+            mut toast,
+        ) = match Database::open(&paths.db_path) {
+            Ok(db) => {
+                let items = db.get_all_media(None).unwrap_or_default();
+                let folders = db.list_folders().unwrap_or_default();
+                let playlists = db.list_playlists().unwrap_or_default();
+                let play_history = db.get_play_history(30).unwrap_or_default();
+                let insights = db.get_insights().ok();
+                let saved_viz = db
+                    .get_setting(VISUALIZER_SETTINGS_KEY)
+                    .ok()
+                    .flatten()
+                    .map(|raw| VisualizerConfig::from_json(&raw))
+                    .unwrap_or_default();
+                let saved_prefs = db
+                    .get_setting(APP_PREFS_SETTINGS_KEY)
+                    .ok()
+                    .flatten()
+                    .map(|raw| AppPreferences::from_json(&raw))
+                    .unwrap_or_default();
+                (
+                    Some(db),
+                    items,
+                    folders,
+                    playlists,
+                    play_history,
+                    insights,
+                    saved_viz,
+                    saved_prefs,
                     None,
-                    Vec::new(),
-                    Vec::new(),
-                    Vec::new(),
-                    None,
-                    VisualizerConfig::default(),
-                    AppPreferences::default(),
-                    Some((format!("SQLite: {e}"), true)),
-                ),
-            };
+                )
+            }
+            Err(e) => (
+                None,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                VisualizerConfig::default(),
+                AppPreferences::default(),
+                Some((format!("SQLite: {e}"), true)),
+            ),
+        };
 
         let mut pending_seed_folder = None;
         if let Some(seed_cfg) = seed {
@@ -777,14 +929,20 @@ impl PlayerStore {
         audio_engine
             .control
             .set_volume_mute(prefs.volume, prefs.muted);
+        audio_engine
+            .control
+            .set_balance_night(prefs.stereo_balance, prefs.night_mode);
+        audio_engine
+            .control
+            .set_crossfade_secs(prefs.crossfade_secs);
 
         let folder_watcher = if prefs.auto_watch_folders
             && let Some(ref db_ref) = db
         {
-            let watch_dirs: Vec<PathBuf> = folders
+            let watch_dirs: Vec<(PathBuf, String)> = folders
                 .iter()
                 .filter(|f| f.watch_enabled)
-                .map(|f| PathBuf::from(&f.path))
+                .map(|f| (PathBuf::from(&f.path), f.kind.clone()))
                 .collect();
             FolderWatcher::start(watch_dirs, db_ref.clone(), ffmpeg.clone(), cache_dir.clone())
         } else {
@@ -811,6 +969,9 @@ impl PlayerStore {
         let backdrop_pref = parse_backdrop_pref(&prefs.backdrop_pref);
         let mood = prefs.mood.as_deref().and_then(parse_mood);
 
+        let now = Instant::now();
+        let toast_expires_at = toast.as_ref().map(|_| now + Duration::from_millis(5000));
+
         Self {
             rt,
             paths,
@@ -824,25 +985,43 @@ impl PlayerStore {
             folder_watcher,
             stream_loaded: false,
             silent_video_clock: false,
+            stream_video_active: false,
             pending_seek_at: None,
             retired_ui_images: Vec::new(),
-            last_tick_at: Instant::now(),
+            art_thumb_cache: HashMap::new(),
+            last_tick_at: now,
+            last_smtc_timeline_at: now,
             session_listened_ms: 0,
+            current_play_counted: false,
+            preloaded_next_item: None,
+            subtitle_cancel: Arc::new(AtomicBool::new(false)),
+            storyboard_cancel: Arc::new(AtomicBool::new(false)),
+            scan_progress_rx: None,
+            pending_scan_folders: Vec::new(),
             shuffle_history: Vec::new(),
             shuffle_counter: 1,
             pending_seed_folder,
+            pending_quit_for_update: false,
             theme_mode,
             backdrop_pref,
             backdrop_status: BackdropStatus::AcrylicActive,
+            backdrop_revision: 1,
             mood,
             is_vi: prefs.is_vi,
+            minimize_to_tray: prefs.minimize_to_tray,
             active_tab: if media_items.is_empty() {
                 PlayerTab::Home
             } else {
                 PlayerTab::Music
             },
             library_filter: LibraryFilter::All,
+            library_group_mode: LibraryGroupMode::Tracks,
+            selected_group: None,
+            cinema_shelf_tab: CinemaShelfTab::All,
+            selected_series: None,
             selected_playlist_id,
+            renaming_playlist_id: None,
+            editing_smart_playlist_id: None,
             smart_builder_open: false,
             smart_draft: SmartPlaylistRule {
                 media_type: Some("audio".into()),
@@ -853,15 +1032,19 @@ impl PlayerStore {
             companion_tab: CompanionTab::Equalizer,
             full_stage_mode: false,
             cinema_fullscreen: false,
+            cinema_hud_last_active: now,
             sleep_modal_open: false,
             command_palette_open: false,
+            cmd_selected_idx: 0,
             mini_player_open: false,
             mini_topmost: true,
             media_items,
             folders,
             playlists,
+            play_history,
             insights,
             scanning: false,
+            scan_progress: None,
             tmdb_api_key: prefs.tmdb_api_key,
             tmdb_busy: false,
             auto_watch_folders: prefs.auto_watch_folders,
@@ -876,6 +1059,9 @@ impl PlayerStore {
             shuffle: prefs.shuffle,
             repeat: prefs.repeat,
             playback_speed: prefs.playback_speed,
+            stereo_balance: prefs.stereo_balance,
+            night_mode: prefs.night_mode,
+            crossfade_secs: prefs.crossfade_secs,
             ab_loop_a_ms: None,
             ab_loop_b_ms: None,
             audio_tap,
@@ -893,9 +1079,13 @@ impl PlayerStore {
             lrc_lines: Vec::new(),
             plain_lyrics: None,
             lyrics_source: "none".into(),
+            lyric_offset_ms: 0,
             cinema_quality: prefs.cinema_quality,
+            cinema_aspect: prefs.cinema_aspect,
             selected_audio_track: 0,
+            audio_delay_ms: 0,
             selected_subtitle_track: None,
+            subtitle_loading: false,
             external_subtitle_name: None,
             subtitle_cues: Vec::new(),
             subtitle_offset_ms: 0,
@@ -908,7 +1098,43 @@ impl PlayerStore {
             update_busy: false,
             update_status: None,
             toast,
+            toast_expires_at,
         }
+    }
+
+    pub fn set_toast(&mut self, msg: impl Into<String>, is_err: bool) {
+        self.toast = Some((msg.into(), is_err));
+        self.toast_expires_at = Some(Instant::now() + Duration::from_millis(4500));
+    }
+
+    pub fn clear_toast(&mut self) {
+        self.toast = None;
+        self.toast_expires_at = None;
+    }
+
+    pub fn wake_cinema_hud(&mut self) {
+        self.cinema_hud_last_active = Instant::now();
+    }
+
+    pub fn is_cinema_hud_visible(&self) -> bool {
+        !self.is_playing
+            || !self.video_engine.active
+            || self.cinema_hud_last_active.elapsed() < Duration::from_millis(2800)
+    }
+
+    /// Lazily loads & caches a compact 48×48 library artwork thumbnail (bounded to 96 entries).
+    pub fn get_or_load_thumb(&mut self, media_id: &str, art_path: &str) -> Option<Arc<RenderImage>> {
+        if let Some(existing) = self.art_thumb_cache.get(media_id) {
+            return Some(existing.clone());
+        }
+        if self.art_thumb_cache.len() >= 96 {
+            for (_, old) in self.art_thumb_cache.drain() {
+                self.retired_ui_images.push(old);
+            }
+        }
+        let img = load_small_thumb_from_path(art_path)?;
+        self.art_thumb_cache.insert(media_id.to_string(), img.clone());
+        Some(img)
     }
 
     pub fn theme(&self) -> AetherTheme {
@@ -961,18 +1187,24 @@ impl PlayerStore {
                 eq_preset: self.eq_preset,
                 eq_gains_db: self.eq_gains_db,
                 eq_preamp_db: self.eq_preamp_db,
+                stereo_balance: self.stereo_balance,
+                night_mode: self.night_mode,
+                crossfade_secs: self.crossfade_secs,
                 custom_ffmpeg_path: self.custom_ffmpeg_path.clone(),
                 cinema_quality: self.cinema_quality,
+                cinema_aspect: self.cinema_aspect,
                 subtitle_style: self.subtitle_style,
                 tmdb_api_key: self.tmdb_api_key.clone(),
                 auto_watch_folders: self.auto_watch_folders,
+                minimize_to_tray: self.minimize_to_tray,
             };
             let _ = db.set_setting(APP_PREFS_SETTINGS_KEY, &prefs.to_json());
         }
     }
 
     /// 60 FPS main tick: syncs Audio Master Clock, Video Canvas frames, Visualizer FFT, SMTC & Folder Watcher.
-    pub fn tick_frame(&mut self, cx: &mut Context<Self>) {
+    /// Returns `true` only when UI state actually changed so idle tabs consume near-zero CPU/GPU.
+    pub fn tick_frame(&mut self, cx: &mut Context<Self>) -> bool {
         let now = Instant::now();
         let real_dt_ms = now
             .duration_since(self.last_tick_at)
@@ -980,9 +1212,26 @@ impl PlayerStore {
             .clamp(1, 250) as i64;
         self.last_tick_at = now;
         let dt_secs = (real_dt_ms as f32 / 1000.0).clamp(0.004, 0.05);
+        let mut dirty = false;
+
+        // 0. Auto-dismiss expired toast banners & drain live folder scan progress
+        if let Some(exp) = self.toast_expires_at
+            && now >= exp
+        {
+            self.toast = None;
+            self.toast_expires_at = None;
+            dirty = true;
+        }
+        if let Some(ref rx) = self.scan_progress_rx {
+            while let Ok(ev) = rx.try_recv() {
+                self.scan_progress = if ev.done { None } else { Some(ev) };
+                dirty = true;
+            }
+        }
 
         // 1. Handle Windows 11 SMTC hardware media key commands
         for cmd in self.smtc.drain_commands() {
+            dirty = true;
             match cmd {
                 SmtcCommand::Play => {
                     if !self.is_playing {
@@ -1006,26 +1255,28 @@ impl PlayerStore {
         // 2. Handle debounced Folder Watcher library updates
         let watch_updates = self.folder_watcher.drain_updates();
         if !watch_updates.is_empty() {
+            dirty = true;
             let added: usize = watch_updates.iter().map(|u| u.added_or_updated).sum();
             let removed: usize = watch_updates.iter().map(|u| u.removed).sum();
             if let Some(db) = &self.db {
                 self.media_items = db.get_all_media(None).unwrap_or_default();
                 self.insights = db.get_insights().ok();
             }
-            self.toast = Some((
+            self.set_toast(
                 if self.is_vi {
                     format!("Tự động đồng bộ thư viện: +{added} cập nhật, -{removed} đã xóa")
                 } else {
                     format!("Auto-watch synced library: +{added} updated, -{removed} removed")
                 },
                 false,
-            ));
+            );
         }
 
         // 3. Flush debounced scrub seek when user finishes dragging the seek bar
         if let Some(due) = self.pending_seek_at
             && now >= due
         {
+            dirty = true;
             self.pending_seek_at = None;
             let target = self.position_ms;
             if self.is_playing
@@ -1039,13 +1290,17 @@ impl PlayerStore {
             }
         }
 
-        // 4. Handle WASAPI AudioEngine events (EOF, Silent Video fallback, A-B Loop, Error)
+        // 4. Handle WASAPI AudioEngine events (EOF, Gapless/Crossfade handoff, Silent Video, A-B Loop, Error)
         for ev in self.audio_engine.drain_events() {
+            dirty = true;
             match ev {
                 AudioEngineEvent::TrackEnded => {
                     if self.is_playing && !self.silent_video_clock {
                         self.handle_track_finished(cx);
                     }
+                }
+                AudioEngineEvent::TransitionedToNext => {
+                    self.complete_gapless_or_crossfade_handoff(cx);
                 }
                 AudioEngineEvent::NoAudioStream => {
                     if self.video_engine.active {
@@ -1067,14 +1322,15 @@ impl PlayerStore {
                         self.stream_loaded = false;
                         self.video_engine.stop();
                         self.sync_smtc_playback();
-                        self.toast = Some((err, true));
+                        self.set_toast(err, true);
                     }
                 }
             }
         }
 
-        // 5. Synchronize position_ms & Cinema Video Canvas to WASAPI Master Clock (or Silent Video Clock)
+        // 5. Synchronize position_ms, Cinema Video Canvas, SMTC timeline & Gapless/Crossfade preloader
         if self.is_playing && self.pending_seek_at.is_none() {
+            dirty = true;
             let master_ms = if self.silent_video_clock {
                 let delta = ((real_dt_ms as f64) * (self.playback_speed as f64)).round() as i64;
                 self.position_ms.saturating_add(delta.max(1))
@@ -1083,6 +1339,29 @@ impl PlayerStore {
             };
             self.position_ms = master_ms;
             self.session_listened_ms += real_dt_ms;
+
+            // Update Windows 11 SMTC timeline every ~1s
+            if now.duration_since(self.last_smtc_timeline_at) >= Duration::from_millis(1000) {
+                self.last_smtc_timeline_at = now;
+                if let Some(cur) = &self.current_item {
+                    self.smtc.update_timeline(master_ms, cur.duration_ms);
+                }
+            }
+
+            // Preload next audio track ~14s before track ends (enables 0ms Gapless & Crossfade)
+            if !self.silent_video_clock
+                && !self.audio_engine.has_preloaded_next()
+                && !matches!(self.sleep_mode, SleepTimerMode::EndOfTrack)
+                && self.repeat != RepeatMode::One
+                && let Some(cur) = &self.current_item
+                && cur.media_type == "audio"
+                && cur.duration_ms > 5_000
+            {
+                let lead_ms = ((self.crossfade_secs as i64) * 1000 + 4_000).max(6_000);
+                if cur.duration_ms - master_ms <= lead_ms {
+                    self.maybe_preload_next_audio();
+                }
+            }
 
             if self.silent_video_clock
                 && let (Some(a), Some(b)) = (self.ab_loop_a_ms, self.ab_loop_b_ms)
@@ -1095,7 +1374,13 @@ impl PlayerStore {
             if self.video_engine.active {
                 let cinema_visible =
                     self.active_tab == PlayerTab::Cinema || self.cinema_fullscreen;
-                self.video_engine.sync_to_clock(master_ms, cinema_visible);
+                let video_clock_ms = if self.silent_video_clock {
+                    master_ms
+                } else {
+                    self.audio_engine.control.video_sync_clock_ms()
+                };
+                self.video_engine
+                    .sync_to_clock(video_clock_ms, cinema_visible);
                 if self.silent_video_clock && self.video_engine.is_eof() {
                     self.handle_track_finished(cx);
                 }
@@ -1103,7 +1388,8 @@ impl PlayerStore {
 
             if let Some(item) = &self.current_item
                 && item.duration_ms > 0
-                && self.position_ms >= item.duration_ms + 250
+                && !self.audio_engine.has_preloaded_next()
+                && self.position_ms >= item.duration_ms + 300
             {
                 self.handle_track_finished(cx);
             }
@@ -1115,13 +1401,16 @@ impl PlayerStore {
             if self.auto_cycle_elapsed_secs >= 45.0 {
                 self.auto_cycle_elapsed_secs = 0.0;
                 self.viz_config.style = self.viz_config.style.next();
+                dirty = true;
             }
         }
 
-        // 7. Advance Direct-PCM / WASAPI 2048-pt FFT DSP + HDR Shader/VJ Surfaces
-        let render_main = self.active_tab == PlayerTab::Music || self.full_stage_mode;
-        let render_mini = self.mini_player_open;
+        // 7. Advance Direct-PCM / WASAPI 2048-pt FFT DSP + HDR Shader/VJ Surfaces ONLY when visible
+        let render_main = (self.active_tab == PlayerTab::Music || self.full_stage_mode)
+            && self.viz_config.style.is_active();
+        let render_mini = self.mini_player_open && self.viz_config.style.is_active();
         if render_main || render_mini {
+            dirty = true;
             let active_eq = if self.eq_enabled {
                 self.eq_gains_db
             } else {
@@ -1170,6 +1459,100 @@ impl PlayerStore {
             }
         }
 
+        if dirty {
+            cx.notify();
+        }
+        dirty
+    }
+
+    fn maybe_preload_next_audio(&mut self) {
+        let list = if !self.queue.is_empty() {
+            &self.queue
+        } else {
+            &self.media_items
+        };
+        if list.is_empty() {
+            return;
+        }
+        let cur_idx = self
+            .current_item
+            .as_ref()
+            .and_then(|cur| list.iter().position(|x| x.id == cur.id));
+        let seed = self
+            .shuffle_counter
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407)
+            ^ (self.position_ms as u64);
+        let Some(next_idx) =
+            resolve_next_queue_index(list.len(), cur_idx, self.repeat, self.shuffle, false, seed)
+        else {
+            return;
+        };
+        let next = list[next_idx].clone();
+        if next.media_type != "audio" {
+            return;
+        }
+        let Some(src) = next.file_path.as_deref() else {
+            return;
+        };
+        let (ff_ok, ff_bin) = self
+            .ffmpeg
+            .read()
+            .map(|tk| (tk.available, tk.ffmpeg_bin.clone()))
+            .unwrap_or((false, "ffmpeg".into()));
+        if !ff_ok {
+            return;
+        }
+        self.audio_engine
+            .preload_next_stream(&ff_bin, src, next.duration_ms, self.playback_speed);
+        self.preloaded_next_item = Some(next);
+    }
+
+    fn complete_gapless_or_crossfade_handoff(&mut self, cx: &mut Context<Self>) {
+        self.audio_engine.confirm_transition_to_next();
+        let Some(next) = self.preloaded_next_item.take() else {
+            return;
+        };
+        self.flush_listening_session(true);
+        if let Some(prev) = &self.current_item
+            && prev.id != next.id
+        {
+            self.shuffle_history.push(prev.id.clone());
+            if self.shuffle_history.len() > 64 {
+                self.shuffle_history.remove(0);
+            }
+        }
+        self.ab_loop_a_ms = None;
+        self.ab_loop_b_ms = None;
+        self.audio_engine.control.set_ab_loop(None, None);
+        self.position_ms = self.audio_engine.control.current_position_ms();
+        self.session_listened_ms = 0;
+        self.current_play_counted = false;
+        self.lyric_offset_ms = 0;
+
+        self.retire_current_ui_images();
+        let (art_img, art_vinyl) = next
+            .artwork_path
+            .as_deref()
+            .map(load_art_pair_from_path)
+            .unwrap_or((None, None));
+        self.current_art = art_img;
+        self.current_art_vinyl = art_vinyl;
+        self.cinema_poster = self.current_art.clone();
+
+        if self.viz_config.auto_cycle && self.viz_config.style.is_active() {
+            self.viz_config.style = self.viz_config.style.next();
+            self.auto_cycle_elapsed_secs = 0.0;
+        }
+        self.lrc_lines.clear();
+        self.plain_lyrics = None;
+        self.lyrics_source = "loading".into();
+
+        self.current_item = Some(next.clone());
+        self.sync_smtc_metadata();
+        self.sync_smtc_playback();
+        self.smtc.update_timeline(0, next.duration_ms);
+        self.spawn_lyrics_lookup(&next, cx);
         cx.notify();
     }
 
@@ -1253,32 +1636,42 @@ impl PlayerStore {
         }
     }
 
-    pub fn tick_second(&mut self, cx: &mut Context<Self>) {
+    pub fn tick_second(&mut self, cx: &mut Context<Self>) -> bool {
         if let SleepTimerMode::Minutes(_) = self.sleep_mode {
             if self.sleep_remaining_secs > 1 {
                 self.sleep_remaining_secs -= 1;
+                // Smooth 10-second linear fade-out right before sleep pause
+                if self.sleep_remaining_secs <= 10 {
+                    let fade = (self.sleep_remaining_secs as f32 / 10.0).clamp(0.0, 1.0);
+                    self.audio_engine.control.set_sleep_fade(fade);
+                } else {
+                    self.audio_engine.control.set_sleep_fade(1.0);
+                }
             } else {
                 self.sleep_remaining_secs = 0;
                 self.sleep_mode = SleepTimerMode::Off;
                 self.pause(cx);
-                self.toast = Some((
+                self.audio_engine.control.set_sleep_fade(1.0);
+                self.set_toast(
                     if self.is_vi {
-                        "Đã hết hẹn giờ ngủ — tự động tạm dừng phát nhạc".into()
+                        "Đã hết hẹn giờ ngủ — tự động tạm dừng phát nhạc"
                     } else {
-                        "Sleep timer elapsed — playback paused".into()
+                        "Sleep timer elapsed — playback paused"
                     },
                     false,
-                ));
+                );
             }
             cx.notify();
+            return true;
         }
+        false
     }
 
     pub fn active_lyric_index(&self) -> Option<usize> {
-        active_lrc_index(&self.lrc_lines, self.position_ms)
+        active_lrc_index(&self.lrc_lines, self.position_ms + self.lyric_offset_ms)
     }
 
-    pub fn current_subtitle_text(&self) -> Option<&str> {
+    pub fn current_subtitle_text(&self) -> Option<String> {
         active_subtitle(&self.subtitle_cues, self.position_ms, self.subtitle_offset_ms)
     }
 
@@ -1346,13 +1739,35 @@ impl PlayerStore {
         if let (Some(db), Some(cur)) = (&self.db, &self.current_item) {
             let resume_pos = if completed { 0 } else { self.position_ms };
             let _ = db.update_resume_progress(&cur.id, resume_pos, completed);
-            if listened >= 1_500 {
-                let _ = db.record_play(&cur.id, listened);
-                self.insights = db.get_insights().ok();
+
+            // Count at most ONCE per track playback when completed or listened >= min(30s, 30% duration)
+            let count_threshold = if cur.duration_ms > 0 {
+                ((cur.duration_ms as f64 * 0.30).round() as i64).clamp(3_000, 30_000)
+            } else {
+                10_000
+            };
+            let should_count_play =
+                !self.current_play_counted && (completed || listened >= count_threshold);
+            if should_count_play {
+                self.current_play_counted = true;
             }
+
+            if listened >= 1_500 || should_count_play {
+                let _ = db.record_listen_session(&cur.id, listened, should_count_play);
+                self.insights = db.get_insights().ok();
+                self.play_history = db.get_play_history(30).unwrap_or_default();
+            }
+
+            let now_ms = chrono::Utc::now().timestamp_millis();
             if let Some(m) = self.media_items.iter_mut().find(|x| x.id == cur.id) {
                 m.resume_position_ms = resume_pos;
                 m.completed = completed;
+                if should_count_play {
+                    m.play_count += 1;
+                }
+                if listened >= 1_500 || should_count_play {
+                    m.last_played_at = Some(now_ms);
+                }
             }
         }
     }
@@ -1384,10 +1799,24 @@ impl PlayerStore {
         self.ab_loop_a_ms = None;
         self.ab_loop_b_ms = None;
         self.pending_seek_at = None;
+        self.preloaded_next_item = None;
+        self.audio_engine.clear_next_stream();
         self.audio_engine.control.set_ab_loop(None, None);
+        self.subtitle_offset_ms = 0;
+        self.audio_delay_ms = 0;
+        self.lyric_offset_ms = 0;
+        self.audio_engine.control.set_audio_delay_ms(0);
+        self.subtitle_cancel.store(true, Ordering::Relaxed);
+        self.storyboard_cancel.store(true, Ordering::Relaxed);
+        self.subtitle_cancel = Arc::new(AtomicBool::new(false));
+        self.storyboard_cancel = Arc::new(AtomicBool::new(false));
+        self.subtitle_loading = false;
+
         self.position_ms = start_ms.max(0);
         self.last_tick_at = Instant::now();
+        self.cinema_hud_last_active = Instant::now();
         self.session_listened_ms = 0;
+        self.current_play_counted = false;
         self.is_playing = true;
         self.selected_audio_track = 0;
         self.external_subtitle_name = None;
@@ -1420,7 +1849,14 @@ impl PlayerStore {
             "none".into()
         };
 
-        if item.media_type == "video" {
+        let is_video_stream = item.media_type == "stream"
+            && item
+                .stream_url
+                .as_deref()
+                .is_some_and(|u| is_likely_video_stream(u, item.genre.as_deref()));
+        self.stream_video_active = is_video_stream;
+
+        if item.media_type == "video" || is_video_stream {
             self.active_tab = PlayerTab::Cinema;
         } else {
             self.video_engine.clear_surface();
@@ -1432,10 +1868,6 @@ impl PlayerStore {
         let initial_sub = self.selected_subtitle_track;
         let id = item.id.clone();
         let file_path = item.file_path.clone();
-        let lyrics_path = item.lyrics_path.clone();
-        let title = item.title.clone();
-        let artist = item.artist.clone();
-        let album = item.album.clone();
         let duration_ms = item.duration_ms;
         let is_audio = item.media_type == "audio";
         let is_video = item.media_type == "video";
@@ -1445,12 +1877,13 @@ impl PlayerStore {
         self.start_engines_at(&item, self.position_ms);
         self.sync_smtc_metadata();
         self.sync_smtc_playback();
+        self.smtc.update_timeline(self.position_ms, duration_ms);
 
         if let Some(sub_idx) = initial_sub {
             self.load_subtitle_track(sub_idx, cx);
         }
 
-        // Async real Storyboard thumbnail generation for local video files
+        // Async 6-frame Storyboard thumbnail generation for local video files (cancellable on switch!)
         if is_video
             && let Some(vpath) = file_path.clone()
             && duration_ms > 2_000
@@ -1459,6 +1892,7 @@ impl PlayerStore {
             let cache = self.cache_dir.clone();
             let mid = id.clone();
             let check_id = id.clone();
+            let cancel = self.storyboard_cancel.clone();
             let rt_sb = rt.clone();
             cx.spawn(async move |this, cx| {
                 let thumbs = rt_sb
@@ -1471,13 +1905,12 @@ impl PlayerStore {
                             &mid,
                             &cache,
                             duration_ms,
-                            "",
-                            "",
+                            6,
+                            Some(&cancel),
                         ) else {
                             return Vec::new();
                         };
-                        let sprite = FfmpegToolkit::storyboard_file_path(&cache, &mid);
-                        slice_storyboard_thumbnails(&sprite, &info, 6)
+                        slice_storyboard_thumbnails(&info, 6)
                     })
                     .await
                     .unwrap_or_default();
@@ -1486,40 +1919,15 @@ impl PlayerStore {
                     let _ = this.update(cx, |s, cx| {
                         if s.current_item.as_ref().map(|x| x.id.as_str()) == Some(check_id.as_str())
                         {
+                            for (_, old) in s.storyboard_thumbs.drain(..) {
+                                s.retired_ui_images.push(old);
+                            }
                             s.storyboard_thumbs = thumbs;
                             cx.notify();
-                        }
-                    });
-                }
-            })
-            .detach();
-        }
-
-        // Async LRCLIB / embedded / local .lrc lyrics lookup for audio items
-        if is_audio {
-            cx.spawn(async move |this, cx| {
-                let res = rt
-                    .spawn(async move {
-                        lookup_lyrics(
-                            file_path.as_deref(),
-                            lyrics_path.as_deref(),
-                            &title,
-                            artist.as_deref(),
-                            album.as_deref(),
-                            duration_ms,
-                        )
-                        .await
-                    })
-                    .await;
-                if let Ok(lyrics) = res {
-                    let _ = this.update(cx, |store, cx| {
-                        if store.current_item.as_ref().map(|x| x.id.as_str()) == Some(id.as_str()) {
-                            store.lyrics_source = lyrics.source;
-                            if let Some(synced) = lyrics.synced_lyrics {
-                                store.lrc_lines = parse_lrc_lines(&synced);
+                        } else {
+                            for (_, unused) in thumbs {
+                                s.retired_ui_images.push(unused);
                             }
-                            store.plain_lyrics = lyrics.plain_lyrics;
-                            cx.notify();
                         }
                     });
                 }
@@ -1527,6 +1935,129 @@ impl PlayerStore {
             .detach();
         }
 
+        if is_audio {
+            self.spawn_lyrics_lookup(&item, cx);
+        }
+
+        cx.notify();
+    }
+
+    fn spawn_lyrics_lookup(&mut self, item: &MediaItem, cx: &mut Context<Self>) {
+        let id = item.id.clone();
+        let file_path = item.file_path.clone();
+        let lyrics_path = item.lyrics_path.clone();
+        let title = item.title.clone();
+        let artist = item.artist.clone();
+        let album = item.album.clone();
+        let duration_ms = item.duration_ms;
+        let rt = self.rt.clone();
+        self.lyrics_source = "loading".into();
+
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    lookup_lyrics(
+                        file_path.as_deref(),
+                        lyrics_path.as_deref(),
+                        &title,
+                        artist.as_deref(),
+                        album.as_deref(),
+                        duration_ms,
+                    )
+                    .await
+                })
+                .await;
+            if let Ok(lyrics) = res {
+                let _ = this.update(cx, |store, cx| {
+                    if store.current_item.as_ref().map(|x| x.id.as_str()) == Some(id.as_str()) {
+                        store.lyrics_source = lyrics.source;
+                        store.lrc_lines = lyrics
+                            .synced_lyrics
+                            .as_deref()
+                            .map(parse_lrc_lines)
+                            .unwrap_or_default();
+                        store.plain_lyrics = lyrics.plain_lyrics;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn reload_lyrics(&mut self, cx: &mut Context<Self>) {
+        if let Some(item) = self.current_item.clone() {
+            self.lrc_lines.clear();
+            self.plain_lyrics = None;
+            self.spawn_lyrics_lookup(&item, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn load_external_lrc_from_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("lyrics.lrc")
+            .to_string();
+        match read_allowed_text_file(path, &["lrc", "txt"], 4 * 1024 * 1024) {
+            Ok(raw) => {
+                let parsed = parse_lrc_lines(&raw);
+                if !parsed.is_empty() {
+                    let count = parsed.len();
+                    self.lrc_lines = parsed;
+                    self.plain_lyrics = None;
+                    self.lyrics_source = "local".into();
+                    self.set_toast(
+                        if self.is_vi {
+                            format!("Đã nạp lời đồng bộ \"{name}\" ({count} dòng)")
+                        } else {
+                            format!("Loaded synced lyrics \"{name}\" ({count} lines)")
+                        },
+                        false,
+                    );
+                } else {
+                    self.lrc_lines.clear();
+                    self.plain_lyrics = Some(raw);
+                    self.lyrics_source = "local".into();
+                    self.set_toast(
+                        if self.is_vi {
+                            format!("Đã nạp lời bài hát \"{name}\"")
+                        } else {
+                            format!("Loaded plain lyrics \"{name}\"")
+                        },
+                        false,
+                    );
+                }
+            }
+            Err(e) => self.set_toast(e, true),
+        }
+        cx.notify();
+    }
+
+    pub fn pick_external_lrc(&mut self, cx: &mut Context<Self>) {
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let picked = rt
+                .spawn(async move {
+                    rfd::AsyncFileDialog::new()
+                        .add_filter("Lyrics", &["lrc", "txt"])
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                })
+                .await
+                .ok()
+                .flatten();
+            if let Some(path) = picked {
+                let _ = this.update(cx, |s, cx| s.load_external_lrc_from_path(&path, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn adjust_lyric_offset(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+        self.lyric_offset_ms = (self.lyric_offset_ms + delta_ms).clamp(-5_000, 5_000);
         cx.notify();
     }
 
@@ -1546,19 +2077,35 @@ impl PlayerStore {
         std::mem::take(&mut self.retired_ui_images)
     }
 
-    pub fn toggle_full_stage(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_full_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.active_tab == PlayerTab::Cinema {
-            self.toggle_cinema_fullscreen(cx);
+            self.toggle_cinema_fullscreen(window, cx);
             return;
         }
         self.cinema_fullscreen = false;
         self.full_stage_mode = !self.full_stage_mode;
+        if self.full_stage_mode != window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
         cx.notify();
     }
 
-    pub fn toggle_cinema_fullscreen(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_cinema_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.full_stage_mode = false;
         self.cinema_fullscreen = !self.cinema_fullscreen;
+        self.cinema_hud_last_active = Instant::now();
+        if self.cinema_fullscreen != window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        cx.notify();
+    }
+
+    pub fn exit_fullscreen_modes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.full_stage_mode = false;
+        self.cinema_fullscreen = false;
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
         cx.notify();
     }
 
@@ -1634,20 +2181,45 @@ impl PlayerStore {
                 &ff_bin,
                 src,
                 start_ms,
+                item.duration_ms,
                 audio_stream_idx,
                 self.playback_speed,
             );
         }
         self.stream_loaded = true;
 
-        if item.media_type == "video" {
+        let wants_video = item.media_type == "video"
+            || (item.media_type == "stream" && self.stream_video_active);
+        if wants_video {
             let sw = item.video_width.unwrap_or(1280).max(16) as u32;
             let sh = item.video_height.unwrap_or(720).max(16) as u32;
-            self.video_engine
-                .start(&ff_bin, src, start_ms, sw, sh, self.cinema_quality);
+            self.video_engine.start(
+                &ff_bin,
+                src,
+                start_ms,
+                sw,
+                sh,
+                self.cinema_quality,
+                self.playback_speed,
+            );
         } else {
             self.video_engine.stop();
         }
+    }
+
+    pub fn toggle_stream_video_mode(&mut self, cx: &mut Context<Self>) {
+        self.stream_video_active = !self.stream_video_active;
+        if let Some(item) = self.current_item.clone()
+            && item.media_type == "stream"
+        {
+            if self.stream_video_active {
+                self.active_tab = PlayerTab::Cinema;
+            }
+            if self.is_playing {
+                self.start_engines_at(&item, 0);
+            }
+        }
+        cx.notify();
     }
 
     pub fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
@@ -1698,10 +2270,13 @@ impl PlayerStore {
             .unwrap_or(0);
         self.position_ms = clamped;
         self.last_tick_at = Instant::now();
+        self.preloaded_next_item = None;
+        self.audio_engine.clear_next_stream();
         if self.is_playing
             && let Some(item) = self.current_item.clone()
         {
             self.start_engines_at(&item, clamped);
+            self.smtc.update_timeline(clamped, item.duration_ms);
         } else {
             self.stream_loaded = false;
             self.audio_engine.stop();
@@ -1893,12 +2468,16 @@ impl PlayerStore {
 
     pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
         self.shuffle = !self.shuffle;
+        self.preloaded_next_item = None;
+        self.audio_engine.clear_next_stream();
         self.persist_preferences();
         cx.notify();
     }
 
     pub fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
         self.repeat = self.repeat.next();
+        self.preloaded_next_item = None;
+        self.audio_engine.clear_next_stream();
         self.persist_preferences();
         cx.notify();
     }
@@ -1945,13 +2524,46 @@ impl PlayerStore {
     }
 
     pub fn set_volume(&mut self, vol: f32, cx: &mut Context<Self>) {
-        self.volume = vol.clamp(0.0, 1.0);
+        self.volume = vol.clamp(0.0, 2.0);
         if self.volume > 0.01 {
             self.muted = false;
         }
         self.audio_engine
             .control
             .set_volume_mute(self.volume, self.muted);
+        self.persist_preferences();
+        cx.notify();
+    }
+
+    pub fn set_stereo_balance(&mut self, balance: f32, cx: &mut Context<Self>) {
+        self.stereo_balance = balance.clamp(-1.0, 1.0);
+        self.audio_engine
+            .control
+            .set_balance_night(self.stereo_balance, self.night_mode);
+        self.persist_preferences();
+        cx.notify();
+    }
+
+    pub fn toggle_night_mode(&mut self, cx: &mut Context<Self>) {
+        self.night_mode = !self.night_mode;
+        self.audio_engine
+            .control
+            .set_balance_night(self.stereo_balance, self.night_mode);
+        self.persist_preferences();
+        cx.notify();
+    }
+
+    pub fn set_crossfade_secs(&mut self, secs: u32, cx: &mut Context<Self>) {
+        self.crossfade_secs = secs.min(12);
+        self.audio_engine
+            .control
+            .set_crossfade_secs(self.crossfade_secs);
+        self.persist_preferences();
+        cx.notify();
+    }
+
+    pub fn toggle_minimize_to_tray(&mut self, cx: &mut Context<Self>) {
+        self.minimize_to_tray = !self.minimize_to_tray;
         self.persist_preferences();
         cx.notify();
     }
@@ -1982,10 +2594,114 @@ impl PlayerStore {
         self.persist_preferences();
         if self.is_playing
             && let Some(item) = self.current_item.clone()
-            && item.media_type == "video"
+            && (item.media_type == "video" || self.stream_video_active)
         {
             let pos = self.position_ms;
             self.start_engines_at(&item, pos);
+        }
+        cx.notify();
+    }
+
+    pub fn cycle_cinema_aspect(&mut self, cx: &mut Context<Self>) {
+        self.cinema_aspect = self.cinema_aspect.next();
+        self.persist_preferences();
+        cx.notify();
+    }
+
+    pub fn adjust_subtitle_offset(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+        self.subtitle_offset_ms = (self.subtitle_offset_ms + delta_ms).clamp(-10_000, 10_000);
+        self.set_toast(
+            if self.is_vi {
+                format!("Độ trễ phụ đề: {:+} ms", self.subtitle_offset_ms)
+            } else {
+                format!("Subtitle delay: {:+} ms", self.subtitle_offset_ms)
+            },
+            false,
+        );
+        cx.notify();
+    }
+
+    pub fn reset_subtitle_offset(&mut self, cx: &mut Context<Self>) {
+        self.subtitle_offset_ms = 0;
+        cx.notify();
+    }
+
+    pub fn adjust_audio_delay(&mut self, delta_ms: i64, cx: &mut Context<Self>) {
+        self.audio_delay_ms = (self.audio_delay_ms + delta_ms).clamp(-2_000, 2_000);
+        self.audio_engine
+            .control
+            .set_audio_delay_ms(self.audio_delay_ms);
+        self.set_toast(
+            if self.is_vi {
+                format!("Đồng bộ tiếng/hình (Audio Delay): {:+} ms", self.audio_delay_ms)
+            } else {
+                format!("Audio delay: {:+} ms", self.audio_delay_ms)
+            },
+            false,
+        );
+        cx.notify();
+    }
+
+    pub fn cycle_audio_track(&mut self, cx: &mut Context<Self>) {
+        let count = self
+            .current_item
+            .as_ref()
+            .map(|i| i.audio_tracks.len())
+            .unwrap_or(0);
+        if count <= 1 {
+            return;
+        }
+        let next = (self.selected_audio_track + 1) % count;
+        self.select_audio_track(next, cx);
+        if let Some(tr) = self
+            .current_item
+            .as_ref()
+            .and_then(|i| i.audio_tracks.get(next))
+        {
+            let lbl = tr
+                .title
+                .as_deref()
+                .or(tr.language.as_deref())
+                .unwrap_or("Audio");
+            self.set_toast(
+                if self.is_vi {
+                    format!("Đổi rãnh tiếng: #{}: {lbl}", next + 1)
+                } else {
+                    format!("Audio track #{}: {lbl}", next + 1)
+                },
+                false,
+            );
+        }
+    }
+
+    pub fn step_video_frame(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let delta = if forward { 42 } else { -42 };
+        let next = (self.position_ms + delta).max(0);
+        self.seek_to(next, cx);
+    }
+
+    pub fn capture_cinema_screenshot(&mut self, cx: &mut Context<Self>) {
+        let title = self
+            .current_item
+            .as_ref()
+            .map(|i| i.title.clone())
+            .unwrap_or_else(|| "Cinema".into());
+        let res = self
+            .video_engine
+            .surface
+            .lock()
+            .map_err(|e| e.to_string())
+            .and_then(|surf| surf.save_screenshot_png(&title));
+        match res {
+            Ok(path) => self.set_toast(
+                if self.is_vi {
+                    format!("Đã chụp khung hình: {}", path.display())
+                } else {
+                    format!("Saved screenshot: {}", path.display())
+                },
+                false,
+            ),
+            Err(e) => self.set_toast(e, true),
         }
         cx.notify();
     }
@@ -2042,6 +2758,10 @@ impl PlayerStore {
         let Some(media_fp) = item.file_path.clone() else {
             return;
         };
+        self.subtitle_cancel.store(true, Ordering::Relaxed);
+        self.subtitle_cancel = Arc::new(AtomicBool::new(false));
+        self.subtitle_loading = true;
+
         let media_id = item.id.clone();
         let stream_index = sub.stream_index;
         let out_vtt = self
@@ -2049,6 +2769,7 @@ impl PlayerStore {
             .join("subtitles")
             .join(format!("{media_id}_{stream_index}.vtt"));
         let ffmpeg = self.ffmpeg.clone();
+        let cancel = self.subtitle_cancel.clone();
         let rt = self.rt.clone();
         let vi = self.is_vi;
 
@@ -2056,28 +2777,34 @@ impl PlayerStore {
             let res = rt
                 .spawn_blocking(move || -> Result<String, String> {
                     let tk = ffmpeg.read().map_err(|e| e.to_string())?.clone();
-                    tk.extract_embedded_subtitle(Path::new(&media_fp), stream_index, &out_vtt)
+                    tk.extract_embedded_subtitle(
+                        Path::new(&media_fp),
+                        stream_index,
+                        &out_vtt,
+                        Some(&cancel),
+                    )
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
                 if s.current_item.as_ref().map(|x| x.id.as_str()) == Some(media_id.as_str())
                     && s.selected_subtitle_track == Some(track_idx)
                 {
+                    s.subtitle_loading = false;
                     match res {
                         Ok(Ok(vtt)) => {
                             s.subtitle_cues = parse_subtitles(&vtt);
                         }
-                        Ok(Err(e)) => {
-                            s.toast = Some((
+                        Ok(Err(e)) if e != "Cancelled" => {
+                            s.set_toast(
                                 if vi {
                                     format!("Không trích xuất được phụ đề nhúng: {e}")
                                 } else {
                                     format!("Embedded subtitle extraction failed: {e}")
                                 },
                                 true,
-                            ));
+                            );
                         }
-                        Err(_) => {}
+                        _ => {}
                     }
                     cx.notify();
                 }
@@ -2146,22 +2873,41 @@ impl PlayerStore {
             SleepTimerMode::Minutes(m) => m * 60,
             _ => 0,
         };
+        self.audio_engine.control.set_sleep_fade(1.0);
         self.sleep_modal_open = false;
         cx.notify();
+    }
+
+    pub fn set_sleep_timer_custom_minutes(&mut self, raw: &str, cx: &mut Context<Self>) {
+        if let Ok(mins) = raw.trim().parse::<u32>()
+            && (1..=600).contains(&mins)
+        {
+            self.set_sleep_timer(SleepTimerMode::Minutes(mins), cx);
+        } else {
+            self.set_toast(
+                if self.is_vi {
+                    "Vui lòng nhập số phút hợp lệ (1–600)."
+                } else {
+                    "Please enter a valid number of minutes (1–600)."
+                },
+                true,
+            );
+            cx.notify();
+        }
     }
 
     pub fn enqueue_item(&mut self, item: MediaItem, cx: &mut Context<Self>) {
         if !self.queue.iter().any(|q| q.id == item.id) {
             let title = item.title.clone();
             self.queue.push(item);
-            self.toast = Some((
+            self.set_toast(
                 if self.is_vi {
                     format!("Đã thêm \"{title}\" vào hàng chờ")
                 } else {
                     format!("Added \"{title}\" to queue")
                 },
                 false,
-            ));
+            );
             cx.notify();
         }
     }
@@ -2169,16 +2915,88 @@ impl PlayerStore {
     pub fn move_queue_item(&mut self, idx: usize, up: bool, cx: &mut Context<Self>) {
         if up && idx > 0 && idx < self.queue.len() {
             self.queue.swap(idx, idx - 1);
+            self.preloaded_next_item = None;
+            self.audio_engine.clear_next_stream();
             cx.notify();
         } else if !up && idx + 1 < self.queue.len() {
             self.queue.swap(idx, idx + 1);
+            self.preloaded_next_item = None;
+            self.audio_engine.clear_next_stream();
             cx.notify();
         }
+    }
+
+    pub fn reorder_queue_item(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.queue.len() || to >= self.queue.len() || from == to {
+            return;
+        }
+        let item = self.queue.remove(from);
+        self.queue.insert(to, item);
+        self.preloaded_next_item = None;
+        self.audio_engine.clear_next_stream();
+        cx.notify();
     }
 
     pub fn remove_queue_item(&mut self, idx: usize, cx: &mut Context<Self>) {
         if idx < self.queue.len() {
             self.queue.remove(idx);
+            self.preloaded_next_item = None;
+            self.audio_engine.clear_next_stream();
+            cx.notify();
+        }
+    }
+
+    pub fn clear_queue(&mut self, cx: &mut Context<Self>) {
+        self.queue.clear();
+        self.preloaded_next_item = None;
+        self.audio_engine.clear_next_stream();
+        self.set_toast(
+            if self.is_vi {
+                "Đã xóa sạch hàng chờ phát"
+            } else {
+                "Cleared playback queue"
+            },
+            false,
+        );
+        cx.notify();
+    }
+
+    pub fn save_queue_as_playlist(&mut self, cx: &mut Context<Self>) {
+        if self.queue.is_empty() {
+            self.set_toast(
+                if self.is_vi {
+                    "Hàng chờ đang trống, chưa thể lưu thành danh sách phát."
+                } else {
+                    "Queue is empty — nothing to save as playlist."
+                },
+                true,
+            );
+            cx.notify();
+            return;
+        }
+        let Some(db) = &self.db else {
+            return;
+        };
+        let stamp = chrono::Local::now().format("%d/%m %H:%M");
+        let name = if self.is_vi {
+            format!("Hàng chờ · {stamp}")
+        } else {
+            format!("Saved Queue · {stamp}")
+        };
+        if let Ok(pl) = db.create_playlist(&name, None) {
+            for item in &self.queue {
+                let _ = db.add_item_to_playlist(&pl.id, &item.id);
+            }
+            self.playlists = db.list_playlists().unwrap_or_default();
+            self.selected_playlist_id = Some(pl.id);
+            self.set_toast(
+                if self.is_vi {
+                    format!("Đã lưu {} bài vào danh sách phát \"{name}\"", self.queue.len())
+                } else {
+                    format!("Saved {} track(s) to playlist \"{name}\"", self.queue.len())
+                },
+                false,
+            );
             cx.notify();
         }
     }
@@ -2220,14 +3038,17 @@ impl PlayerStore {
                 self.stream_loaded = false;
                 self.audio_engine.stop();
                 self.video_engine.clear_surface();
+                self.retire_current_ui_images();
                 self.current_item = None;
-                self.current_art = None;
                 self.current_art_vinyl = None;
-                self.cinema_poster = None;
                 self.position_ms = 0;
                 self.sync_smtc_playback();
             }
+            if let Some(old_thumb) = self.art_thumb_cache.remove(media_id) {
+                self.retired_ui_images.push(old_thumb);
+            }
             self.playlists = db.list_playlists().unwrap_or_default();
+            self.play_history = db.get_play_history(30).unwrap_or_default();
             self.insights = db.get_insights().ok();
             cx.notify();
         }
@@ -2310,7 +3131,64 @@ impl PlayerStore {
         rule.genre_contains = if g.is_empty() { None } else { Some(g.to_string()) };
         rule.artist_contains = if a.is_empty() { None } else { Some(a.to_string()) };
         self.smart_builder_open = false;
-        self.create_smart_playlist_preset(&final_name, rule, cx);
+        if let Some(edit_id) = self.editing_smart_playlist_id.take() {
+            if let Some(db) = &self.db
+                && db
+                    .update_smart_playlist(&edit_id, &final_name, &rule.to_value())
+                    .is_ok()
+            {
+                self.playlists = db.list_playlists().unwrap_or_default();
+                self.selected_playlist_id = Some(edit_id);
+                self.set_toast(
+                    if self.is_vi {
+                        format!("Đã cập nhật Smart Playlist \"{final_name}\"")
+                    } else {
+                        format!("Updated Smart Playlist \"{final_name}\"")
+                    },
+                    false,
+                );
+                cx.notify();
+            }
+        } else {
+            self.create_smart_playlist_preset(&final_name, rule, cx);
+        }
+    }
+
+    pub fn rename_playlist(&mut self, playlist_id: &str, new_name: &str, cx: &mut Context<Self>) {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(db) = &self.db
+            && db.rename_playlist(playlist_id, trimmed).is_ok()
+        {
+            self.playlists = db.list_playlists().unwrap_or_default();
+            self.renaming_playlist_id = None;
+            self.set_toast(
+                if self.is_vi {
+                    format!("Đã đổi tên danh sách phát thành \"{trimmed}\"")
+                } else {
+                    format!("Renamed playlist to \"{trimmed}\"")
+                },
+                false,
+            );
+            cx.notify();
+        }
+    }
+
+    pub fn begin_edit_smart_playlist(&mut self, pl: &Playlist, cx: &mut Context<Self>) -> (String, String, String) {
+        let rule = pl
+            .smart_rule
+            .as_ref()
+            .and_then(SmartPlaylistRule::from_value)
+            .unwrap_or_default();
+        let genre = rule.genre_contains.clone().unwrap_or_default();
+        let artist = rule.artist_contains.clone().unwrap_or_default();
+        self.smart_draft = rule;
+        self.editing_smart_playlist_id = Some(pl.id.clone());
+        self.smart_builder_open = true;
+        cx.notify();
+        (pl.name.clone(), genre, artist)
     }
 
     pub fn load_external_subtitle_from_path(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -2340,11 +3218,14 @@ impl PlayerStore {
         cx.notify();
     }
 
-    /// Handles Windows Drag & Drop (`ExternalPaths`) of media files, folders, subtitles, and M3U files.
+    /// Handles Windows Drag & Drop (`ExternalPaths`) of media files, ALL folders, subtitles, `.lrc`, and M3U files.
     pub fn handle_dropped_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let classified = classify_dropped_paths(paths);
         if let Some(sub) = classified.subtitle_files.first() {
             self.load_external_subtitle_from_path(sub, cx);
+        }
+        if let Some(lrc) = classified.lrc_files.first() {
+            self.load_external_lrc_from_path(lrc, cx);
         }
         for m3u in &classified.m3u_files {
             if let Ok(raw) = read_allowed_text_file(m3u, &["m3u", "m3u8"], 10 * 1024 * 1024) {
@@ -2353,8 +3234,15 @@ impl PlayerStore {
         }
         if !classified.media_files.is_empty() {
             self.open_cli_media_paths(classified.media_files, cx);
-        } else if let Some(folder) = classified.folders.into_iter().next() {
-            self.scan_folder_path(folder, cx);
+        }
+        if !classified.folders.is_empty() {
+            let mut iter = classified.folders.into_iter();
+            if self.scanning {
+                self.pending_scan_folders.extend(iter);
+            } else if let Some(first) = iter.next() {
+                self.pending_scan_folders.extend(iter);
+                self.scan_folder_path(first, cx);
+            }
         }
     }
 
@@ -2510,11 +3398,20 @@ impl PlayerStore {
                             cur.artwork_path = Some(art_path.clone());
                             cur.dominant_color = dom;
                             cur.accent_color = acc;
+                            if let Some(old) = s.current_art.take() {
+                                s.retired_ui_images.push(old);
+                            }
+                            if let Some(old) = s.cinema_poster.take() {
+                                s.retired_ui_images.push(old);
+                            }
                             let (img, vinyl) = load_art_pair_from_path(&art_path);
                             s.current_art = img.clone();
                             s.current_art_vinyl = vinyl;
                             s.cinema_poster = img;
                             s.sync_smtc_metadata();
+                        }
+                        if let Some(old_thumb) = s.art_thumb_cache.remove(&mid) {
+                            s.retired_ui_images.push(old_thumb);
                         }
                         s.toast = Some((
                             if vi {
@@ -2538,14 +3435,14 @@ impl PlayerStore {
         let parsed = parse_m3u_content(content);
         let mut added = 0usize;
         if let Some(db) = &self.db {
-            let existing_urls: HashSet<String> = self
+            let mut existing_urls: HashSet<String> = self
                 .media_items
                 .iter()
                 .filter_map(|m| m.stream_url.clone())
                 .collect();
             let now_ms = chrono::Utc::now().timestamp_millis();
             for entry in parsed {
-                if existing_urls.contains(&entry.url) {
+                if !existing_urls.insert(entry.url.clone()) {
                     continue;
                 }
                 let item = MediaItem {
@@ -2577,7 +3474,7 @@ impl PlayerStore {
                     container: Some("m3u8".into()),
                     audio_tracks: Vec::new(),
                     subtitle_tracks: Vec::new(),
-                    artwork_path: None,
+                    artwork_path: entry.logo,
                     dominant_color: None,
                     accent_color: None,
                     lyrics_path: None,
@@ -2588,7 +3485,6 @@ impl PlayerStore {
                     last_played_at: None,
                     added_at: now_ms,
                     file_mtime: None,
-                    needs_transcode: false,
                 };
                 if db.upsert_media_item(&item).is_ok() {
                     added += 1;
@@ -2699,11 +3595,11 @@ impl PlayerStore {
         if self.auto_watch_folders
             && let Some(db) = self.db.clone()
         {
-            let dirs: Vec<PathBuf> = self
+            let dirs: Vec<(PathBuf, String)> = self
                 .folders
                 .iter()
                 .filter(|f| f.watch_enabled)
-                .map(|f| PathBuf::from(&f.path))
+                .map(|f| (PathBuf::from(&f.path), f.kind.clone()))
                 .collect();
             self.folder_watcher =
                 FolderWatcher::start(dirs, db, self.ffmpeg.clone(), self.cache_dir.clone());
@@ -2727,6 +3623,8 @@ impl PlayerStore {
             return;
         }
         self.scanning = true;
+        let (prog_tx, prog_rx) = mpsc::channel();
+        self.scan_progress_rx = Some(prog_rx);
         let ffmpeg = self.ffmpeg.clone();
         let cache = self.cache_dir.clone();
         let rt = self.rt.clone();
@@ -2739,23 +3637,16 @@ impl PlayerStore {
                     let path_str = folder.to_string_lossy().into_owned();
                     let _ = db.add_folder(&path_str, "mixed")?;
                     let ff_guard = ffmpeg.read().map_err(|e| e.to_string())?;
-                    let mut total = 0usize;
-                    let _ = scan_folder_with_progress(
-                        &folder,
-                        "mixed",
-                        &db,
-                        &ff_guard,
-                        &cache,
-                        |ev| {
-                            total = ev.added_or_updated;
-                        },
-                    );
-                    Ok(total)
+                    scan_folder_with_progress(&folder, "mixed", &db, &ff_guard, &cache, |ev| {
+                        let _ = prog_tx.send(ev);
+                    })
                 })
                 .await;
 
             let _ = this.update(cx, |s, cx| {
                 s.scanning = false;
+                s.scan_progress = None;
+                s.scan_progress_rx = None;
                 if let Some(db) = &s.db {
                     s.media_items = db.get_all_media(None).unwrap_or_default();
                     s.folders = db.list_folders().unwrap_or_default();
@@ -2773,19 +3664,23 @@ impl PlayerStore {
                 s.restart_folder_watcher();
                 match res {
                     Ok(Ok(n)) => {
-                        s.toast = Some((
+                        s.set_toast(
                             if vi {
                                 format!("Quét xong thư mục · cập nhật {n} tệp media")
                             } else {
                                 format!("Folder scan complete · updated {n} media file(s)")
                             },
                             false,
-                        ));
+                        );
                     }
-                    Ok(Err(e)) => s.toast = Some((e, true)),
-                    Err(e) => s.toast = Some((e.to_string(), true)),
+                    Ok(Err(e)) => s.set_toast(e, true),
+                    Err(e) => s.set_toast(e.to_string(), true),
                 }
-                cx.notify();
+                if let Some(next_folder) = s.pending_scan_folders.pop() {
+                    s.scan_folder_path(next_folder, cx);
+                } else {
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -2904,12 +3799,16 @@ impl PlayerStore {
                 self.stream_loaded = false;
                 self.audio_engine.stop();
                 self.video_engine.clear_surface();
+                self.retire_current_ui_images();
                 self.current_item = None;
-                self.current_art = None;
                 self.current_art_vinyl = None;
-                self.cinema_poster = None;
                 self.position_ms = 0;
                 self.sync_smtc_playback();
+            }
+            for rid in &removed_ids {
+                if let Some(old_thumb) = self.art_thumb_cache.remove(rid) {
+                    self.retired_ui_images.push(old_thumb);
+                }
             }
             self.folders = db.list_folders().unwrap_or_default();
             self.media_items = db.get_all_media(None).unwrap_or_default();
@@ -2975,6 +3874,40 @@ impl PlayerStore {
         }
         self.persist_preferences();
         cx.notify();
+    }
+
+    /// Background startup check: silently notifies user via toast only when a newer release exists.
+    pub fn trigger_silent_update_check(&mut self, cx: &mut Context<Self>) {
+        if self.update_busy {
+            return;
+        }
+        let vi = self.is_vi;
+        let rt = self.rt.clone();
+        cx.spawn(async move |this, cx| {
+            let res = rt
+                .spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    check_for_updates(APP_VERSION).await
+                })
+                .await;
+            if let Ok(Ok(info)) = res
+                && info.available
+            {
+                let _ = this.update(cx, |s, cx| {
+                    let ver = info.latest_version.as_deref().unwrap_or("?");
+                    let msg = if vi {
+                        format!("Có bản cập nhật mới v{ver} — mở Cài đặt để nâng cấp (Ed25519)")
+                    } else {
+                        format!("Update v{ver} available — open Settings to upgrade (Ed25519)")
+                    };
+                    s.update_status = Some(msg.clone());
+                    s.update_check = Some(info);
+                    s.set_toast(msg, false);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn trigger_update_check(&mut self, cx: &mut Context<Self>) {
@@ -3056,12 +3989,14 @@ impl PlayerStore {
                 s.update_busy = false;
                 match res {
                     Ok(Ok(true)) => {
+                        s.flush_listening_session(false);
                         s.audio_engine.stop();
                         s.video_engine.stop();
+                        s.pending_quit_for_update = true;
                         s.update_status = Some(if vi {
-                            "Đã khởi chạy bộ cài cập nhật!".into()
+                            "Đã khởi chạy bộ cài cập nhật — đang thoát MinPlayer...".into()
                         } else {
-                            "Update installer launched!".into()
+                            "Update installer launched — exiting MinPlayer cleanly...".into()
                         });
                     }
                     Ok(Ok(false)) => {
@@ -3086,11 +4021,21 @@ impl PlayerStore {
     pub fn sync_window_backdrop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.backdrop_status =
             minstudio_gpui::apply_window_backdrop(self.theme_mode, self.backdrop_pref, window);
+        self.backdrop_revision = self.backdrop_revision.wrapping_add(1);
         let t = self.theme();
         minstudio_gpui::apply_gpui_theme(&t, Some(window), cx);
         self.persist_preferences();
         cx.notify();
     }
+}
+
+fn load_small_thumb_from_path(path: &str) -> Option<Arc<RenderImage>> {
+    let dyn_img = image::open(path).ok()?;
+    let thumb = dyn_img
+        .resize_to_fill(48, 48, image::imageops::FilterType::Triangle)
+        .to_rgba8();
+    let (w, h) = thumb.dimensions();
+    rgba_to_render_image(w, h, thumb.into_raw())
 }
 
 fn load_art_pair_from_path(path: &str) -> (Option<Arc<RenderImage>>, Option<VinylArtBuffer>) {
@@ -3118,9 +4063,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_7_tabs_and_6_eq_presets_present() {
+    fn all_7_tabs_and_9_eq_presets_present() {
         assert_eq!(PlayerTab::ALL.len(), 7);
-        assert_eq!(EqPreset::ALL.len(), 6);
+        assert_eq!(EqPreset::ALL.len(), 9);
         assert_eq!(EQ_FREQUENCIES.len(), 10);
     }
 
@@ -3168,8 +4113,12 @@ mod tests {
             eq_preset: EqPreset::DeepBass,
             eq_gains_db: [20.0; 10],
             eq_preamp_db: -30.0,
+            stereo_balance: 3.0,
+            night_mode: true,
+            crossfade_secs: 25,
             custom_ffmpeg_path: Some(r"C:\ffmpeg\bin\ffmpeg.exe".into()),
             cinema_quality: CinemaQuality::FullHd1080,
+            cinema_aspect: CinemaAspectRatio::Ratio21_9,
             subtitle_style: SubtitleStyleConfig {
                 font_size_px: 80.0,
                 bg_opacity: 5.0,
@@ -3178,8 +4127,15 @@ mod tests {
             },
             tmdb_api_key: Some("demo_tmdb_key".into()),
             auto_watch_folders: false,
+            minimize_to_tray: true,
         };
         let parsed = AppPreferences::from_json(&prefs.to_json());
+        assert!((parsed.volume - 2.0).abs() < 1e-5);
+        assert!((parsed.stereo_balance - 1.0).abs() < 1e-5);
+        assert!(parsed.night_mode);
+        assert_eq!(parsed.crossfade_secs, 12);
+        assert_eq!(parsed.cinema_aspect, CinemaAspectRatio::Ratio21_9);
+        assert!(parsed.minimize_to_tray);
         assert_eq!(parsed.cinema_quality, CinemaQuality::FullHd1080);
         assert!((parsed.subtitle_style.font_size_px - 28.0).abs() < 1e-5);
         assert!((parsed.subtitle_style.bg_opacity - 0.96).abs() < 1e-5);
@@ -3221,10 +4177,12 @@ mod tests {
         std::fs::create_dir_all(&sub_dir).unwrap();
         let mp3 = tmp.join("track.mp3");
         let srt = tmp.join("movie.srt");
+        let lrc = tmp.join("track.lrc");
         let m3u = tmp.join("radio.m3u8");
         let txt = tmp.join("readme.txt");
         std::fs::write(&mp3, b"x").unwrap();
         std::fs::write(&srt, b"x").unwrap();
+        std::fs::write(&lrc, b"x").unwrap();
         std::fs::write(&m3u, b"x").unwrap();
         std::fs::write(&txt, b"x").unwrap();
 
@@ -3232,13 +4190,17 @@ mod tests {
             sub_dir.clone(),
             mp3.clone(),
             srt.clone(),
+            lrc.clone(),
             m3u.clone(),
             txt,
         ]);
         assert_eq!(summary.folders, vec![sub_dir]);
         assert_eq!(summary.media_files, vec![mp3]);
         assert_eq!(summary.subtitle_files, vec![srt]);
+        assert_eq!(summary.lrc_files, vec![lrc]);
         assert_eq!(summary.m3u_files, vec![m3u]);
+        assert!(is_likely_video_stream("https://tv.example/live.m3u8", None));
+        assert!(!is_likely_video_stream("https://radio.example/stream.mp3", Some("Lo-Fi")));
         assert_eq!(EqPreset::Custom.label(), "Custom");
 
         let _ = std::fs::remove_dir_all(&tmp);

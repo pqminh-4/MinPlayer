@@ -9,34 +9,53 @@ use gpui_kit::{Div, ObjectFit, ParentElement, RenderImage, Styled, StyledImage, 
 use minstudio_tokens::AppId;
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "all-logos")]
 const LOGO_MINSTUDIO: &[u8] = include_bytes!("../../../assets/logos-v2/minstudio.png");
+#[cfg(feature = "all-logos")]
 const LOGO_MIN2FA: &[u8] = include_bytes!("../../../assets/logos-v2/min2fa.png");
+#[cfg(feature = "all-logos")]
 const LOGO_MINKEY: &[u8] = include_bytes!("../../../assets/logos-v2/minkey.png");
+#[cfg(feature = "all-logos")]
 const LOGO_MINVIEWER: &[u8] = include_bytes!("../../../assets/logos-v2/minviewer.png");
 const LOGO_MINPLAYER: &[u8] = include_bytes!("../../../assets/logos-v2/minplayer.png");
+#[cfg(feature = "all-logos")]
 const LOGO_MINDOWNLOADER: &[u8] = include_bytes!("../../../assets/logos-v2/mindownloader.png");
+#[cfg(feature = "all-logos")]
 const LOGO_MINCAPTURE: &[u8] = include_bytes!("../../../assets/logos-v2/mincapture.png");
+#[cfg(feature = "all-logos")]
 const LOGO_MINPDF: &[u8] = include_bytes!("../../../assets/logos-v2/minpdf.png");
+#[cfg(feature = "all-logos")]
 const LOGO_MINCLEAN: &[u8] = include_bytes!("../../../assets/logos-v2/minclean.png");
+#[cfg(feature = "all-logos")]
 const LOGO_MINDROP: &[u8] = include_bytes!("../../../assets/logos-v2/mindrop.png");
+#[cfg(feature = "all-logos")]
 const LOGO_MINIMAGE: &[u8] = include_bytes!("../../../assets/logos-v2/minimage.png");
+#[cfg(feature = "all-logos")]
 const LOGO_MINPACK: &[u8] = include_bytes!("../../../assets/logos-v2/minpack.png");
 
 /// Returns the raw embedded PNG bytes for the official MinLogo v2.0 icon of `app`.
 pub const fn app_logo_png_bytes(app: AppId) -> &'static [u8] {
-    match app {
-        AppId::MinStudio => LOGO_MINSTUDIO,
-        AppId::Min2Fa => LOGO_MIN2FA,
-        AppId::MinKey => LOGO_MINKEY,
-        AppId::MinViewer => LOGO_MINVIEWER,
-        AppId::MinPlayer => LOGO_MINPLAYER,
-        AppId::MinDownloader => LOGO_MINDOWNLOADER,
-        AppId::MinCapture => LOGO_MINCAPTURE,
-        AppId::MinPdf => LOGO_MINPDF,
-        AppId::MinClean => LOGO_MINCLEAN,
-        AppId::MinDrop => LOGO_MINDROP,
-        AppId::MinImage => LOGO_MINIMAGE,
-        AppId::MinPack => LOGO_MINPACK,
+    #[cfg(feature = "all-logos")]
+    {
+        match app {
+            AppId::MinStudio => LOGO_MINSTUDIO,
+            AppId::Min2Fa => LOGO_MIN2FA,
+            AppId::MinKey => LOGO_MINKEY,
+            AppId::MinViewer => LOGO_MINVIEWER,
+            AppId::MinPlayer => LOGO_MINPLAYER,
+            AppId::MinDownloader => LOGO_MINDOWNLOADER,
+            AppId::MinCapture => LOGO_MINCAPTURE,
+            AppId::MinPdf => LOGO_MINPDF,
+            AppId::MinClean => LOGO_MINCLEAN,
+            AppId::MinDrop => LOGO_MINDROP,
+            AppId::MinImage => LOGO_MINIMAGE,
+            AppId::MinPack => LOGO_MINPACK,
+        }
+    }
+    #[cfg(not(feature = "all-logos"))]
+    {
+        let _ = app;
+        LOGO_MINPLAYER
     }
 }
 

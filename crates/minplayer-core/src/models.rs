@@ -65,7 +65,6 @@ pub struct MediaItem {
     pub last_played_at: Option<i64>,
     pub added_at: i64,
     pub file_mtime: Option<i64>,
-    pub needs_transcode: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,7 +149,7 @@ pub struct ScanProgressEvent {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoryboardInfo {
-    pub sprite_url: String,
+    pub sprite_path: String,
     pub interval_sec: f64,
     pub columns: u32,
     pub rows: u32,

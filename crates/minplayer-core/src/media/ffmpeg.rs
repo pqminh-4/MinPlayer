@@ -1,7 +1,9 @@
 use crate::models::{AudioTrackInfo, StoryboardInfo, SubtitleTrackInfo};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -352,71 +354,6 @@ impl FfmpegToolkit {
         Some(res)
     }
 
-    /// Find the nearest true video keyframe PTS <= target_sec so both video and audio start at the
-    /// exact same keyframe boundary (0ms seek jump & 0ms subtitle/timeline offset).
-    /// NOTE: `-skip_frame nokey` only affects decoded frames (`-show_frames`), NOT demuxed packets,
-    /// so we inspect `packet=pts_time,flags` and explicitly filter packets containing `K`.
-    pub fn probe_keyframe_before(&self, path: &Path, target_sec: f64) -> Option<f64> {
-        if !self.available || target_sec <= 0.1 {
-            return Some(0.0);
-        }
-
-        // Adaptive lookback: 12s covers 99% of movies (~75ms even on 5.6 GB MKVs); expand to 40s for ultra-long GOPs.
-        for lookback in [12.0_f64, 40.0_f64] {
-            let window_start = (target_sec - lookback).max(0.0);
-            let interval = format!("{:.3}%{:.3}", window_start, target_sec + 0.05);
-
-            let mut cmd = Command::new(&self.ffprobe_bin);
-            cmd.args([
-                "-v",
-                "quiet",
-                "-select_streams",
-                "V:0",
-                "-show_entries",
-                "packet=pts_time,flags",
-                "-read_intervals",
-                &interval,
-                "-of",
-                "csv=p=0",
-            ])
-            .arg(path);
-            #[cfg(target_os = "windows")]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-
-            let Ok(output) = cmd.output() else {
-                return None;
-            };
-            if !output.status.success() {
-                return None;
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let mut best: Option<f64> = None;
-            for line in stdout.lines() {
-                let mut parts = line.trim().split(',');
-                let Some(pts_str) = parts.next() else {
-                    continue;
-                };
-                let Some(flags_str) = parts.next() else {
-                    continue;
-                };
-                if !flags_str.contains('K') {
-                    continue;
-                }
-                if let Ok(pts) = pts_str.trim().parse::<f64>()
-                    && pts.is_finite() && pts <= target_sec + 0.05 {
-                        best = Some(best.map_or(pts, |cur| cur.max(pts)));
-                    }
-            }
-            if best.is_some() {
-                return best;
-            }
-            if window_start <= 0.001 {
-                return Some(0.0);
-            }
-        }
-        None
-    }
-
     pub fn extract_video_poster(&self, video_path: &Path, output_jpg: &Path, duration_ms: i64) -> bool {
         if !self.available {
             return false;
@@ -460,6 +397,7 @@ impl FfmpegToolkit {
         media_path: &Path,
         stream_index: usize,
         output_vtt: &Path,
+        cancel: Option<&AtomicBool>,
     ) -> Result<String, String> {
         if !self.available {
             return Err("FFmpeg is not available".into());
@@ -481,17 +419,34 @@ impl FfmpegToolkit {
                     "-f",
                     "webvtt",
                 ])
-                .arg(&tmp_vtt);
+                .arg(&tmp_vtt)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
             #[cfg(target_os = "windows")]
             cmd.creation_flags(BACKGROUND_FFMPEG_FLAGS);
 
-            let out = cmd.output().map_err(|e| e.to_string())?;
-            if !out.status.success() {
+            let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+            let status = loop {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&tmp_vtt);
+                    return Err("Cancelled".into());
+                }
+                match child.try_wait().map_err(|e| e.to_string())? {
+                    Some(st) => break st,
+                    None => std::thread::sleep(Duration::from_millis(35)),
+                }
+            };
+            if !status.success() {
+                let mut err_buf = String::new();
+                if let Some(mut se) = child.stderr.take() {
+                    use std::io::Read;
+                    let _ = se.read_to_string(&mut err_buf);
+                }
                 let _ = std::fs::remove_file(&tmp_vtt);
-                return Err(format!(
-                    "Subtitle extract failed: {}",
-                    String::from_utf8_lossy(&out.stderr)
-                ));
+                return Err(format!("Subtitle extract failed: {err_buf}"));
             }
             if std::fs::rename(&tmp_vtt, output_vtt).is_err() {
                 // Another concurrent request may have placed output_vtt first; clean up our temp file
@@ -507,24 +462,24 @@ impl FfmpegToolkit {
         media_id: &str,
         cache_dir: &Path,
         duration_ms: i64,
-        base_url: &str,
-        token: &str,
+        max_frames: u32,
+        cancel: Option<&AtomicBool>,
     ) -> Result<StoryboardInfo, String> {
         if !self.available {
             return Err("FFmpeg is not available".into());
         }
         let sprite_dir = cache_dir.join("storyboards");
         std::fs::create_dir_all(&sprite_dir).map_err(|e| e.to_string())?;
-        let sprite_path = sprite_dir.join(format!("{media_id}.jpg"));
 
         let dur_sec = (duration_ms as f64 / 1000.0).max(1.0);
-        let columns = 5u32;
-        let rows = 5u32;
-        let total_frames = (columns * rows).min((dur_sec.ceil() as u32).max(1));
+        let requested = max_frames.clamp(1, 25);
+        let total_frames = requested.min((dur_sec.ceil() as u32).max(1));
+        let columns = total_frames.clamp(1, 6);
+        let actual_rows = total_frames.div_ceil(columns).max(1);
         let interval_sec = (dur_sec / total_frames as f64).max(1.0);
         let frame_width = 160u32;
         let frame_height = 90u32;
-        let actual_rows = total_frames.div_ceil(columns).max(1);
+        let sprite_path = Self::storyboard_file_path_for(cache_dir, media_id, total_frames);
 
         if !sprite_path.exists() {
             let mut sheet = image::RgbImage::new(columns * frame_width, actual_rows * frame_height);
@@ -534,6 +489,10 @@ impl FfmpegToolkit {
             let mut extracted_any = false;
 
             for idx in 0..total_frames {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                    let _ = std::fs::remove_dir_all(&tmp_frame_dir);
+                    return Err("Cancelled".into());
+                }
                 let ts = (idx as f64 * interval_sec + interval_sec * 0.25).min((dur_sec - 0.5).max(0.0));
                 let frame_file = tmp_frame_dir.join(format!("f_{idx}.jpg"));
                 let mut cmd = Command::new(&self.ffmpeg_bin);
@@ -556,26 +515,45 @@ impl FfmpegToolkit {
                     "-q:v",
                     "6",
                 ])
-                .arg(&frame_file);
+                .arg(&frame_file)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
                 #[cfg(target_os = "windows")]
                 cmd.creation_flags(BACKGROUND_FFMPEG_FLAGS);
 
-                if cmd.output().map(|o| o.status.success()).unwrap_or(false)
-                    && let Ok(img) = image::open(&frame_file) {
-                        let rgb = img.to_rgb8();
-                        let col = idx % columns;
-                        let row = idx / columns;
-                        let ox = col * frame_width;
-                        let oy = row * frame_height;
-                        let copy_w = rgb.width().min(frame_width);
-                        let copy_h = rgb.height().min(frame_height);
-                        for y in 0..copy_h {
-                            for x in 0..copy_w {
-                                sheet.put_pixel(ox + x, oy + y, *rgb.get_pixel(x, y));
-                            }
+                let ok = match cmd.spawn() {
+                    Ok(mut child) => loop {
+                        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            let _ = std::fs::remove_dir_all(&tmp_frame_dir);
+                            return Err("Cancelled".into());
                         }
-                        extracted_any = true;
+                        match child.try_wait() {
+                            Ok(Some(st)) => break st.success(),
+                            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                            Err(_) => break false,
+                        }
+                    },
+                    Err(_) => false,
+                };
+
+                if ok && let Ok(img) = image::open(&frame_file) {
+                    let rgb = img.to_rgb8();
+                    let col = idx % columns;
+                    let row = idx / columns;
+                    let ox = col * frame_width;
+                    let oy = row * frame_height;
+                    let copy_w = rgb.width().min(frame_width);
+                    let copy_h = rgb.height().min(frame_height);
+                    for y in 0..copy_h {
+                        for x in 0..copy_w {
+                            sheet.put_pixel(ox + x, oy + y, *rgb.get_pixel(x, y));
+                        }
                     }
+                    extracted_any = true;
+                }
             }
 
             let _ = std::fs::remove_dir_all(&tmp_frame_dir);
@@ -596,7 +574,7 @@ impl FfmpegToolkit {
         }
 
         Ok(StoryboardInfo {
-            sprite_url: format!("{base_url}/api/media/storyboard-img/{media_id}?token={token}"),
+            sprite_path: sprite_path.to_string_lossy().to_string(),
             interval_sec,
             columns,
             rows: actual_rows,
@@ -606,8 +584,10 @@ impl FfmpegToolkit {
         })
     }
 
-    pub fn storyboard_file_path(cache_dir: &Path, media_id: &str) -> PathBuf {
-        cache_dir.join("storyboards").join(format!("{media_id}.jpg"))
+    pub fn storyboard_file_path_for(cache_dir: &Path, media_id: &str, frames: u32) -> PathBuf {
+        cache_dir
+            .join("storyboards")
+            .join(format!("{media_id}_{frames}f.jpg"))
     }
 }
 
@@ -705,59 +685,22 @@ mod tests {
         assert!(poster_path.is_file());
 
         let sb = tk
-            .generate_storyboard(&mkv_path, "synth1", &tmp, probed.duration_ms, "http://local", "tok")
+            .generate_storyboard(&mkv_path, "synth1", &tmp, probed.duration_ms, 6, None)
             .expect("generate storyboard on synthetic MKV");
         assert!(sb.total_frames >= 1);
-        assert!(FfmpegToolkit::storyboard_file_path(&tmp, "synth1").is_file());
+        assert!(Path::new(&sb.sprite_path).is_file());
 
         let vtt_path = tmp.join("sub.vtt");
         let vtt = tk
-            .extract_embedded_subtitle(&mkv_path, probed.subtitle_tracks[0].stream_index, &vtt_path)
+            .extract_embedded_subtitle(
+                &mkv_path,
+                probed.subtitle_tracks[0].stream_index,
+                &vtt_path,
+                None,
+            )
             .expect("extract embedded subtitle");
         assert!(vtt.contains("Synthetic MinPlayer Subtitle"));
 
-        let kf = tk
-            .probe_keyframe_before(&mkv_path, 2.2)
-            .expect("probe keyframe on synthetic MKV");
-        assert!((0.0..=2.25).contains(&kf));
-
         let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn test_probe_keyframe_before_returns_true_keyframe_on_real_video() {
-        let tk = FfmpegToolkit::detect(None);
-        if !tk.available {
-            return;
-        }
-        let sample = std::env::var("MINPLAYER_TEST_VIDEO")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("../../video_test.mkv"));
-        if !sample.exists() {
-            return;
-        }
-        let kf_3600 = tk
-            .probe_keyframe_before(&sample, 3600.0)
-            .expect("should find keyframe before 3600s");
-        assert!(
-            (kf_3600 - 3597.533).abs() < 0.05,
-            "expected keyframe ~3597.533s, got {kf_3600:.3}s"
-        );
-
-        let kf_6588 = tk
-            .probe_keyframe_before(&sample, 6588.081)
-            .expect("should find keyframe before 6588.081s");
-        assert!(
-            (kf_6588 - 6586.0).abs() < 0.05,
-            "expected keyframe ~6586.000s, got {kf_6588:.3}s"
-        );
-
-        let kf_10800 = tk
-            .probe_keyframe_before(&sample, 10800.0)
-            .expect("should find keyframe before 10800s");
-        assert!(
-            (kf_10800 - 10798.633).abs() < 0.05,
-            "expected keyframe ~10798.633s, got {kf_10800:.3}s"
-        );
     }
 }

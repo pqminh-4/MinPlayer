@@ -245,12 +245,62 @@ fn codec_from_lofty_file_type(ft: FileType) -> Option<String> {
     }
 }
 
-pub fn index_single_file(
-    path: &Path,
-    ffmpeg: &FfmpegToolkit,
-    cache_dir: &Path,
-) -> Option<MediaItem> {
-    index_single_file_with_id(path, ffmpeg, cache_dir, None)
+fn detect_image_ext(data: &[u8]) -> &'static str {
+    if data.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "png"
+    } else if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        "jpg"
+    }
+}
+
+/// Computes the effective modification timestamp considering both the media file and any
+/// matching sidecar `.lrc` / subtitle / folder artwork files so rescanning detects sidecar updates.
+fn effective_media_mtime(path: &Path) -> i64 {
+    let file_mtime = |p: &Path| -> i64 {
+        std::fs::metadata(p)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    };
+    let mut best = file_mtime(path);
+    let lrc = path.with_extension("lrc");
+    if lrc.is_file() {
+        best = best.max(file_mtime(&lrc));
+    }
+    if let (Some(parent), Some(stem)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) {
+        let stem_low = stem.to_lowercase();
+        if let Ok(entries) = std::fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                if SUB_EXTS.contains(&ext.as_str()) {
+                    let fname = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_lowercase();
+                    if fname == stem_low || fname.starts_with(&format!("{stem_low}.")) {
+                        best = best.max(file_mtime(&p));
+                    }
+                }
+            }
+        }
+        if let Some(art) = find_folder_artwork(parent) {
+            best = best.max(file_mtime(&art));
+        }
+    }
+    best
 }
 
 pub fn index_single_file_with_id(
@@ -263,11 +313,7 @@ pub fn index_single_file_with_id(
     let media_type = classify_extension(&ext)?;
     let meta = std::fs::metadata(path).ok()?;
     let file_size = meta.len() as i64;
-    let file_mtime = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64);
+    let file_mtime = Some(effective_media_mtime(path)).filter(|&t| t > 0);
 
     let stem = path
         .file_stem()
@@ -329,7 +375,8 @@ pub fn index_single_file_with_id(
                 disc_number = tag.disk().map(|n| n as i32);
 
                 if let Some(pic) = tag.pictures().first() {
-                    let art_file = art_dir.join(format!("{id}.jpg"));
+                    let art_ext = detect_image_ext(pic.data());
+                    let art_file = art_dir.join(format!("{id}.{art_ext}"));
                     if std::fs::write(&art_file, pic.data()).is_ok() {
                         artwork_path = Some(art_file.to_string_lossy().to_string());
                     }
@@ -431,8 +478,6 @@ pub fn index_single_file_with_id(
         .map(extract_dominant_colors)
         .unwrap_or((None, None));
 
-    let needs_transcode = false;
-
     Some(MediaItem {
         id,
         file_path: Some(path.to_string_lossy().to_string()),
@@ -473,7 +518,6 @@ pub fn index_single_file_with_id(
         last_played_at: None,
         added_at: Utc::now().timestamp_millis(),
         file_mtime,
-        needs_transcode,
     })
 }
 
@@ -513,12 +557,7 @@ where
 
         scanned += 1;
         let path_str = path.to_string_lossy().to_string();
-        let current_mtime = std::fs::metadata(path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        let current_mtime = effective_media_mtime(path);
 
         if existing_mtimes.get(&path_str).copied() == Some(current_mtime) && current_mtime > 0 {
             continue;

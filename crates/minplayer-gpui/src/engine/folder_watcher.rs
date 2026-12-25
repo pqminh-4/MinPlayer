@@ -52,7 +52,7 @@ pub struct FolderWatcher {
     _watcher: Option<RecommendedWatcher>,
     worker: Option<JoinHandle<()>>,
     update_rx: Receiver<WatcherUpdate>,
-    watched_paths: Vec<PathBuf>,
+    watched_roots: Vec<(PathBuf, String)>,
 }
 
 impl Drop for FolderWatcher {
@@ -69,30 +69,39 @@ impl FolderWatcher {
             _watcher: None,
             worker: None,
             update_rx: rx,
-            watched_paths: Vec::new(),
+            watched_roots: Vec::new(),
         }
     }
 
     pub fn start(
-        folders: Vec<PathBuf>,
+        folders: Vec<(PathBuf, String)>,
         db: Database,
         ffmpeg: Arc<RwLock<FfmpegToolkit>>,
         cache_dir: PathBuf,
     ) -> Self {
-        let valid_folders: Vec<PathBuf> = folders.into_iter().filter(|p| p.is_dir()).collect();
+        let valid_folders: Vec<(PathBuf, String)> =
+            folders.into_iter().filter(|(p, _)| p.is_dir()).collect();
         if valid_folders.is_empty() {
             return Self::new_inactive();
         }
 
-        let (raw_tx, raw_rx) = mpsc::channel::<PathBuf>();
+        let (raw_tx, raw_rx) = mpsc::channel::<(PathBuf, bool)>();
         let (update_tx, update_rx) = mpsc::channel::<WatcherUpdate>();
         let stop_flag = Arc::new(AtomicBool::new(false));
 
         let mut watcher = match notify::recommended_watcher(move |res: Result<Event, _>| {
             if let Ok(ev) = res {
+                let maybe_dir_change = matches!(
+                    ev.kind,
+                    notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                );
                 for path in ev.paths {
-                    if classify_watched_path(&path) != WatchedFileKind::Ignored {
-                        let _ = raw_tx.send(path);
+                    let kind = classify_watched_path(&path);
+                    if kind != WatchedFileKind::Ignored {
+                        let _ = raw_tx.send((path, false));
+                    } else if maybe_dir_change && path.extension().is_none() {
+                        // A directory may have been deleted or renamed -> schedule prune pass
+                        let _ = raw_tx.send((path, true));
                     }
                 }
             }
@@ -101,21 +110,22 @@ impl FolderWatcher {
             Err(_) => return Self::new_inactive(),
         };
 
-        let mut active_paths = Vec::new();
-        for dir in valid_folders {
+        let mut active_roots = Vec::new();
+        for (dir, kind) in valid_folders {
             if watcher.watch(&dir, RecursiveMode::Recursive).is_ok() {
-                active_paths.push(dir);
+                active_roots.push((dir, kind));
             }
         }
-        if active_paths.is_empty() {
+        if active_roots.is_empty() {
             return Self::new_inactive();
         }
 
         let stop_bg = stop_flag.clone();
+        let roots_bg = active_roots.clone();
         let worker = std::thread::Builder::new()
             .name("minplayer-folder-watcher".into())
             .spawn(move || {
-                run_debounce_worker(raw_rx, update_tx, db, ffmpeg, cache_dir, stop_bg);
+                run_debounce_worker(raw_rx, update_tx, db, ffmpeg, cache_dir, roots_bg, stop_bg);
             })
             .ok();
 
@@ -124,16 +134,16 @@ impl FolderWatcher {
             _watcher: Some(watcher),
             worker,
             update_rx,
-            watched_paths: active_paths,
+            watched_roots: active_roots,
         }
     }
 
     pub fn is_active(&self) -> bool {
-        self._watcher.is_some() && !self.watched_paths.is_empty()
+        self._watcher.is_some() && !self.watched_roots.is_empty()
     }
 
     pub fn watched_count(&self) -> usize {
-        self.watched_paths.len()
+        self.watched_roots.len()
     }
 
     pub fn drain_updates(&self) -> Vec<WatcherUpdate> {
@@ -154,20 +164,26 @@ impl FolderWatcher {
 }
 
 fn run_debounce_worker(
-    raw_rx: Receiver<PathBuf>,
+    raw_rx: Receiver<(PathBuf, bool)>,
     update_tx: Sender<WatcherUpdate>,
     db: Database,
     ffmpeg: Arc<RwLock<FfmpegToolkit>>,
     cache_dir: PathBuf,
+    watched_roots: Vec<(PathBuf, String)>,
     stop: Arc<AtomicBool>,
 ) {
     let mut pending = HashSet::<PathBuf>::new();
+    let mut needs_prune = false;
     let mut last_event_at: Option<Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
         match raw_rx.recv_timeout(Duration::from_millis(250)) {
-            Ok(p) => {
-                pending.insert(p);
+            Ok((p, is_dir_prune)) => {
+                if is_dir_prune {
+                    needs_prune = true;
+                } else {
+                    pending.insert(p);
+                }
                 last_event_at = Some(Instant::now());
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -176,11 +192,25 @@ fn run_debounce_worker(
 
         if let Some(last) = last_event_at
             && last.elapsed() >= Duration::from_millis(1400)
-            && !pending.is_empty()
+            && (!pending.is_empty() || needs_prune)
         {
             let batch: Vec<PathBuf> = pending.drain().collect();
+            let do_prune = needs_prune;
+            needs_prune = false;
             last_event_at = None;
-            let update = process_changed_paths(&batch, &db, &ffmpeg, &cache_dir);
+            let mut update =
+                process_changed_paths_with_roots(&batch, &watched_roots, &db, &ffmpeg, &cache_dir);
+            if do_prune {
+                for (root, _) in &watched_roots {
+                    let root_str = root.to_string_lossy().to_string();
+                    if let Ok(pruned) = db.prune_missing_files_in_folder(&root_str) {
+                        for (mid, art) in pruned {
+                            cleanup_cached_media_files(&cache_dir, &mid, art.as_deref());
+                            update.removed += 1;
+                        }
+                    }
+                }
+            }
             if update.added_or_updated > 0 || update.removed > 0 {
                 let _ = update_tx.send(update);
             }
@@ -188,8 +218,42 @@ fn run_debounce_worker(
     }
 }
 
+fn allows_media_type(path: &Path, roots: &[(PathBuf, String)]) -> bool {
+    if roots.is_empty() {
+        return true;
+    }
+    let Some(mt) = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .and_then(classify_extension)
+    else {
+        return false;
+    };
+    let matched_kind = roots
+        .iter()
+        .find(|(root, _)| path.starts_with(root))
+        .map(|(_, k)| k.as_str())
+        .unwrap_or("mixed");
+    match matched_kind {
+        "music" => mt == "audio",
+        "video" => mt == "video",
+        _ => true,
+    }
+}
+
+#[cfg(test)]
 pub fn process_changed_paths(
     paths: &[PathBuf],
+    db: &Database,
+    ffmpeg: &Arc<RwLock<FfmpegToolkit>>,
+    cache_dir: &Path,
+) -> WatcherUpdate {
+    process_changed_paths_with_roots(paths, &[], db, ffmpeg, cache_dir)
+}
+
+pub fn process_changed_paths_with_roots(
+    paths: &[PathBuf],
+    watched_roots: &[(PathBuf, String)],
     db: &Database,
     ffmpeg: &Arc<RwLock<FfmpegToolkit>>,
     cache_dir: &Path,
@@ -242,6 +306,9 @@ pub fn process_changed_paths(
     for target in media_targets {
         let path_str = target.to_string_lossy().to_string();
         if target.is_file() {
+            if !allows_media_type(&target, watched_roots) {
+                continue;
+            }
             let existing_id = db.get_media_id_by_path(&path_str).ok().flatten();
             if let Some(item) =
                 index_single_file_with_id(&target, &ff_guard, cache_dir, existing_id.as_deref())

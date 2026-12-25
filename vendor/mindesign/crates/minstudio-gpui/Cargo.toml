@@ -6,6 +6,11 @@ authors = ["Quốc Minh <MinStudio>"]
 license = "MIT"
 description = "MinDesign v4 — Aether Studio Pro Pure Rust GPUI + gpui-component Design System for the MinStudio Ecosystem"
 
+[features]
+default = ["all-logos"]
+# Disable via `default-features = false` in single-app binaries to embed only MinPlayer's logo (~315 KB smaller).
+all-logos = []
+
 [dependencies]
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 minstudio-tokens = { path = "../minstudio-tokens" }

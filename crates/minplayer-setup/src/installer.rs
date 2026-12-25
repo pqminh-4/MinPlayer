@@ -18,7 +18,7 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(not(feature = "embedded-payload"))]
 pub const LATEST_MANIFEST_URL: &str =
     "https://github.com/pqminh-4/MinPlayer/releases/latest/download/latest.json";
-pub const MINISIGN_PUBKEY_B64: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkyMjkzRTE3RUI0QjYyNEEKUldSS1lrdnJGejRwa3MxbnY3eFBMcDhSdHB0RGlYZGpVN2pmS1YzOExTSkNHQ0JKNmJLT1h4WUUK";
+pub const MINISIGN_PUBKEY_B64: &str = include_str!("../../../assets/updater-pubkey.b64");
 
 pub const MEDIA_EXTENSIONS: &[&str] = &[
     ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".mp4", ".mkv", ".webm", ".avi",
@@ -425,7 +425,7 @@ fn apply_windows_personalization(opts: &InstallOptions) -> Result<(), String> {
     let exe_path = find_installed_exe(&install_path);
     let exe_str = exe_path.to_string_lossy().to_string();
 
-    // 1. Desktop Shortcut (.lnk)
+    // 1. Desktop & Start Menu Shortcuts (.lnk)
     if let Some(desktop) = dirs::desktop_dir() {
         let lnk = desktop.join("MinPlayer.lnk");
         if opts.create_desktop_shortcut {
@@ -439,8 +439,19 @@ fn apply_windows_personalization(opts: &InstallOptions) -> Result<(), String> {
             cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps_script])
                 .creation_flags(CREATE_NO_WINDOW);
             let _ = cmd.output();
-        } else if lnk.exists() {
-            let _ = std::fs::remove_file(&lnk);
+        } else {
+            if lnk.exists() {
+                let _ = std::fs::remove_file(&lnk);
+            }
+            if let Some(roaming) = dirs::config_dir() {
+                let sm_dir = roaming
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs")
+                    .join("MinPlayer");
+                let _ = std::fs::remove_dir_all(sm_dir);
+            }
         }
     }
 
@@ -490,6 +501,25 @@ fn apply_windows_personalization(opts: &InstallOptions) -> Result<(), String> {
             }
         }
 
+        use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+        unsafe {
+            SHChangeNotify(
+                SHCNE_ASSOCCHANGED as i32,
+                SHCNF_IDLIST,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+    } else {
+        // User opted out of Windows Open With in MinSetup: clear any keys written by inner NSIS
+        let _ = hkcu.delete_subkey_all(r"Software\Classes\Applications\MinPlayer.exe");
+        let _ = hkcu.delete_subkey_all(r"Software\Classes\MinPlayer.MediaFile");
+        for ext in MEDIA_EXTENSIONS {
+            let sub_path = format!(r"Software\Classes\{ext}\OpenWithProgids");
+            if let Ok(ow) = hkcu.open_subkey_with_flags(&sub_path, winreg::enums::KEY_SET_VALUE) {
+                let _ = ow.delete_value("MinPlayer.MediaFile");
+            }
+        }
         use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
         unsafe {
             SHChangeNotify(
@@ -698,6 +728,18 @@ pub async fn execute_clean_uninstall(
             if let Some(desktop) = dirs::desktop_dir() {
                 let _ = std::fs::remove_file(desktop.join("MinPlayer.lnk"));
             }
+            if let Some(roaming) = dirs::config_dir() {
+                let sm_dir = roaming
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Start Menu")
+                    .join("Programs")
+                    .join("MinPlayer");
+                let _ = std::fs::remove_dir_all(sm_dir);
+            }
+            let _ = hkcu.delete_subkey_all(
+                r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MinPlayer",
+            );
             use windows_sys::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
             unsafe {
                 SHChangeNotify(

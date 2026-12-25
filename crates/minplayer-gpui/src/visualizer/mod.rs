@@ -74,6 +74,7 @@ pub struct VjSurface {
     last_style: VisualizerStyle,
     is_compact: bool,
     pub current_image: Option<Arc<RenderImage>>,
+    current_painted: bool,
     retired_images: Vec<Arc<RenderImage>>,
 }
 
@@ -85,6 +86,7 @@ impl VjSurface {
             last_style: VisualizerStyle::Off,
             is_compact,
             current_image: None,
+            current_painted: false,
             retired_images: Vec::new(),
         }
     }
@@ -120,9 +122,12 @@ impl VjSurface {
         }
 
         if cfg.style == VisualizerStyle::Off {
-            if let Some(old) = self.current_image.take() {
+            if let Some(old) = self.current_image.take()
+                && self.current_painted
+            {
                 self.retired_images.push(old);
             }
+            self.current_painted = false;
             return;
         }
 
@@ -250,19 +255,24 @@ impl VjSurface {
             .canvas
             .resolve_to_bgra(ambient_tint, dsp.beat_pulse, bloom_gain, ca_strength);
 
-        if let Some(img) = bgra_to_render_image(self.canvas.width as u32, self.canvas.height as u32, bgra)
-            && let Some(prev) = self.current_image.replace(img)
-        {
-            self.retired_images.push(prev);
-            // Keep cap bounded even if a hidden window isn't painting
-            if self.retired_images.len() > 8 {
-                self.retired_images.drain(0..(self.retired_images.len() - 4));
+        if let Some(img) = bgra_to_render_image(self.canvas.width as u32, self.canvas.height as u32, bgra) {
+            let was_painted = self.current_painted;
+            self.current_painted = false;
+            if let Some(prev) = self.current_image.replace(img)
+                && was_painted
+            {
+                // Only images actually painted into GPUI's DX11 sprite atlas need `window.drop_image`.
+                // Never drain painted images without `drop_image` (eliminates hidden/minimized VRAM leaks).
+                self.retired_images.push(prev);
             }
         }
     }
 
     pub fn take_paint_payload(&mut self) -> (Option<Arc<RenderImage>>, Vec<Arc<RenderImage>>) {
         let retired = std::mem::take(&mut self.retired_images);
+        if self.current_image.is_some() {
+            self.current_painted = true;
+        }
         (self.current_image.clone(), retired)
     }
 }

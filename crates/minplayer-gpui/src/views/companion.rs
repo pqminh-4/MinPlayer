@@ -1,5 +1,5 @@
-//! Right Companion Panel (Interactive 10-Band EQ + Scrollable Queue Manager)
-//! & Modals (Sleep Timer, FTS5-powered Command Palette Ctrl+K).
+//! Right Companion Panel (Interactive 10-Band EQ + Balance/Night/Crossfade + Drag-Reorderable Queue with Save-to-Playlist)
+//! & Modals (Sleep Timer with 10s Fade-Out + Custom Minutes, Keyboard-Navigable FTS5 Command Palette Ctrl+K).
 
 use crate::engine::video_engine::CinemaQuality;
 use crate::state::{
@@ -12,8 +12,8 @@ use minstudio_gpui::{
     PillTone, aether_card, aether_pill,
     fonts::{FONT_DISPLAY, FONT_MONO},
     gpui_kit::{
-        App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-        StatefulInteractiveElement, Styled, div, px,
+        App, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton,
+        ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, px,
         component::{
             StyledExt,
             input::{Input, InputState},
@@ -21,6 +21,30 @@ use minstudio_gpui::{
         },
     },
 };
+
+#[derive(Clone)]
+struct QueueDragPayload {
+    index: usize,
+    title: String,
+}
+
+struct QueueDragPreview {
+    title: String,
+}
+
+impl Render for QueueDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2p5()
+            .py_1()
+            .rounded(px(6.0))
+            .bg(minstudio_gpui::theme::hex_hsla(0x10B981, 0.90))
+            .text_xs()
+            .font_semibold()
+            .text_color(minstudio_gpui::theme::hex_hsla(0x040710, 1.0))
+            .child(self.title.clone())
+    }
+}
 
 pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> impl IntoElement {
     let store = store_entity.read(cx);
@@ -31,6 +55,9 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
     let eq_preset = store.eq_preset;
     let eq_gains = store.eq_gains_db;
     let preamp = store.eq_preamp_db;
+    let balance = store.stereo_balance;
+    let night_mode = store.night_mode;
+    let crossfade_secs = store.crossfade_secs;
     let queue = store.queue.clone();
     let cur_id = store.current_item.as_ref().map(|c| c.id.clone());
 
@@ -39,11 +66,25 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
     let st_eq_tog = store_entity.clone();
     let st_pre_m = store_entity.clone();
     let st_pre_p = store_entity.clone();
+    let st_bal_l = store_entity.clone();
+    let st_bal_c = store_entity.clone();
+    let st_bal_r = store_entity.clone();
+    let st_night = store_entity.clone();
+    let st_xf_m = store_entity.clone();
+    let st_xf_p = store_entity.clone();
     let st_expand_q = store_entity.clone();
     let st_empty_scan = store_entity.clone();
 
+    let bal_label = if balance.abs() < 0.05 {
+        "C".to_string()
+    } else if balance < 0.0 {
+        format!("L{}%", (balance.abs() * 100.0).round() as i32)
+    } else {
+        format!("R{}%", (balance * 100.0).round() as i32)
+    };
+
     div()
-        .w(px(306.0))
+        .w(px(312.0))
         .h_full()
         .flex_shrink_0()
         .bg(t.inspector_bg)
@@ -54,7 +95,6 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
         .flex_col()
         .gap_2p5()
         .overflow_hidden()
-        // Segmented Tab Switcher: EQ 10-Band | Hàng chờ (n)
         .child(
             div()
                 .flex()
@@ -93,20 +133,18 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                     })
                 }),
         )
-        // Body: EQ + Up Next OR Full Scrollable Queue Manager
         .child(if tab == CompanionTab::Equalizer {
             div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .gap_2p5()
+                .gap_2()
                 .overflow_hidden()
-                // Upper Half: Interactive 10-Band Graphic Equalizer + Preamp
                 .child(
                     aether_card(&t)
                         .p_2p5()
-                        .gap_2()
+                        .gap_1p5()
                         .flex_shrink_0()
                         .child(
                             div()
@@ -155,7 +193,7 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                     })
                                 }),
                         )
-                        // 6 Presets
+                        // All 9 Curated Audiophile Presets
                         .child(div().flex().flex_wrap().gap_1().children(
                             EqPreset::ALL.into_iter().enumerate().map(|(i, p)| {
                                 let st = store_entity.clone();
@@ -171,8 +209,8 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                 })
                             }),
                         ))
-                        // 10 Interactive Click/Drag Band Sliders (-12..+12 dB) with live dB readouts
-                        .child(div().h(px(138.0)).flex().gap_0p5().pt_1().children(
+                        // 10 Interactive Click/Drag Band Sliders (-12..+12 dB) with pointer capture
+                        .child(div().h(px(124.0)).flex().gap_0p5().pt_1().children(
                             (0..10).map(|band| {
                                 let db = eq_gains[band];
                                 let ratio = ((db + 12.0) / 24.0).clamp(0.0, 1.0);
@@ -198,11 +236,13 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                     )
                                     .child(div().flex_1().w_full().child(
                                         interactive_vertical_slider(
+                                            300 + band as u64,
                                             &t,
                                             ratio,
                                             eq_enabled,
                                             move |r, cx| {
-                                                let target_db = (r * 24.0 - 12.0).clamp(-12.0, 12.0);
+                                                let target_db =
+                                                    (r * 24.0 - 12.0).clamp(-12.0, 12.0);
                                                 st_band.update(cx, |s, cx| {
                                                     s.set_eq_band(band, target_db, cx)
                                                 });
@@ -226,20 +266,20 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                     )
                             }),
                         ))
-                        // Preamp Control Row (wired to live playback restart!)
+                        // Preamp Control Row (0ms realtime WASAPI DSP)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .pt_0p5()
+                                .pt_1()
                                 .border_t_1()
                                 .border_color(t.divider)
-                                .text_size(px(11.0))
+                                .text_size(px(10.5))
                                 .child(
                                     div()
                                         .text_color(t.text_muted)
-                                        .child(if vi { "Preamp tăng ích" } else { "Preamp Gain" }),
+                                        .child("Preamp (0ms)"),
                                 )
                                 .child(
                                     div()
@@ -261,7 +301,7 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                             div()
                                                 .font_family(FONT_MONO)
                                                 .font_bold()
-                                                .text_size(px(11.0))
+                                                .text_size(px(10.5))
                                                 .text_color(t.text_primary)
                                                 .child(format!("{preamp:+.1} dB")),
                                         )
@@ -277,9 +317,148 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                                 }),
                                         ),
                                 ),
+                        )
+                        // Stereo Balance + Night Mode + Crossfade DSP Row
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_size(px(10.5))
+                                .child(
+                                    div()
+                                        .text_color(t.text_muted)
+                                        .child(if vi { "Cân bằng L/R" } else { "Balance L/R" }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            Button::new("bal-l")
+                                                .xsmall()
+                                                .compact()
+                                                .label("L")
+                                                .on_click(move |_, _, cx| {
+                                                    st_bal_l.update(cx, |s, cx| {
+                                                        s.set_stereo_balance(
+                                                            s.stereo_balance - 0.2,
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("bal-center")
+                                                .cursor_pointer()
+                                                .font_family(FONT_MONO)
+                                                .font_bold()
+                                                .text_size(px(10.0))
+                                                .text_color(t.accent_text)
+                                                .on_click(move |_, _, cx| {
+                                                    st_bal_c.update(cx, |s, cx| {
+                                                        s.set_stereo_balance(0.0, cx)
+                                                    });
+                                                })
+                                                .child(bal_label),
+                                        )
+                                        .child(
+                                            Button::new("bal-r")
+                                                .xsmall()
+                                                .compact()
+                                                .label("R")
+                                                .on_click(move |_, _, cx| {
+                                                    st_bal_r.update(cx, |s, cx| {
+                                                        s.set_stereo_balance(
+                                                            s.stereo_balance + 0.2,
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child({
+                                    let mut b = Button::new("dsp-night").xsmall().label(if vi {
+                                        if night_mode { "Đêm: Bật" } else { "Chế độ Đêm" }
+                                    } else if night_mode {
+                                        "Night: On"
+                                    } else {
+                                        "Night Mode"
+                                    });
+                                    if night_mode {
+                                        b = b.primary().outline();
+                                    }
+                                    b.on_click(move |_, _, cx| {
+                                        st_night.update(cx, |s, cx| s.toggle_night_mode(cx));
+                                    })
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .text_color(t.text_muted)
+                                                .child("Crossfade"),
+                                        )
+                                        .child(
+                                            Button::new("xf-m")
+                                                .xsmall()
+                                                .compact()
+                                                .label("-")
+                                                .on_click(move |_, _, cx| {
+                                                    st_xf_m.update(cx, |s, cx| {
+                                                        s.set_crossfade_secs(
+                                                            s.crossfade_secs.saturating_sub(2),
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(FONT_MONO)
+                                                .font_bold()
+                                                .text_size(px(10.0))
+                                                .text_color(if crossfade_secs > 0 {
+                                                    t.accent_text
+                                                } else {
+                                                    t.text_secondary
+                                                })
+                                                .child(if crossfade_secs == 0 {
+                                                    "Gapless".to_string()
+                                                } else {
+                                                    format!("{crossfade_secs}s")
+                                                }),
+                                        )
+                                        .child(
+                                            Button::new("xf-p")
+                                                .xsmall()
+                                                .compact()
+                                                .label("+")
+                                                .on_click(move |_, _, cx| {
+                                                    st_xf_p.update(cx, |s, cx| {
+                                                        s.set_crossfade_secs(
+                                                            (s.crossfade_secs + 2).min(12),
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                        ),
+                                ),
                         ),
                 )
-                // Lower Half: Up Next in Queue (Real queue or honest Empty State — zero fake songs!)
                 .child(
                     aether_card(&t)
                         .flex_1()
@@ -335,7 +514,11 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                     let artist = item
                                         .artist
                                         .as_deref()
-                                        .unwrap_or(if vi { "Không rõ nghệ sĩ" } else { "Unknown Artist" })
+                                        .unwrap_or(if vi {
+                                            "Không rõ nghệ sĩ"
+                                        } else {
+                                            "Unknown Artist"
+                                        })
                                         .to_string();
                                     div()
                                         .id(("eq-q-row", i))
@@ -344,11 +527,17 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                         .rounded(px(8.0))
                                         .bg(if is_cur { t.accent_soft } else { t.inset_bg })
                                         .border_1()
-                                        .border_color(if is_cur { t.accent_border } else { t.divider })
+                                        .border_color(if is_cur {
+                                            t.accent_border
+                                        } else {
+                                            t.divider
+                                        })
                                         .cursor_pointer()
                                         .hover(|s| s.border_color(t.accent_border))
                                         .on_click(move |_, _, cx| {
-                                            st_p.update(cx, |s, cx| s.play_item(play_item.clone(), cx));
+                                            st_p.update(cx, |s, cx| {
+                                                s.play_item(play_item.clone(), cx)
+                                            });
                                         })
                                         .flex()
                                         .items_center()
@@ -384,7 +573,11 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                             div()
                                                 .font_family(FONT_MONO)
                                                 .text_size(px(10.0))
-                                                .text_color(if is_cur { t.accent_text } else { t.text_muted })
+                                                .text_color(if is_cur {
+                                                    t.accent_text
+                                                } else {
+                                                    t.text_muted
+                                                })
                                                 .child(format_ms(item.duration_ms)),
                                         )
                                 }))
@@ -414,9 +607,14 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                         .small()
                                         .primary()
                                         .outline()
-                                        .label(if vi { "+ Thêm thư mục media" } else { "+ Add Media Folder" })
+                                        .label(if vi {
+                                            "+ Thêm thư mục media"
+                                        } else {
+                                            "+ Add Media Folder"
+                                        })
                                         .on_click(move |_, _, cx| {
-                                            st_empty_scan.update(cx, |s, cx| s.pick_and_scan_folder(cx));
+                                            st_empty_scan
+                                                .update(cx, |s, cx| s.pick_and_scan_folder(cx));
                                         }),
                                 )
                                 .into_any_element()
@@ -424,8 +622,11 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                 )
                 .into_any_element()
         } else {
-            // Full-Height Scrollable Queue Manager with Reorder (↑/↓) & Remove (×) controls
+            // Full-Height Drag-Reorderable Queue Manager + Save-to-Playlist + Clear Queue
             let st_q_empty = store_entity.clone();
+            let st_q_save = store_entity.clone();
+            let st_q_clear = store_entity.clone();
+            let has_q = !queue.is_empty();
             aether_card(&t)
                 .flex_1()
                 .min_h_0()
@@ -433,20 +634,59 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .flex_col()
+                        .gap_1p5()
                         .child(
                             div()
-                                .font_family(FONT_DISPLAY)
-                                .font_bold()
-                                .text_xs()
-                                .child(if vi {
-                                    "Hàng chờ phát (Sắp xếp & Xóa)"
-                                } else {
-                                    "Up Next Queue"
-                                }),
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .font_family(FONT_DISPLAY)
+                                        .font_bold()
+                                        .text_xs()
+                                        .child(if vi {
+                                            "Hàng chờ (Kéo-thả sắp xếp)"
+                                        } else {
+                                            "Up Next Queue (Drag to Reorder)"
+                                        }),
+                                )
+                                .child(aether_pill(&t, format!("{}", queue.len()), PillTone::Accent)),
                         )
-                        .child(aether_pill(&t, format!("{}", queue.len()), PillTone::Accent)),
+                        .child(if has_q {
+                            div()
+                                .flex()
+                                .gap_1p5()
+                                .child(
+                                    Button::new("q-save-pl")
+                                        .flex_1()
+                                        .xsmall()
+                                        .primary()
+                                        .outline()
+                                        .label(if vi {
+                                            "+ Lưu thành Playlist"
+                                        } else {
+                                            "+ Save as Playlist"
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            st_q_save
+                                                .update(cx, |s, cx| s.save_queue_as_playlist(cx));
+                                        }),
+                                )
+                                .child(
+                                    Button::new("q-clear-all")
+                                        .xsmall()
+                                        .danger()
+                                        .label(if vi { "Xóa hết" } else { "Clear" })
+                                        .on_click(move |_, _, cx| {
+                                            st_q_clear.update(cx, |s, cx| s.clear_queue(cx));
+                                        }),
+                                )
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }),
                 )
                 .child(if queue.is_empty() {
                     div()
@@ -494,19 +734,45 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                             let st_u = store_entity.clone();
                             let st_d = store_entity.clone();
                             let st_r = store_entity.clone();
+                            let st_drop = store_entity.clone();
                             let play_item = item.clone();
+                            let drag_payload = QueueDragPayload {
+                                index: i,
+                                title: item.title.clone(),
+                            };
                             div()
                                 .id(("q-row", i))
-                                .px_2p5()
+                                .px_2()
                                 .py_1p5()
                                 .rounded(px(7.0))
                                 .bg(if is_cur { t.accent_soft } else { t.inset_bg })
                                 .border_1()
                                 .border_color(if is_cur { t.accent_border } else { t.divider })
+                                .on_drag(drag_payload, |payload, _pos, _win, cx| {
+                                    cx.new(|_| QueueDragPreview {
+                                        title: payload.title.clone(),
+                                    })
+                                })
+                                .drag_over::<QueueDragPayload>(move |style, _, _, _| {
+                                    style.border_color(t.accent_from)
+                                })
+                                .on_drop::<QueueDragPayload>(move |payload, _win, cx| {
+                                    st_drop.update(cx, |s, cx| {
+                                        s.reorder_queue_item(payload.index, i, cx)
+                                    });
+                                })
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_muted)
+                                        .cursor_grab()
+                                        .pr_0p5()
+                                        .child("⋮⋮"),
+                                )
                                 .child(
                                     div()
                                         .id(("q-play", i))
@@ -514,7 +780,9 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                         .min_w_0()
                                         .cursor_pointer()
                                         .on_click(move |_, _, cx| {
-                                            st_p.update(cx, |s, cx| s.play_item(play_item.clone(), cx));
+                                            st_p.update(cx, |s, cx| {
+                                                s.play_item(play_item.clone(), cx)
+                                            });
                                         })
                                         .child(
                                             div()
@@ -542,7 +810,9 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                                 .cursor_pointer()
                                                 .text_xs()
                                                 .on_click(move |_, _, cx| {
-                                                    st_u.update(cx, |s, cx| s.move_queue_item(i, true, cx));
+                                                    st_u.update(cx, |s, cx| {
+                                                        s.move_queue_item(i, true, cx)
+                                                    });
                                                 })
                                                 .child("↑"),
                                         )
@@ -553,7 +823,9 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                                 .cursor_pointer()
                                                 .text_xs()
                                                 .on_click(move |_, _, cx| {
-                                                    st_d.update(cx, |s, cx| s.move_queue_item(i, false, cx));
+                                                    st_d.update(cx, |s, cx| {
+                                                        s.move_queue_item(i, false, cx)
+                                                    });
                                                 })
                                                 .child("↓"),
                                         )
@@ -565,7 +837,9 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
                                                 .text_xs()
                                                 .text_color(t.danger)
                                                 .on_click(move |_, _, cx| {
-                                                    st_r.update(cx, |s, cx| s.remove_queue_item(i, cx));
+                                                    st_r.update(cx, |s, cx| {
+                                                        s.remove_queue_item(i, cx)
+                                                    });
                                                 })
                                                 .child("×"),
                                         ),
@@ -577,13 +851,19 @@ pub fn render_companion_panel(store_entity: &Entity<PlayerStore>, cx: &App) -> i
         })
 }
 
-pub fn render_sleep_timer_modal(store_entity: &Entity<PlayerStore>, cx: &App) -> impl IntoElement {
+pub fn render_sleep_timer_modal(
+    store_entity: &Entity<PlayerStore>,
+    sleep_custom_input: &Entity<InputState>,
+    cx: &App,
+) -> impl IntoElement {
     let store = store_entity.read(cx);
     let t = store.theme();
     let vi = store.is_vi;
     let cur = store.sleep_mode;
     let st_bg = store_entity.clone();
     let st_close = store_entity.clone();
+    let st_custom = store_entity.clone();
+    let inp_custom = sleep_custom_input.clone();
 
     div()
         .id("sleep-modal-backdrop")
@@ -602,7 +882,7 @@ pub fn render_sleep_timer_modal(store_entity: &Entity<PlayerStore>, cx: &App) ->
         .child(
             aether_card(&t)
                 .id("sleep-modal-card")
-                .w(px(380.0))
+                .w(px(410.0))
                 .p_5()
                 .bg(t.inspector_bg)
                 .border_color(t.accent_border)
@@ -626,6 +906,16 @@ pub fn render_sleep_timer_modal(store_entity: &Entity<PlayerStore>, cx: &App) ->
                         )
                         .child(aether_pill(&t, cur.label(vi), PillTone::Accent)),
                 )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child(if vi {
+                            "Tự động giảm âm lượng mượt (fade-out) 10 giây cuối trước khi tạm dừng."
+                        } else {
+                            "Smoothly fades volume down over the final 10 seconds before pausing."
+                        }),
+                )
                 .child(div().flex().flex_wrap().gap_2().children(
                     [
                         SleepTimerMode::Off,
@@ -633,6 +923,8 @@ pub fn render_sleep_timer_modal(store_entity: &Entity<PlayerStore>, cx: &App) ->
                         SleepTimerMode::Minutes(30),
                         SleepTimerMode::Minutes(45),
                         SleepTimerMode::Minutes(60),
+                        SleepTimerMode::Minutes(90),
+                        SleepTimerMode::Minutes(120),
                         SleepTimerMode::EndOfTrack,
                     ]
                     .into_iter()
@@ -649,6 +941,26 @@ pub fn render_sleep_timer_modal(store_entity: &Entity<PlayerStore>, cx: &App) ->
                     }),
                 ))
                 .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .pt_1()
+                        .child(div().flex_1().child(Input::new(sleep_custom_input)))
+                        .child(
+                            Button::new("slp-custom-apply")
+                                .primary()
+                                .label(if vi { "Đặt phút" } else { "Set Min" })
+                                .on_click(move |_, window, cx| {
+                                    let raw = inp_custom.read(cx).value().to_string();
+                                    st_custom.update(cx, |s, cx| {
+                                        s.set_sleep_timer_custom_minutes(&raw, cx)
+                                    });
+                                    inp_custom.update(cx, |st, cx| st.set_value("", window, cx));
+                                }),
+                        ),
+                )
+                .child(
                     div().flex().justify_end().pt_2().child(
                         Button::new("slp-close")
                             .label(if vi { "Đóng" } else { "Close" })
@@ -663,26 +975,19 @@ pub fn render_sleep_timer_modal(store_entity: &Entity<PlayerStore>, cx: &App) ->
         )
 }
 
-pub fn render_command_palette_modal(
-    store_entity: &Entity<PlayerStore>,
-    cmd_input: &Entity<InputState>,
-    cx: &App,
-) -> impl IntoElement {
-    let store = store_entity.read(cx);
-    let t = store.theme();
-    let vi = store.is_vi;
-    let raw_query = cmd_input.read(cx).value().to_string();
-    let query = raw_query.trim().to_lowercase();
-    let st_bg = store_entity.clone();
-    let st_close = store_entity.clone();
+pub type PaletteAction =
+    Box<dyn Fn(&mut PlayerStore, &mut Window, &mut Context<PlayerStore>)>;
 
-    type PaletteAction =
-        Box<dyn Fn(&mut PlayerStore, &mut minstudio_gpui::gpui_kit::Context<PlayerStore>)>;
+pub fn build_command_palette_entries(
+    store: &PlayerStore,
+    raw_query: &str,
+) -> Vec<(String, Option<String>, PaletteAction)> {
+    let vi = store.is_vi;
+    let query = raw_query.trim().to_lowercase();
     let mut commands: Vec<(String, Option<String>, PaletteAction)> = Vec::new();
 
-    // 1. Live SQLite FTS5 Media Search Results (Tracks / Movies / Streams)
     if !query.is_empty() {
-        for item in store.search_library_fts(&raw_query, 8) {
+        for item in store.search_library_fts(raw_query, 8) {
             let sub = format!(
                 "{} · {}",
                 item.artist.as_deref().unwrap_or(&item.media_type),
@@ -705,7 +1010,7 @@ pub fn render_command_palette_modal(
             commands.push((
                 lbl,
                 Some(sub),
-                Box::new(move |s, cx| {
+                Box::new(move |s, _win, cx| {
                     s.command_palette_open = false;
                     s.play_item(item_clone.clone(), cx);
                 }),
@@ -713,12 +1018,11 @@ pub fn render_command_palette_modal(
         }
     }
 
-    // 2. Quick Playback, Cinema Pro, A-B Loop & Watcher Actions
     let quick_actions: Vec<(&str, &str, PaletteAction)> = vec![
         (
             "Phát / Tạm dừng (Space)",
             "Play / Pause (Space)",
-            Box::new(|s, cx| {
+            Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 s.toggle_play_pause(cx);
             }),
@@ -726,7 +1030,7 @@ pub fn render_command_palette_modal(
         (
             "Bài tiếp theo (N)",
             "Next Track (N)",
-            Box::new(|s, cx| {
+            Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 s.next_track(cx);
             }),
@@ -734,7 +1038,7 @@ pub fn render_command_palette_modal(
         (
             "Bài trước đó (P)",
             "Previous Track (P)",
-            Box::new(|s, cx| {
+            Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 s.prev_track(cx);
             }),
@@ -742,24 +1046,40 @@ pub fn render_command_palette_modal(
         (
             "Bật / Tắt tiếng (M)",
             "Toggle Mute (M)",
-            Box::new(|s, cx| {
+            Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 s.toggle_mute(cx);
             }),
         ),
         (
-            "Cinema Pro: Bật / Tắt Toàn khung Phim (F)",
+            "Cinema Pro: Bật / Tắt Toàn màn hình (F)",
             "Cinema Pro: Toggle Fullscreen (F)",
-            Box::new(|s, cx| {
+            Box::new(|s, win, cx| {
                 s.command_palette_open = false;
                 s.active_tab = PlayerTab::Cinema;
-                s.toggle_cinema_fullscreen(cx);
+                s.toggle_cinema_fullscreen(win, cx);
+            }),
+        ),
+        (
+            "Cinema Pro: Chụp ảnh khung hình (S)",
+            "Cinema Pro: Capture Screenshot (S)",
+            Box::new(|s, _win, cx| {
+                s.command_palette_open = false;
+                s.capture_cinema_screenshot(cx);
+            }),
+        ),
+        (
+            "Cinema Pro: Đổi tỉ lệ khung hình (Aspect Ratio)",
+            "Cinema Pro: Cycle Aspect Ratio",
+            Box::new(|s, _win, cx| {
+                s.command_palette_open = false;
+                s.cycle_cinema_aspect(cx);
             }),
         ),
         (
             "Cinema Pro: Chuyển chất lượng 720p / 1080p",
             "Cinema Pro: Toggle 720p / 1080p Canvas",
-            Box::new(|s, cx| {
+            Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 let next = match s.cinema_quality {
                     CinemaQuality::Hd720 => CinemaQuality::FullHd1080,
@@ -771,15 +1091,23 @@ pub fn render_command_palette_modal(
         (
             "Cinema Pro: Đổi / Tắt phụ đề (C)",
             "Cinema Pro: Cycle Subtitles (C)",
-            Box::new(|s, cx| {
+            Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 s.cycle_subtitles(cx);
             }),
         ),
         (
+            "Hàng chờ: Lưu hàng chờ thành Playlist",
+            "Queue: Save Queue as Playlist",
+            Box::new(|s, _win, cx| {
+                s.command_palette_open = false;
+                s.save_queue_as_playlist(cx);
+            }),
+        ),
+        (
             "A-B Loop: Đặt điểm A ([)",
             "A-B Loop: Set Point A ([)",
-            Box::new(|s, cx| {
+            Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 s.set_ab_loop_a(cx);
             }),
@@ -787,7 +1115,7 @@ pub fn render_command_palette_modal(
         (
             "A-B Loop: Đặt điểm B (])",
             "A-B Loop: Set Point B (])",
-            Box::new(|s, cx| {
+            Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 s.set_ab_loop_b(cx);
             }),
@@ -795,7 +1123,7 @@ pub fn render_command_palette_modal(
         (
             "A-B Loop: Xóa đoạn lặp (\\)",
             "A-B Loop: Clear Loop (\\)",
-            Box::new(|s, cx| {
+            Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 s.clear_ab_loop(cx);
             }),
@@ -803,7 +1131,7 @@ pub fn render_command_palette_modal(
         (
             "Thư viện: Bật / Tắt Tự theo dõi thư mục (Auto-Watch)",
             "Library: Toggle Auto-Watch Folders",
-            Box::new(|s, cx| {
+            Box::new(|s, _win, cx| {
                 s.command_palette_open = false;
                 s.toggle_auto_watch(cx);
             }),
@@ -816,18 +1144,13 @@ pub fn render_command_palette_modal(
         }
     }
 
-    // 3. Navigation, Visualizer & EQ Commands
     for tab in PlayerTab::ALL {
-        let lbl = format!(
-            "{}: {}",
-            if vi { "Trang" } else { "Page" },
-            tab.label(vi)
-        );
+        let lbl = format!("{}: {}", if vi { "Trang" } else { "Page" }, tab.label(vi));
         if query.is_empty() || lbl.to_lowercase().contains(&query) {
             commands.push((
                 lbl,
                 None,
-                Box::new(move |s, cx| {
+                Box::new(move |s, _win, cx| {
                     s.active_tab = tab;
                     s.command_palette_open = false;
                     cx.notify();
@@ -841,7 +1164,7 @@ pub fn render_command_palette_modal(
             commands.push((
                 lbl,
                 None,
-                Box::new(move |s, cx| {
+                Box::new(move |s, _win, cx| {
                     s.set_viz_style(style, cx);
                     s.active_tab = PlayerTab::Music;
                     s.command_palette_open = false;
@@ -852,18 +1175,14 @@ pub fn render_command_palette_modal(
     for pal in VisualizerPalette::ALL {
         let lbl = format!(
             "{}: {}",
-            if vi {
-                "Bảng màu Sóng"
-            } else {
-                "Visualizer Palette"
-            },
+            if vi { "Bảng màu Sóng" } else { "Visualizer Palette" },
             pal.label(vi)
         );
         if query.is_empty() || lbl.to_lowercase().contains(&query) {
             commands.push((
                 lbl,
                 None,
-                Box::new(move |s, cx| {
+                Box::new(move |s, _win, cx| {
                     s.set_viz_palette(pal, cx);
                     s.active_tab = PlayerTab::Music;
                     s.command_palette_open = false;
@@ -871,28 +1190,13 @@ pub fn render_command_palette_modal(
             ));
         }
     }
-    let auto_lbl = if vi {
-        "Visualizer: Bật / Tắt Tự đổi kiểu (Auto-Cycle)".to_string()
-    } else {
-        "Visualizer: Toggle Auto-Cycle Styles".to_string()
-    };
-    if query.is_empty() || auto_lbl.to_lowercase().contains(&query) {
-        commands.push((
-            auto_lbl,
-            None,
-            Box::new(move |s, cx| {
-                s.update_viz_config(|c| c.auto_cycle = !c.auto_cycle, cx);
-                s.command_palette_open = false;
-            }),
-        ));
-    }
     for preset in EqPreset::ALL {
         let lbl = format!("EQ Preset: {}", preset.label());
         if query.is_empty() || lbl.to_lowercase().contains(&query) {
             commands.push((
                 lbl,
                 None,
-                Box::new(move |s, cx| {
+                Box::new(move |s, _win, cx| {
                     s.set_eq_preset(preset, cx);
                     s.command_palette_open = false;
                 }),
@@ -900,7 +1204,26 @@ pub fn render_command_palette_modal(
         }
     }
 
-    let filtered: Vec<_> = commands.into_iter().take(12).collect();
+    commands.into_iter().take(18).collect()
+}
+
+pub fn render_command_palette_modal(
+    store_entity: &Entity<PlayerStore>,
+    cmd_input: &Entity<InputState>,
+    cx: &App,
+) -> impl IntoElement {
+    let store = store_entity.read(cx);
+    let t = store.theme();
+    let vi = store.is_vi;
+    let raw_query = cmd_input.read(cx).value().to_string();
+    let filtered = build_command_palette_entries(store, &raw_query);
+    let selected_idx = if filtered.is_empty() {
+        0
+    } else {
+        store.cmd_selected_idx.min(filtered.len() - 1)
+    };
+    let st_bg = store_entity.clone();
+    let st_close = store_entity.clone();
 
     div()
         .id("cmd-modal-backdrop")
@@ -920,8 +1243,8 @@ pub fn render_command_palette_modal(
         .child(
             aether_card(&t)
                 .id("cmd-modal-card")
-                .w(px(540.0))
-                .max_h(px(480.0))
+                .w(px(560.0))
+                .max_h(px(500.0))
                 .p_4()
                 .bg(t.inspector_bg)
                 .border_color(t.accent_border)
@@ -938,9 +1261,9 @@ pub fn render_command_palette_modal(
                                 .font_bold()
                                 .text_sm()
                                 .child(if vi {
-                                    "Tìm bài hát, phim & lệnh nhanh (Ctrl+K)"
+                                    "Tìm bài hát, phim & lệnh nhanh (↑↓ · Enter · Esc)"
                                 } else {
-                                    "Search Tracks, Videos & Commands (Ctrl+K)"
+                                    "Search Tracks, Videos & Commands (↑↓ · Enter · Esc)"
                                 }),
                         )
                         .child(Button::new("cmd-x").label("Esc").on_click(move |_, _, cx| {
@@ -962,20 +1285,23 @@ pub fn render_command_palette_modal(
                         .overflow_y_scrollbar()
                         .children(filtered.into_iter().enumerate().map(|(i, (lbl, meta, act))| {
                             let st = store_entity.clone();
+                            let is_sel = i == selected_idx;
                             div()
                                 .id(("cmd-row", i))
                                 .px_3()
                                 .py_2()
                                 .rounded(px(7.0))
-                                .bg(t.inset_bg)
+                                .bg(if is_sel { t.accent_soft } else { t.inset_bg })
+                                .border_1()
+                                .border_color(if is_sel { t.accent_border } else { t.divider })
                                 .cursor_pointer()
                                 .hover(|s| s.bg(t.accent_soft))
                                 .flex()
                                 .items_center()
                                 .justify_between()
                                 .gap_2()
-                                .on_click(move |_, _, cx| {
-                                    st.update(cx, |s, cx| act(s, cx));
+                                .on_click(move |_, win, cx| {
+                                    st.update(cx, |s, cx| act(s, win, cx));
                                 })
                                 .child(div().text_xs().truncate().child(lbl))
                                 .children(meta.map(|m| {
