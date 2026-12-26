@@ -39,6 +39,7 @@ jobs:
             exit 1
           }
           Write-Host "Decoupling audit passed (0 matches)."
+          exit 0
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
