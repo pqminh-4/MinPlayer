@@ -6,8 +6,8 @@ use crate::media::scanner::{
 use crate::media::watcher::LibraryWatcher;
 use crate::media::{cleanup_cached_media_files, read_allowed_text_file};
 use crate::models::{
-    InsightsData, LibraryFolder, LyricsLookupResponse, MediaItem, MediaServerInfo, ParsedM3uEntry,
-    PlayHistoryEntry, Playlist, SetupSeedConfig,
+    GlobalShortcutsConfig, InsightsData, LibraryFolder, LyricsLookupResponse, MediaItem,
+    MediaServerInfo, ParsedM3uEntry, PlayHistoryEntry, Playlist, SetupSeedConfig,
 };
 use crate::online::{fetch_tmdb_poster, lookup_lyrics, parse_m3u_content};
 use base64::Engine;
@@ -35,6 +35,7 @@ pub struct AppState {
     pub window_vibrancy: Arc<AtomicBool>,
     pub mica_dark_mode: Arc<AtomicU8>,
     pub mini_toggling: Arc<AtomicBool>,
+    pub global_shortcuts: Mutex<GlobalShortcutsConfig>,
     pub watcher: Arc<LibraryWatcher>,
     pub startup_files: Mutex<Vec<String>>,
 }
@@ -461,6 +462,43 @@ pub fn create_playlist(
 }
 
 #[tauri::command]
+pub fn create_playlist_from_items(
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+    media_ids: Vec<String>,
+) -> Result<Playlist, String> {
+    state
+        .db
+        .create_playlist_from_items(&name, description.as_deref(), &media_ids)
+}
+
+#[tauri::command]
+pub fn create_smart_playlist(
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+    smart_rule: serde_json::Value,
+) -> Result<Playlist, String> {
+    state
+        .db
+        .create_smart_playlist(&name, description.as_deref(), &smart_rule)
+}
+
+#[tauri::command]
+pub fn update_smart_playlist(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    description: Option<String>,
+    smart_rule: serde_json::Value,
+) -> Result<Playlist, String> {
+    state
+        .db
+        .update_smart_playlist(&id, &name, description.as_deref(), &smart_rule)
+}
+
+#[tauri::command]
 pub fn delete_playlist(state: State<'_, AppState>, id: String) -> Result<(), String> {
     state.db.delete_playlist(&id)
 }
@@ -762,6 +800,47 @@ pub async fn toggle_mini_player(
 #[tauri::command]
 pub fn update_tray_language(app: AppHandle, language: String) -> Result<(), String> {
     crate::rebuild_tray_menu(&app, &language)
+}
+
+#[tauri::command]
+pub fn get_global_shortcuts(state: State<'_, AppState>) -> GlobalShortcutsConfig {
+    state
+        .global_shortcuts
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn update_global_shortcuts(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: GlobalShortcutsConfig,
+) -> Result<GlobalShortcutsConfig, String> {
+    let cleaned = GlobalShortcutsConfig {
+        play_pause: config.play_pause.trim().to_string(),
+        next: config.next.trim().to_string(),
+        prev: config.prev.trim().to_string(),
+        toggle_mini: config.toggle_mini.trim().to_string(),
+    };
+    let previous = state
+        .global_shortcuts
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    if let Err(err) = crate::apply_global_shortcuts_strict(&app, &cleaned) {
+        crate::register_global_shortcuts_best_effort(&app, &previous);
+        return Err(err);
+    }
+
+    if let Ok(mut guard) = state.global_shortcuts.lock() {
+        *guard = cleaned.clone();
+    }
+    if let Ok(json) = serde_json::to_string(&cleaned) {
+        let _ = state.db.set_setting("globalShortcuts", &json);
+    }
+    Ok(cleaned)
 }
 
 #[cfg(test)]

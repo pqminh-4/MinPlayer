@@ -212,6 +212,8 @@ export default function App() {
         else if (cmd.action === 'next') void p.playNext(false);
         else if (cmd.action === 'prev') void p.playPrev();
         else if (cmd.action === 'seek' && cmd.value !== undefined) p.seek(cmd.value);
+        else if (cmd.action === 'toggle_mute') p.toggleMute();
+        else if (cmd.action === 'volume' && cmd.value !== undefined) p.setVolume(cmd.value);
         else if (cmd.action === 'request_sync') {
           useUIStore.getState().setMiniPlayerOpen(true);
           p.broadcastMiniSync();

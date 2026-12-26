@@ -868,6 +868,119 @@ impl Database {
         Ok(pl)
     }
 
+    pub fn create_playlist_from_items(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        media_ids: &[String],
+    ) -> Result<Playlist, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
+        let id = Uuid::new_v4().to_string();
+        tx.execute(
+            "INSERT INTO playlists (id, name, description, is_smart, created_at, updated_at) VALUES (?1, ?2, ?3, 0, ?4, ?5)",
+            params![id, name, description, now, now],
+        )
+        .map_err(|e| e.to_string())?;
+
+        let mut inserted_ids = Vec::with_capacity(media_ids.len());
+        let mut seen = std::collections::HashSet::new();
+        for (pos, mid) in media_ids.iter().enumerate() {
+            if !seen.insert(mid.clone()) {
+                continue;
+            }
+            if tx
+                .execute(
+                    "INSERT OR IGNORE INTO playlist_items (playlist_id, media_id, position, added_at) VALUES (?1, ?2, ?3, ?4)",
+                    params![id, mid, pos as i32, now],
+                )
+                .is_ok()
+            {
+                inserted_ids.push(mid.clone());
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(Playlist {
+            id,
+            name: name.to_string(),
+            description: description.map(|s| s.to_string()),
+            cover_path: None,
+            is_smart: false,
+            smart_rule: None,
+            item_ids: inserted_ids,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
+    pub fn create_smart_playlist(
+        &self,
+        name: &str,
+        description: Option<&str>,
+        smart_rule: &serde_json::Value,
+    ) -> Result<Playlist, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
+        let rule_json = serde_json::to_string(smart_rule).map_err(|e| e.to_string())?;
+        let pl = Playlist {
+            id: Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            description: description.map(|s| s.to_string()),
+            cover_path: None,
+            is_smart: true,
+            smart_rule: Some(smart_rule.clone()),
+            item_ids: Vec::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        conn.execute(
+            "INSERT INTO playlists (id, name, description, is_smart, smart_rules_json, created_at, updated_at) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6)",
+            params![pl.id, pl.name, pl.description, rule_json, pl.created_at, pl.updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(pl)
+    }
+
+    pub fn update_smart_playlist(
+        &self,
+        id: &str,
+        name: &str,
+        description: Option<&str>,
+        smart_rule: &serde_json::Value,
+    ) -> Result<Playlist, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = Utc::now().timestamp_millis();
+        let rule_json = serde_json::to_string(smart_rule).map_err(|e| e.to_string())?;
+        let affected = conn
+            .execute(
+                "UPDATE playlists SET name = ?2, description = ?3, smart_rules_json = ?4, updated_at = ?5 WHERE id = ?1 AND is_smart = 1",
+                params![id, name, description, rule_json, now],
+            )
+            .map_err(|e| e.to_string())?;
+        if affected == 0 {
+            return Err("Smart playlist not found".into());
+        }
+        let created_at: i64 = conn
+            .query_row(
+                "SELECT created_at FROM playlists WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .unwrap_or(now);
+        Ok(Playlist {
+            id: id.to_string(),
+            name: name.to_string(),
+            description: description.map(|s| s.to_string()),
+            cover_path: None,
+            is_smart: true,
+            smart_rule: Some(smart_rule.clone()),
+            item_ids: Vec::new(),
+            created_at,
+            updated_at: now,
+        })
+    }
+
     pub fn delete_playlist(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM playlists WHERE id = ?1", params![id])
@@ -1189,5 +1302,47 @@ mod tests {
         assert_eq!(merged.id, "art1");
         assert_eq!(merged.artwork_path.as_deref(), Some(r"C:\cache\tmdb.jpg"));
         assert_eq!(merged.dominant_color.as_deref(), Some("#112233"));
+    }
+
+    #[test]
+    fn test_smart_playlist_and_batch_queue_playlist_roundtrip() {
+        let db = Database::open_in_memory().unwrap();
+        let m1 = db.upsert_media_item(&sample_audio("q1", "Track One", "Artist A")).unwrap();
+        let m2 = db.upsert_media_item(&sample_audio("q2", "Track Two", "Artist B")).unwrap();
+
+        let saved_queue = db
+            .create_playlist_from_items("Saved Queue", None, &[m2.id.clone(), m1.id.clone(), m2.id.clone()])
+            .unwrap();
+        assert_eq!(saved_queue.item_ids, vec![m2.id.clone(), m1.id.clone()]);
+
+        let rule = serde_json::json!({
+            "mediaType": "audio",
+            "favoritesOnly": true,
+            "sortBy": "mostPlayed",
+            "limit": 25
+        });
+        let smart = db
+            .create_smart_playlist("Hi-Res Favs", Some("Dynamic"), &rule)
+            .unwrap();
+        assert!(smart.is_smart);
+        assert_eq!(smart.smart_rule.as_ref(), Some(&rule));
+
+        let updated_rule = serde_json::json!({
+            "mediaType": "video",
+            "unfinishedOnly": true,
+            "sortBy": "recentlyPlayed",
+            "limit": 15
+        });
+        let updated = db
+            .update_smart_playlist(&smart.id, "Unfinished Cinema", None, &updated_rule)
+            .unwrap();
+        assert_eq!(updated.name, "Unfinished Cinema");
+        assert_eq!(updated.smart_rule.as_ref(), Some(&updated_rule));
+
+        let listed = db.list_playlists().unwrap();
+        assert_eq!(listed.len(), 2);
+        let found_smart = listed.iter().find(|p| p.id == smart.id).unwrap();
+        assert!(found_smart.is_smart);
+        assert_eq!(found_smart.smart_rule.as_ref(), Some(&updated_rule));
     }
 }

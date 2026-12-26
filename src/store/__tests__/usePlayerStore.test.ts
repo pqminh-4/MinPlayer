@@ -171,4 +171,31 @@ describe('usePlayerStore regressions', () => {
       stageLayout: 'split',
     });
   });
+
+  it('reorders queue items while keeping queueIndex anchored to current track', () => {
+    const a = makeTrack('a');
+    const b = makeTrack('b');
+    const c = makeTrack('c');
+    const d = makeTrack('d');
+
+    usePlayerStore.setState({
+      currentItem: b,
+      queue: [a, b, c, d],
+      queueIndex: 1,
+    });
+
+    // Move 'd' (3) before 'b' (0) -> queue becomes [d, a, b, c], queueIndex shifts 1 -> 2
+    usePlayerStore.getState().reorderQueue(3, 0);
+    expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual(['d', 'a', 'b', 'c']);
+    expect(usePlayerStore.getState().queueIndex).toBe(2);
+
+    // Move currently playing 'b' (2) to index 0 -> queue becomes [b, d, a, c], queueIndex becomes 0
+    usePlayerStore.getState().reorderQueue(2, 0);
+    expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual(['b', 'd', 'a', 'c']);
+    expect(usePlayerStore.getState().queueIndex).toBe(0);
+
+    // Out-of-bounds reorder is safely ignored
+    usePlayerStore.getState().reorderQueue(-1, 2);
+    expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual(['b', 'd', 'a', 'c']);
+  });
 });

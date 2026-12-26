@@ -9,10 +9,12 @@ import {
   PanelLeftOpen,
   Radio,
   Settings,
+  Sparkles,
 } from 'lucide-react';
 import type { NavSection } from '@/types/media';
 import { useUIStore } from '@/store/useUIStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
+import { evaluateSmartPlaylist } from '@/lib/smartPlaylist';
 import { getTranslations } from '@/i18n/translations';
 
 export function Sidebar() {
@@ -139,18 +141,28 @@ export function Sidebar() {
             {t.playlists.userSection}
           </div>
           <div className="flex flex-col gap-0.5">
-            {playlists.slice(0, 10).map((pl) => (
-              <button
-                key={pl.id}
-                onClick={() => openPlaylistInPage(pl.id)}
-                className="flex h-7 items-center justify-between rounded-md px-2.5 text-left text-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <span className="truncate">{pl.name}</span>
-                <span className="font-mono-num ml-2 text-[10px] text-[var(--text-muted)]">
-                  {pl.itemIds.length}
-                </span>
-              </button>
-            ))}
+            {playlists.slice(0, 10).map((pl) => {
+              const count = pl.isSmart
+                ? evaluateSmartPlaylist(pl.smartRule, items).length
+                : pl.itemIds.length;
+              return (
+                <button
+                  key={pl.id}
+                  onClick={() => openPlaylistInPage(pl.id)}
+                  className="flex h-7 items-center justify-between rounded-md px-2.5 text-left text-xs text-[var(--text-secondary)] transition-[color] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5 truncate">
+                    {pl.isSmart && (
+                      <Sparkles size={11} className="shrink-0 text-[var(--tone-teal)]" />
+                    )}
+                    <span className="truncate">{pl.name}</span>
+                  </span>
+                  <span className="font-mono-num ml-2 text-[10px] text-[var(--text-muted)]">
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

@@ -10,6 +10,8 @@ import {
   Loader2,
   Palette,
   RefreshCw,
+  RotateCcw,
+  Save,
   ShieldCheck,
   Trash2,
   XCircle,
@@ -19,12 +21,61 @@ import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUpdaterStore } from '@/store/useUpdaterStore';
 import { STUDIO_THEMES } from '@/styles/themes';
-import { tauriApi } from '@/lib/tauri';
+import { DEFAULT_GLOBAL_SHORTCUTS, tauriApi } from '@/lib/tauri';
 import { getTranslations } from '@/i18n/translations';
 import { GITHUB_REPO_SLUG, normalizeVersion } from '@/lib/updaterUtils';
 import { BrandLogo } from '@/components/common/BrandLogo';
 import { VisualizerModeIcon } from '@/components/player/VisualizerPicker';
 import { VISUALIZER_PALETTES, VISUALIZER_STYLES } from '@/lib/visualizer/presets';
+import type { GlobalShortcutsConfig } from '@/types/media';
+
+type GlobalShortcutField = keyof GlobalShortcutsConfig;
+
+function formatKeyboardEventToTauriShortcut(e: KeyboardEvent): string | null {
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return null;
+
+  const mediaKeys: Record<string, string> = {
+    MediaPlayPause: 'MediaPlayPause',
+    MediaTrackNext: 'MediaTrackNext',
+    MediaTrackPrevious: 'MediaTrackPrevious',
+    MediaStop: 'MediaStop',
+  };
+  if (e.key in mediaKeys) return mediaKeys[e.key];
+
+  const mods: string[] = [];
+  if (e.ctrlKey) mods.push('Ctrl');
+  if (e.altKey) mods.push('Alt');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.metaKey) mods.push('Super');
+
+  let keyPart = '';
+  if (/^F([1-9]|1[0-2])$/.test(e.key)) {
+    keyPart = e.key;
+  } else if (e.code.startsWith('Key') && e.code.length === 4) {
+    keyPart = e.code.slice(3);
+  } else if (e.code.startsWith('Digit') && e.code.length === 6) {
+    keyPart = e.code.slice(5);
+  } else if (e.code === 'Space') {
+    keyPart = 'Space';
+  } else if (e.key === 'ArrowUp') {
+    keyPart = 'Up';
+  } else if (e.key === 'ArrowDown') {
+    keyPart = 'Down';
+  } else if (e.key === 'ArrowLeft') {
+    keyPart = 'Left';
+  } else if (e.key === 'ArrowRight') {
+    keyPart = 'Right';
+  } else if (e.key.length === 1 && /[a-zA-Z0-9]/.test(e.key)) {
+    keyPart = e.key.toUpperCase();
+  }
+
+  if (!keyPart) return null;
+  if (mods.length === 0 && !/^F([1-9]|1[0-2])$/.test(keyPart)) {
+    // Require at least one modifier for regular character/arrow keys to avoid hijacking typing
+    return null;
+  }
+  return [...mods, keyPart].join('+');
+}
 
 export function SettingsPage() {
   const {
@@ -74,7 +125,21 @@ export function SettingsPage() {
 
   const [localTmdb, setLocalTmdb] = useState(tmdbApiKey);
   const [localFfmpeg, setLocalFfmpeg] = useState(ffmpegPath);
+  const [globalShortcuts, setGlobalShortcuts] = useState<GlobalShortcutsConfig>({
+    ...DEFAULT_GLOBAL_SHORTCUTS,
+  });
+  const [savedShortcuts, setSavedShortcuts] = useState<GlobalShortcutsConfig>({
+    ...DEFAULT_GLOBAL_SHORTCUTS,
+  });
+  const [recordingField, setRecordingField] = useState<GlobalShortcutField | null>(null);
+  const [savingShortcuts, setSavingShortcuts] = useState(false);
   const locale = language === 'vi' ? 'vi-VN' : 'en-US';
+
+  const shortcutsDirty =
+    globalShortcuts.playPause !== savedShortcuts.playPause ||
+    globalShortcuts.next !== savedShortcuts.next ||
+    globalShortcuts.prev !== savedShortcuts.prev ||
+    globalShortcuts.toggleMini !== savedShortcuts.toggleMini;
 
   useEffect(() => {
     setLocalTmdb(tmdbApiKey);
@@ -83,6 +148,71 @@ export function SettingsPage() {
   useEffect(() => {
     setLocalFfmpeg(ffmpegPath);
   }, [ffmpegPath]);
+
+  useEffect(() => {
+    let active = true;
+    void tauriApi.getGlobalShortcuts().then((cfg) => {
+      if (!active) return;
+      setGlobalShortcuts(cfg);
+      setSavedShortcuts(cfg);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!recordingField) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setRecordingField(null);
+        return;
+      }
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        setGlobalShortcuts((prev) => ({ ...prev, [recordingField]: '' }));
+        setRecordingField(null);
+        return;
+      }
+      const combo = formatKeyboardEventToTauriShortcut(e);
+      if (combo) {
+        setGlobalShortcuts((prev) => ({ ...prev, [recordingField]: combo }));
+        setRecordingField(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [recordingField]);
+
+  const handleSaveGlobalShortcuts = async () => {
+    setSavingShortcuts(true);
+    try {
+      const updated = await tauriApi.updateGlobalShortcuts(globalShortcuts);
+      setGlobalShortcuts(updated);
+      setSavedShortcuts(updated);
+      showToast(t.settings.shortcutsSavedToast, 'success');
+    } catch (err) {
+      showToast(String(err), 'error');
+    } finally {
+      setSavingShortcuts(false);
+    }
+  };
+
+  const handleResetGlobalShortcuts = async () => {
+    setSavingShortcuts(true);
+    try {
+      const updated = await tauriApi.updateGlobalShortcuts({ ...DEFAULT_GLOBAL_SHORTCUTS });
+      setGlobalShortcuts(updated);
+      setSavedShortcuts(updated);
+      setRecordingField(null);
+      showToast(t.settings.shortcutsResetToast, 'info');
+    } catch (err) {
+      showToast(String(err), 'error');
+    } finally {
+      setSavingShortcuts(false);
+    }
+  };
 
   const handleAddFolder = async (kind: 'music' | 'video' | 'mixed') => {
     const picked = await tauriApi.pickFolder();
@@ -565,38 +695,114 @@ export function SettingsPage() {
         </div>
       </section>
 
-      {/* 5. Keyboard Shortcuts */}
-      <section className="studio-card rounded-xl p-5">
-        <div className="mb-3.5 flex items-center gap-2">
-          <Keyboard size={16} className="text-[var(--text-muted)]" />
-          <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-            {t.settings.shortcutsTitle}
-          </h2>
-        </div>
-        <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
-          {[
-            ['Space', t.settings.shortcuts.playPause],
-            ['Ctrl + K', t.settings.shortcuts.commandPalette],
-            ['← / →', t.settings.shortcuts.seek],
-            ['M', t.settings.shortcuts.mute],
-            ['F', t.settings.shortcuts.fullscreen],
-            ['A', t.settings.shortcuts.audioTrack],
-            ['J / K', t.settings.shortcuts.audioDelay],
-            ['G / H', t.settings.shortcuts.subDelay],
-            ['S', t.settings.shortcuts.screenshot],
-            [', / .', t.settings.shortcuts.frameStep],
-            ['Alt + Shift + M', t.settings.shortcuts.miniPlayer],
-            ['V', t.settings.shortcuts.visualizerStage],
-            ['B', t.settings.shortcuts.visualizerCycle],
-          ].map(([key, desc]) => (
-            <div
-              key={key}
-              className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2"
+      {/* 5. Global & In-App Keyboard Shortcuts */}
+      <section className="studio-card space-y-5 rounded-xl p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Keyboard size={16} className="text-[var(--accent)]" />
+            <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+              {t.settings.shortcutsTitle}
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => void handleResetGlobalShortcuts()}
+              disabled={savingShortcuts}
+              className="studio-btn-secondary flex h-7.5 items-center gap-1.5 rounded-lg px-2.5 text-[11px]"
             >
-              <span className="text-[var(--text-secondary)]">{desc}</span>
-              <kbd className="studio-kbd rounded px-1.5 py-0.5 text-[10px]">{key}</kbd>
+              <RotateCcw size={12} />
+              {t.settings.resetShortcuts}
+            </button>
+            <button
+              onClick={() => void handleSaveGlobalShortcuts()}
+              disabled={savingShortcuts || !shortcutsDirty}
+              className="studio-btn-primary flex h-7.5 items-center gap-1.5 rounded-lg px-3 text-[11px] disabled:opacity-45"
+            >
+              <Save size={12} />
+              {t.settings.saveShortcuts}
+            </button>
+          </div>
+        </div>
+
+        {/* Customizable Global Shortcuts */}
+        <div className="space-y-2.5">
+          <div>
+            <div className="text-xs font-medium text-[var(--text-primary)]">
+              {t.settings.globalShortcutsTitle}
             </div>
-          ))}
+            <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+              {t.settings.globalShortcutsHint}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {(
+              [
+                ['playPause', t.settings.globalActions.playPause],
+                ['next', t.settings.globalActions.next],
+                ['prev', t.settings.globalActions.prev],
+                ['toggleMini', t.settings.globalActions.toggleMini],
+              ] as [GlobalShortcutField, string][]
+            ).map(([field, label]) => {
+              const isRecording = recordingField === field;
+              const value = globalShortcuts[field];
+              return (
+                <div
+                  key={field}
+                  className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
+                >
+                  <span className="truncate text-[var(--text-secondary)]">{label}</span>
+                  <button
+                    type="button"
+                    onClick={() => setRecordingField(isRecording ? null : field)}
+                    className={`font-mono-num shrink-0 rounded-md border px-2.5 py-1 text-[11px] font-medium transition-[border-color,color] ${
+                      isRecording
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : value
+                          ? 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--accent)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)]'
+                    }`}
+                  >
+                    {isRecording
+                      ? t.settings.pressShortcut
+                      : value || t.settings.shortcutDisabled}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* In-App Shortcuts Reference */}
+        <div className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
+          <div className="text-xs font-medium text-[var(--text-secondary)]">
+            {t.settings.inAppShortcutsTitle}
+          </div>
+          <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
+            {[
+              ['Space', t.settings.shortcuts.playPause],
+              ['Ctrl + K', t.settings.shortcuts.commandPalette],
+              ['← / →', t.settings.shortcuts.seek],
+              ['M', t.settings.shortcuts.mute],
+              ['F', t.settings.shortcuts.fullscreen],
+              ['A', t.settings.shortcuts.audioTrack],
+              ['J / K', t.settings.shortcuts.audioDelay],
+              ['G / H', t.settings.shortcuts.subDelay],
+              ['S', t.settings.shortcuts.screenshot],
+              [', / .', t.settings.shortcuts.frameStep],
+              [globalShortcuts.toggleMini || 'Alt + Shift + M', t.settings.shortcuts.miniPlayer],
+              ['V', t.settings.shortcuts.visualizerStage],
+              ['B', t.settings.shortcuts.visualizerCycle],
+            ].map(([key, desc]) => (
+              <div
+                key={desc}
+                className="flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2"
+              >
+                <span className="min-w-0 truncate text-[var(--text-secondary)]">{desc}</span>
+                <kbd className="studio-kbd shrink-0 rounded px-1.5 py-0.5 text-[10px]">{key}</kbd>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
     </div>

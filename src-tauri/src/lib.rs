@@ -9,7 +9,9 @@ use commands::AppState;
 use db::Database;
 use media::ffmpeg::FfmpegToolkit;
 use media::watcher::LibraryWatcher;
+use models::GlobalShortcutsConfig;
 use server::{start_media_server, MediaServerState};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::menu::{Menu, MenuItem};
@@ -83,6 +85,79 @@ pub fn rebuild_tray_menu(app: &AppHandle, lang: &str) -> Result<(), String> {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
         let menu = build_localized_tray_menu(app, lang)?;
         tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn validate_shortcut_uniqueness(config: &GlobalShortcutsConfig) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for combo in [
+        config.play_pause.trim(),
+        config.next.trim(),
+        config.prev.trim(),
+        config.toggle_mini.trim(),
+    ] {
+        if combo.is_empty() {
+            continue;
+        }
+        let norm = combo.to_ascii_lowercase();
+        if !seen.insert(norm) {
+            return Err(format!("Phím tắt '{combo}' bị trùng lặp giữa hai hành động."));
+        }
+    }
+    Ok(())
+}
+
+pub fn register_global_shortcuts_best_effort(app: &AppHandle, config: &GlobalShortcutsConfig) {
+    let _ = app.global_shortcut().unregister_all();
+    let entries = [
+        (config.play_pause.trim(), "play_pause"),
+        (config.next.trim(), "next"),
+        (config.prev.trim(), "prev"),
+        (config.toggle_mini.trim(), "toggle_mini"),
+    ];
+    for (combo, action) in entries {
+        if combo.is_empty() {
+            continue;
+        }
+        let app_h = app.clone();
+        let act = action.to_string();
+        let _ = app.global_shortcut().on_shortcut(combo, move |_app, _sc, ev| {
+            if ev.state == ShortcutState::Pressed {
+                let _ = app_h.emit("tray-action", act.as_str());
+            }
+        });
+    }
+}
+
+pub fn apply_global_shortcuts_strict(
+    app: &AppHandle,
+    config: &GlobalShortcutsConfig,
+) -> Result<(), String> {
+    validate_shortcut_uniqueness(config)?;
+    app.global_shortcut()
+        .unregister_all()
+        .map_err(|e| format!("Không thể đặt lại phím tắt toàn cục: {e}"))?;
+
+    let entries = [
+        (config.play_pause.trim(), "play_pause"),
+        (config.next.trim(), "next"),
+        (config.prev.trim(), "prev"),
+        (config.toggle_mini.trim(), "toggle_mini"),
+    ];
+    for (combo, action) in entries {
+        if combo.is_empty() {
+            continue;
+        }
+        let app_h = app.clone();
+        let act = action.to_string();
+        app.global_shortcut()
+            .on_shortcut(combo, move |_app, _sc, ev| {
+                if ev.state == ShortcutState::Pressed {
+                    let _ = app_h.emit("tray-action", act.as_str());
+                }
+            })
+            .map_err(|e| format!("Phím tắt '{combo}' không hợp lệ hoặc đang được ứng dụng khác dùng: {e}"))?;
     }
     Ok(())
 }
@@ -196,6 +271,11 @@ pub fn run() {
                 .filter(|arg| !arg.starts_with('-') && std::path::Path::new(arg).exists())
                 .collect();
 
+            let initial_shortcuts: GlobalShortcutsConfig = saved_settings
+                .get("globalShortcuts")
+                .and_then(|v| serde_json::from_str::<GlobalShortcutsConfig>(v).ok())
+                .unwrap_or_default();
+
             app.manage(AppState {
                 db,
                 ffmpeg,
@@ -207,6 +287,7 @@ pub fn run() {
                 window_vibrancy: window_vibrancy.clone(),
                 mica_dark_mode,
                 mini_toggling: Arc::new(AtomicBool::new(false)),
+                global_shortcuts: Mutex::new(initial_shortcuts.clone()),
                 watcher,
                 startup_files: Mutex::new(startup_files),
             });
@@ -282,23 +363,8 @@ pub fn run() {
                 });
             }
 
-            // Register Global Media Keys gracefully
-            let shortcut_app = app.handle().clone();
-            let shortcuts = [
-                ("MediaPlayPause", "play_pause"),
-                ("MediaTrackNext", "next"),
-                ("MediaTrackPrevious", "prev"),
-                ("Alt+Shift+M", "toggle_mini"),
-            ];
-            for (combo, action) in shortcuts {
-                let app_h = shortcut_app.clone();
-                let act = action.to_string();
-                let _ = app.global_shortcut().on_shortcut(combo, move |_app, _sc, ev| {
-                    if ev.state == ShortcutState::Pressed {
-                        let _ = app_h.emit("tray-action", act.as_str());
-                    }
-                });
-            }
+            // Register Global Media Keys gracefully using persisted or default bindings
+            register_global_shortcuts_best_effort(app.handle(), &initial_shortcuts);
 
             Ok(())
         })
@@ -323,6 +389,9 @@ pub fn run() {
             commands::record_play,
             commands::list_playlists,
             commands::create_playlist,
+            commands::create_playlist_from_items,
+            commands::create_smart_playlist,
+            commands::update_smart_playlist,
             commands::delete_playlist,
             commands::add_to_playlist,
             commands::remove_from_playlist,
@@ -342,7 +411,36 @@ pub fn run() {
             commands::take_startup_files,
             commands::toggle_mini_player,
             commands::update_tray_language,
+            commands::get_global_shortcuts,
+            commands::update_global_shortcuts,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MinPlayer");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_shortcut_uniqueness() {
+        let def = GlobalShortcutsConfig::default();
+        assert!(validate_shortcut_uniqueness(&def).is_ok());
+
+        let dup = GlobalShortcutsConfig {
+            play_pause: "Alt+Shift+M".into(),
+            next: "MediaTrackNext".into(),
+            prev: "".into(),
+            toggle_mini: "alt+shift+m".into(),
+        };
+        assert!(validate_shortcut_uniqueness(&dup).is_err());
+
+        let empty_ok = GlobalShortcutsConfig {
+            play_pause: "".into(),
+            next: "".into(),
+            prev: "".into(),
+            toggle_mini: "Ctrl+Shift+M".into(),
+        };
+        assert!(validate_shortcut_uniqueness(&empty_ok).is_ok());
+    }
 }

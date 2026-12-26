@@ -1,0 +1,92 @@
+name: CI — MinPlayer Quality & Build Gate
+
+on:
+  push:
+    branches:
+      - main
+      - 'redesign/**'
+      - 'feat/**'
+      - 'fix/**'
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Audit zero legacy MinDesign dependencies
+        shell: pwsh
+        run: |
+          $hits = git grep -n -E "vendor/mindesign|minstudio-ui|minstudio-gpui|minstudio-tokens|minstudio-aether"
+          if ($LASTEXITCODE -eq 0 -and $hits) {
+            Write-Error "Forbidden MinDesign dependency detected:`n$hits"
+            exit 1
+          }
+          Write-Host "Decoupling audit passed (0 matches)."
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Rust build cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ./src-tauri -> target
+            ./setup-bootstrapper/src-tauri -> target
+
+      - name: Install main frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install setup-bootstrapper dependencies
+        shell: pwsh
+        run: pnpm --dir setup-bootstrapper install --frozen-lockfile
+
+      - name: Type-check main frontend (tsc)
+        run: pnpm exec tsc -b --noEmit
+
+      - name: Run main frontend unit tests (vitest)
+        run: pnpm test
+
+      - name: Build main frontend (vite)
+        run: pnpm run build
+
+      - name: Type-check & build setup-bootstrapper frontend
+        shell: pwsh
+        run: |
+          pnpm --dir setup-bootstrapper exec tsc -b --noEmit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --dir setup-bootstrapper run build
+
+      - name: Run Rust Clippy (main app)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust unit tests (main app)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Run Rust Clippy (setup-bootstrapper)
+        run: cargo clippy --manifest-path setup-bootstrapper/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust tests (setup-bootstrapper)
+        run: cargo test --manifest-path setup-bootstrapper/src-tauri/Cargo.toml

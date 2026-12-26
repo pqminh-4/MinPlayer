@@ -5,6 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { open } from '@tauri-apps/plugin-dialog';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import type {
+  GlobalShortcutsConfig,
   InsightsData,
   LibraryFolder,
   MediaItem,
@@ -12,7 +13,49 @@ import type {
   PlayHistoryItem,
   Playlist,
   ScanProgressEvent,
+  SmartPlaylistRule,
 } from '@/types/media';
+
+export const DEFAULT_GLOBAL_SHORTCUTS: GlobalShortcutsConfig = {
+  playPause: 'MediaPlayPause',
+  next: 'MediaTrackNext',
+  prev: 'MediaTrackPrevious',
+  toggleMini: 'Alt+Shift+M',
+};
+
+function parseM3uTextLocal(content: string): ParsedM3uEntry[] {
+  const entries: ParsedM3uEntry[] = [];
+  let pendingTitle: string | null = null;
+  let pendingGroup: string | null = null;
+  let pendingLogo: string | null = null;
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#EXTINF:')) {
+      const commaIdx = line.indexOf(',');
+      if (commaIdx >= 0) {
+        const title = line.slice(commaIdx + 1).trim();
+        if (title) pendingTitle = title;
+      }
+      const grpMatch = line.match(/group-title="([^"]+)"/i);
+      pendingGroup = grpMatch ? grpMatch[1] : null;
+      const logoMatch = line.match(/tvg-logo="([^"]+)"/i);
+      pendingLogo = logoMatch ? logoMatch[1] : null;
+    } else if (!line.startsWith('#') && /^https?:\/\//i.test(line)) {
+      entries.push({
+        title: pendingTitle || line.split('/').pop() || 'Live Stream',
+        url: line,
+        group: pendingGroup,
+        logo: pendingLogo,
+      });
+      pendingTitle = null;
+      pendingGroup = null;
+      pendingLogo = null;
+    }
+  }
+  return entries;
+}
 
 export function isTauriEnv(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -112,19 +155,22 @@ export const tauriApi = {
   async batchAddStreams(
     entries: { title: string; url: string; genre?: string | null }[],
   ): Promise<number> {
-    if (!isTauriEnv()) return 0;
+    if (!isTauriEnv()) return entries.filter((e) => /^https?:\/\//i.test(e.url.trim())).length;
     return invoke<number>('batch_add_streams', { entries });
   },
 
   async deleteMediaItem(id: string): Promise<void> {
+    if (!isTauriEnv()) return;
     return invoke('delete_media_item', { id });
   },
 
   async parseM3uFile(path: string): Promise<ParsedM3uEntry[]> {
+    if (!isTauriEnv()) return [];
     return invoke<ParsedM3uEntry[]>('parse_m3u_file', { path });
   },
 
   async parseM3uText(content: string): Promise<ParsedM3uEntry[]> {
+    if (!isTauriEnv()) return parseM3uTextLocal(content);
     return invoke<ParsedM3uEntry[]>('parse_m3u_text', { content });
   },
 
@@ -153,10 +199,101 @@ export const tauriApi = {
   },
 
   async createPlaylist(name: string, description?: string): Promise<Playlist> {
+    if (!isTauriEnv()) {
+      const now = Date.now();
+      return {
+        id: `preview-pl-${now}`,
+        name,
+        description: description ?? null,
+        isSmart: false,
+        smartRule: null,
+        itemIds: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
     return invoke<Playlist>('create_playlist', { name, description: description ?? null });
   },
 
+  async createPlaylistFromItems(
+    name: string,
+    mediaIds: string[],
+    description?: string,
+  ): Promise<Playlist> {
+    if (!isTauriEnv()) {
+      const now = Date.now();
+      return {
+        id: `preview-pl-${now}`,
+        name,
+        description: description ?? null,
+        isSmart: false,
+        smartRule: null,
+        itemIds: Array.from(new Set(mediaIds)),
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+    return invoke<Playlist>('create_playlist_from_items', {
+      name,
+      description: description ?? null,
+      mediaIds,
+    });
+  },
+
+  async createSmartPlaylist(
+    name: string,
+    smartRule: SmartPlaylistRule,
+    description?: string,
+  ): Promise<Playlist> {
+    if (!isTauriEnv()) {
+      const now = Date.now();
+      return {
+        id: `preview-smart-${now}`,
+        name,
+        description: description ?? null,
+        isSmart: true,
+        smartRule,
+        itemIds: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+    return invoke<Playlist>('create_smart_playlist', {
+      name,
+      description: description ?? null,
+      smartRule,
+    });
+  },
+
+  async updateSmartPlaylist(
+    id: string,
+    name: string,
+    smartRule: SmartPlaylistRule,
+    description?: string,
+  ): Promise<Playlist> {
+    if (!isTauriEnv()) {
+      const now = Date.now();
+      return {
+        id,
+        name,
+        description: description ?? null,
+        isSmart: true,
+        smartRule,
+        itemIds: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+    return invoke<Playlist>('update_smart_playlist', {
+      id,
+      name,
+      description: description ?? null,
+      smartRule,
+    });
+  },
+
   async deletePlaylist(id: string): Promise<void> {
+    if (!isTauriEnv()) return;
     return invoke('delete_playlist', { id });
   },
 
@@ -281,6 +418,31 @@ export const tauriApi = {
   async updateTrayLanguage(language: string): Promise<void> {
     if (!isTauriEnv()) return;
     await invoke('update_tray_language', { language }).catch(() => {});
+  },
+
+  async getGlobalShortcuts(): Promise<GlobalShortcutsConfig> {
+    if (!isTauriEnv()) {
+      try {
+        const raw = localStorage.getItem('minplayer_globalShortcuts');
+        if (raw) return { ...DEFAULT_GLOBAL_SHORTCUTS, ...(JSON.parse(raw) as Partial<GlobalShortcutsConfig>) };
+      } catch {
+        // Ignore unavailable localStorage
+      }
+      return { ...DEFAULT_GLOBAL_SHORTCUTS };
+    }
+    return invoke<GlobalShortcutsConfig>('get_global_shortcuts');
+  },
+
+  async updateGlobalShortcuts(config: GlobalShortcutsConfig): Promise<GlobalShortcutsConfig> {
+    if (!isTauriEnv()) {
+      try {
+        localStorage.setItem('minplayer_globalShortcuts', JSON.stringify(config));
+      } catch {
+        // Ignore unavailable localStorage
+      }
+      return config;
+    }
+    return invoke<GlobalShortcutsConfig>('update_global_shortcuts', { config });
   },
 
   // Native File / Folder Dialogs

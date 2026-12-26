@@ -138,6 +138,7 @@ interface PlayerState {
 
   addToQueue: (items: MediaItem[]) => void;
   playNextInQueue: (item: MediaItem) => void;
+  reorderQueue: (fromIndex: number, toIndex: number) => void;
   removeFromQueue: (index: number) => void;
   clearQueue: () => void;
 
@@ -506,6 +507,34 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       filtered.splice(insertAt, 0, item);
       const newIdx = s.currentItem ? filtered.findIndex((i) => i.id === s.currentItem!.id) : -1;
       return { queue: filtered, queueIndex: newIdx };
+    });
+  },
+
+  reorderQueue: (fromIndex, toIndex) => {
+    set((s) => {
+      const len = s.queue.length;
+      if (
+        fromIndex === toIndex ||
+        fromIndex < 0 ||
+        fromIndex >= len ||
+        toIndex < 0 ||
+        toIndex >= len
+      ) {
+        return s;
+      }
+      const next = [...s.queue];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+
+      let nextIndex = s.queueIndex;
+      if (s.queueIndex === fromIndex) {
+        nextIndex = toIndex;
+      } else if (fromIndex < s.queueIndex && toIndex >= s.queueIndex) {
+        nextIndex = s.queueIndex - 1;
+      } else if (fromIndex > s.queueIndex && toIndex <= s.queueIndex) {
+        nextIndex = s.queueIndex + 1;
+      }
+      return { queue: next, queueIndex: nextIndex };
     });
   },
 

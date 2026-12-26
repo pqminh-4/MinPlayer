@@ -193,3 +193,23 @@ pub struct SetupSeedConfig {
     pub language: Option<String>,
     pub initial_folder: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GlobalShortcutsConfig {
+    pub play_pause: String,
+    pub next: String,
+    pub prev: String,
+    pub toggle_mini: String,
+}
+
+impl Default for GlobalShortcutsConfig {
+    fn default() -> Self {
+        Self {
+            play_pause: "MediaPlayPause".into(),
+            next: "MediaTrackNext".into(),
+            prev: "MediaTrackPrevious".into(),
+            toggle_mini: "Alt+Shift+M".into(),
+        }
+    }
+}

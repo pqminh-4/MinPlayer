@@ -7,8 +7,9 @@ import type {
   PlayHistoryItem,
   Playlist,
   ScanProgressEvent,
+  SmartPlaylistRule,
 } from '@/types/media';
-import { tauriApi } from '@/lib/tauri';
+import { isTauriEnv, tauriApi } from '@/lib/tauri';
 
 interface LibraryState {
   serverInfo: MediaServerInfo | null;
@@ -43,6 +44,22 @@ interface LibraryState {
   replaceItemLocally: (item: MediaItem) => void;
 
   createPlaylist: (name: string, description?: string) => Promise<Playlist>;
+  createPlaylistFromItems: (
+    name: string,
+    mediaIds: string[],
+    description?: string,
+  ) => Promise<Playlist>;
+  createSmartPlaylist: (
+    name: string,
+    rule: SmartPlaylistRule,
+    description?: string,
+  ) => Promise<Playlist>;
+  updateSmartPlaylist: (
+    id: string,
+    name: string,
+    rule: SmartPlaylistRule,
+    description?: string,
+  ) => Promise<Playlist>;
   deletePlaylist: (id: string) => Promise<void>;
   addToPlaylist: (playlistId: string, mediaId: string) => Promise<void>;
   removeFromPlaylist: (playlistId: string, mediaId: string) => Promise<void>;
@@ -128,14 +145,48 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   addStream: async (title, url, genre) => {
     const item = await tauriApi.addStream(title, url, genre);
-    await get().refreshLibrary();
+    if (isTauriEnv()) {
+      await get().refreshLibrary();
+    } else {
+      set((s) => ({ items: [item, ...s.items] }));
+    }
     return item;
   },
 
   batchAddStreams: async (entries) => {
     const added = await tauriApi.batchAddStreams(entries);
     if (added > 0) {
-      await get().refreshLibrary();
+      if (isTauriEnv()) {
+        await get().refreshLibrary();
+      } else {
+        const now = Date.now();
+        const existing = new Set(get().items.map((i) => i.streamUrl).filter(Boolean));
+        const previewItems: MediaItem[] = [];
+        entries.forEach((e, idx) => {
+          const u = e.url.trim();
+          if (!/^https?:\/\//i.test(u) || existing.has(u)) return;
+          existing.add(u);
+          previewItems.push({
+            id: `preview-stream-${now}-${idx}`,
+            streamUrl: u,
+            mediaType: 'stream',
+            title: e.title.trim() || 'Live Stream',
+            genre: e.genre ?? 'IPTV / M3U',
+            durationMs: 0,
+            fileSize: 0,
+            audioTracks: [],
+            subtitleTracks: [],
+            resumePositionMs: 0,
+            completed: false,
+            playCount: 0,
+            isFavorite: false,
+            addedAt: now,
+          });
+        });
+        if (previewItems.length > 0) {
+          set((s) => ({ items: [...previewItems, ...s.items] }));
+        }
+      }
     }
     return added;
   },
@@ -183,6 +234,26 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     const pl = await tauriApi.createPlaylist(name, description);
     set((s) => ({ playlists: [pl, ...s.playlists] }));
     return pl;
+  },
+
+  createPlaylistFromItems: async (name, mediaIds, description) => {
+    const pl = await tauriApi.createPlaylistFromItems(name, mediaIds, description);
+    set((s) => ({ playlists: [pl, ...s.playlists] }));
+    return pl;
+  },
+
+  createSmartPlaylist: async (name, rule, description) => {
+    const pl = await tauriApi.createSmartPlaylist(name, rule, description);
+    set((s) => ({ playlists: [pl, ...s.playlists] }));
+    return pl;
+  },
+
+  updateSmartPlaylist: async (id, name, rule, description) => {
+    const updated = await tauriApi.updateSmartPlaylist(id, name, rule, description);
+    set((s) => ({
+      playlists: s.playlists.map((p) => (p.id === id ? updated : p)),
+    }));
+    return updated;
   },
 
   deletePlaylist: async (id) => {

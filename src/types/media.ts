@@ -69,10 +69,31 @@ export interface LibraryFolder {
   lastScannedAt?: number | null;
 }
 
+export type SmartSortBy =
+  | 'mostPlayed'
+  | 'recentlyAdded'
+  | 'recentlyPlayed'
+  | 'titleAsc'
+  | 'longest';
+
 export interface SmartPlaylistRule {
-  kind: 'most_played' | 'recently_added' | 'favorites' | 'lossless' | 'unwatched_movies' | 'genre';
-  value?: string;
-  limit?: number;
+  mediaType?: MediaType | null;
+  favoritesOnly?: boolean;
+  losslessOnly?: boolean;
+  unfinishedOnly?: boolean;
+  minPlayCount?: number | null;
+  addedWithinDays?: number | null;
+  genreContains?: string | null;
+  artistContains?: string | null;
+  sortBy: SmartSortBy;
+  limit?: number | null;
+}
+
+export interface GlobalShortcutsConfig {
+  playPause: string;
+  next: string;
+  prev: string;
+  toggleMini: string;
 }
 
 export interface Playlist {
