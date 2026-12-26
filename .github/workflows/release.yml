@@ -1,4 +1,4 @@
-name: Release MinPlayer v4 (Pure Rust GPUI & MinSetup v4)
+name: Release MinPlayer (Windows Auto-Update)
 
 on:
   push:
@@ -10,108 +10,158 @@ permissions:
   contents: write
 
 jobs:
-  publish-windows:
-    runs-on: windows-latest
+  publish-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            args: '--bundles nsis'
+
+    runs-on: ${{ matrix.platform }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify version parity across manifests and Git tag
+        id: version_check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkgVer = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $tauriConfVer = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $setupConfVer = (Get-Content -Raw setup-bootstrapper/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+
+          $mainCargoMatch = Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $setupCargoMatch = Select-String -Path setup-bootstrapper/src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $mainCargoVer = $mainCargoMatch.Matches[0].Groups[1].Value
+          $setupCargoVer = $setupCargoMatch.Matches[0].Groups[1].Value
+
+          $versions = [ordered]@{
+            "package.json" = $pkgVer
+            "src-tauri/tauri.conf.json" = $tauriConfVer
+            "src-tauri/Cargo.toml" = $mainCargoVer
+            "setup-bootstrapper/src-tauri/Cargo.toml" = $setupCargoVer
+            "setup-bootstrapper/src-tauri/tauri.conf.json" = $setupConfVer
+          }
+          foreach ($kv in $versions.GetEnumerator()) {
+            Write-Host "$($kv.Key): $($kv.Value)"
+            if ($kv.Value -ne $pkgVer) {
+              throw "Version mismatch: $($kv.Key) ($($kv.Value)) != package.json ($pkgVer)"
+            }
+          }
+
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tagName = "${{ github.ref_name }}"
+            $expectedTag = "v$pkgVer"
+            if ($tagName -ne $expectedTag) {
+              throw "Git tag ($tagName) does not match manifest version ($expectedTag)"
+            }
+          }
+
+          # Generate dynamic release notes from git commits since previous tag
+          $currentTag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "" }
+          $prevTag = git describe --tags --abbrev=0 --exclude "$currentTag" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $prevTag) {
+            $commits = git log "$prevTag..HEAD" --pretty=format:"- %s (%h)" --no-merges
+          } else {
+            $commits = git log -n 15 --pretty=format:"- %s (%h)" --no-merges
+          }
+          if (-not $commits) {
+            $commits = "- Cải thiện giao diện, hiệu năng và độ ổn định."
+          }
+
+          $notes = @(
+            "### Có gì mới trong MinPlayer v$pkgVer"
+            ""
+            $commits
+            ""
+            "---"
+            "- Tải **MinPlayer-Aurora-Setup-v$pkgVer.exe** để trải nghiệm trình cài đặt All-in-One Offline."
+            "- Bản cập nhật này đã được ký số mật mã **Ed25519** — ứng dụng MinPlayer đã cài sẽ tự động nhận thông báo và cập nhật 1 chạm."
+          ) -join "`n"
+
+          $eof = "RELEASE_NOTES_EOF_" + [guid]::NewGuid().ToString("N")
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$pkgVer"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "notes<<$eof"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $notes
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $eof
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
 
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ./src-tauri -> target
+            ./setup-bootstrapper/src-tauri -> target
 
-      - name: Run Pure Rust workspace clippy & tests
-        shell: pwsh
-        run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --workspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          powershell -ExecutionPolicy Bypass -File ./scripts/test-local-updater.ps1 -PubkeyConsistencyOnly
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
 
-      - name: Ensure NSIS is available
+      - name: Install Aurora Setup Bootstrapper dependencies
         shell: pwsh
-        run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
-            choco install nsis -y
-          }
+        run: pnpm --dir setup-bootstrapper install --frozen-lockfile
 
-      - name: Build Pure Rust GPUI Release & Per-User NSIS Installer
-        shell: pwsh
-        run: |
-          powershell -ExecutionPolicy Bypass -File ./scripts/build-native-release.ps1 -SkipTests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Type-check main frontend
+        run: pnpm exec tsc -b --noEmit
 
-      - name: Sign NSIS Installer (Ed25519 Minisign) & generate latest.json
-        shell: pwsh
+      - name: Type-check Aurora Setup frontend
+        run: pnpm --dir setup-bootstrapper exec tsc --noEmit
+
+      - name: Run frontend unit tests
+        run: pnpm test
+
+      - name: Run Rust Clippy (main app)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust unit tests (main app)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Run Rust Clippy (Aurora Setup)
+        run: cargo clippy --manifest-path setup-bootstrapper/src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust unit tests (Aurora Setup)
+        run: cargo test --manifest-path setup-bootstrapper/src-tauri/Cargo.toml
+
+      - name: Build, Sign Ed25519 & Publish GitHub Release
+        uses: tauri-apps/tauri-action@v0
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          $rootCargo = [System.IO.File]::ReadAllText("./Cargo.toml")
-          $ver = [regex]::Match($rootCargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
-          if (-not $ver) { throw "Unable to read workspace version from Cargo.toml" }
-          $setup = "./dist-release/MinPlayer_${ver}_x64-setup.exe"
-          if (-not (Test-Path $setup)) { throw "Missing native setup: $setup" }
-
-          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
-            npx -y @tauri-apps/cli@2 signer sign --app-version $ver $setup
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $sigPath = "$setup.sig"
-            if (-not (Test-Path $sigPath)) { throw "Missing signature file: $sigPath" }
-            $sigText = ([System.IO.File]::ReadAllText($sigPath)).Trim()
-            $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-            $downloadUrl = "https://github.com/${{ github.repository }}/releases/download/v${ver}/MinPlayer_${ver}_x64-setup.exe"
-            $entry = @{
-              signature = $sigText
-              url = $downloadUrl
-            }
-            $manifest = @{
-              version = $ver
-              notes = "MinPlayer v${ver} — Pure Rust GPUI 0.3 DirectX 11: Gapless 0ms & Equal-Power Crossfade, Volume Boost 200%, Balance, Night Mode, 9 EQ Presets, Sleep Fade-Out, Win32 System Tray (Alt+Shift+M) & Single-Instance Open With IPC, SMTC Timeline, True OS Fullscreen + Cinema Auto-Hiding HUD / Aspect Ratio / Screenshot / Audio Delay / Series & IPTV Video, Drag-Reorder Queue, Library Grouping & Hardened Stability/VRAM"
-              pub_date = $pubDate
-              platforms = @{
-                "windows-x86_64" = $entry
-                "windows-x86_64-nsis" = $entry
-              }
-            } | ConvertTo-Json -Depth 5
-            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-            [System.IO.File]::WriteAllText("./dist-release/latest.json", $manifest, $utf8NoBom)
-          } else {
-            if ($env:GITHUB_REF -like "refs/tags/v*") {
-              throw "TAURI_SIGNING_PRIVATE_KEY secret is required for tagged releases to preserve Ed25519 Auto-Update!"
-            }
-            Write-Warning "TAURI_SIGNING_PRIVATE_KEY not configured; skipping Ed25519 manifest generation."
-          }
-
-      - name: Build Pure Rust GPUI All-in-One Offline MinSetup v4
-        shell: pwsh
-        run: |
-          powershell -ExecutionPolicy Bypass -File ./scripts/build-aurora-setup.ps1 -SkipMainBuild
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/v')
         with:
-          name: "MinPlayer ${{ github.ref_name }}"
-          body: |
-            ## MinPlayer ${{ github.ref_name }} — Pure Rust GPUI 0.3 · Full-Stack Audio/Cinema Pro, System Tray & Stability Upgrade
+          tagName: v__VERSION__
+          releaseName: 'MinPlayer v__VERSION__'
+          releaseBody: ${{ steps.version_check.outputs.notes }}
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}
 
-            ### Điểm nổi bật trong bản phát hành này
-            - **Audio Engine & DSP 0ms thế hệ mới:** Bổ sung **Gapless 0ms & Equal-Power Crossfade (0–12s)** qua bộ đệm Dual-Deck PCM, **Volume Boost 0–200%**, **Stereo Balance**, **Night Mode (nén động 4:1)**, **Audio Delay (`J`/`K`)** đồng bộ video, **9 Preset EQ** (`Jazz`, `Classical`, `R&B`) và **Sleep Timer Fade-out 10 giây cuối** (15–120 phút & nhập tùy chỉnh).
-            - **Cinema Pro nâng cấp toàn diện:** Chuyển sang **Toàn màn hình OS thực (`F`/`Esc`)** kèm **HUD tự ẩn theo chuột**, **Tỉ lệ khung hình (`Auto`/`16:9`/`4:3`/`21:9`/`Fill`)**, **Chụp ảnh khung hình (`S`)**, **Tiếp tục xem (Continue Watching)** & **Nhóm Series / Mùa / Tập**, hỗ trợ **IPTV / Video Stream M3U**, dải tốc độ **0.5x–2.0x** thích ứng FPS tối ưu băng thông, sửa đúng dấu độ trễ phụ đề (`G`/`H`) & hiển thị nhiều dòng phụ đề chồng thời gian.
-            - **Tích hợp Windows 11 Native:** Thêm **Win32 System Tray** song ngữ VI/EN (tùy chọn thu nhỏ xuống khay hệ thống khi bấm X), phím nóng toàn cục **`Alt+Shift+M`** bật/tắt Mini-Player, **Single-Instance Mutex + Named Pipe IPC** chuyển tiếp tệp Windows Open With vào cửa sổ đang mở, **SMTC Timeline Properties** và tự kiểm tra cập nhật **Ed25519** ẩn lúc khởi động kèm Release Notes.
-            - **Thư viện, Hàng chờ, Lời bài hát & Thống kê chính xác:** Nhóm Thư viện theo **Album / Nghệ sĩ / Thể loại** kèm ảnh bìa cache & tiến trình quét trực tiếp; **Hàng chờ kéo-thả** + **Lưu thành Playlist**; **Command Palette (`Ctrl+K`)** điều hướng `↑↓`/`Enter`; nạp tệp `.lrc` ngoài / chỉnh độ trễ `±0.25s`; đổi tên Playlist & chỉnh sửa luật Smart Playlist; sửa chính xác lượt phát và **thời lượng nghe thực** theo nghệ sĩ kèm **Lịch sử phát gần đây**.
-            - **Độ ổn định, Hiệu năng & Bộ cài `MinSetup v4`:** Vá panic UTF-8 trong bộ phân tích LRC, diệt ngay tiến trình FFmpeg thừa (`Child::kill()`) & chống rò rỉ VRAM DirectX 11 khi ẩn cửa sổ, tối ưu thanh trượt pointer-capture không mất kéo; đăng ký đủ **12 định dạng Open With** trong cả `MinSetup` lẫn NSIS, hợp nhất khóa Ed25519 về nguồn duy nhất `assets/updater-pubkey.b64` và tinh gọn tài nguyên nhúng.
-          files: |
-            dist-release/MinPlayer-MinSetup-v*.exe
-            dist-release/MinPlayer_*_x64-setup.exe
-            dist-release/MinPlayer_*_x64-setup.exe.sig
-            dist-release/latest.json
+      - name: Build All-in-One Offline Aurora Setup Bootstrapper
+        shell: pwsh
+        run: ./scripts/build-aurora-setup.ps1 -SkipMainBuild
+
+      - name: Upload All-in-One Aurora Setup to GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
+          $tag = "v$($pkg.version)"
+          gh release upload $tag "dist-release/MinPlayer-Aurora-Setup-$tag.exe" --clobber

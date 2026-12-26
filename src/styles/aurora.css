@@ -1,0 +1,509 @@
+@import "tailwindcss" source("../");
+
+/* =========================================================
+   MINPLAYER — MACOS SEQUOIA / ARC TACTILE CRAFT
+   Hi-Fi Listening Room & Cinema Theatre
+   Forest Emerald + Deep Teal 2-Tone Ambient Wash
+   Airy Translucent Cards (84%) + 1px Top Specular Edge
+   ========================================================= */
+
+:root,
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --font-sans: "Inter", "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
+  --font-display: "Be Vietnam Pro", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Sequoia Neutral Graphite Dark (#111414) + Forest Emerald & Deep Teal Wash */
+  --bg-canvas: #111414;
+  --bg-canvas-wash:
+    linear-gradient(
+      142deg,
+      rgba(34, 160, 107, 0.09) 0%,
+      rgba(26, 127, 142, 0.065) 46%,
+      rgba(22, 34, 42, 0.075) 100%
+    ),
+    #111414;
+  --bg-chrome: rgba(20, 24, 24, 0.84);
+  --bg-chrome-mica: rgba(18, 22, 22, 0.74);
+  --bg-surface: rgba(26, 30, 31, 0.86);
+  --bg-surface-solid: #1a1e1f;
+  --bg-surface-hover: rgba(34, 40, 41, 0.90);
+  --bg-elevated: rgba(23, 27, 27, 0.96);
+  --bg-subtle: rgba(255, 255, 255, 0.05);
+  --bg-subtle-hover: rgba(255, 255, 255, 0.09);
+  --bg-input: rgba(17, 20, 20, 0.72);
+
+  /* Crisp Hairline Borders & Top Specular Highlight */
+  --border-subtle: rgba(255, 255, 255, 0.085);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --edge-top: rgba(255, 255, 255, 0.09);
+
+  /* Ink Hierarchy */
+  --text-primary: #f3f5f4;
+  --text-secondary: #a8b2ae;
+  --text-muted: #788480;
+
+  /* Forest Emerald (#22A06B / #1B8759) + Deep Teal (#1A7F8E) */
+  --accent: #34c789;
+  --accent-secondary: #2aa3b3;
+  --accent-solid: #22a06b;
+  --accent-solid-hover: #1b8759;
+  --accent-satin-top: #22a06b;
+  --accent-satin-bottom: #187a51;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(34, 160, 107, 0.14);
+  --accent-border: rgba(34, 160, 107, 0.32);
+
+  /* macOS Settings Semantic Muted Icon Tones */
+  --tone-emerald: #22a06b;
+  --tone-teal: #1a7f8e;
+  --tone-sapphire: #5b93d6;
+  --tone-amber: #d99b26;
+  --tone-indigo: #7c85d6;
+  --tone-rose: #d96b82;
+
+  /* Status */
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.12);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.12);
+
+  /* Natural Physical Shadows */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 8px 24px -8px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.30);
+  --shadow-lg: 0 20px 46px -10px rgba(0, 0, 0, 0.68), 0 2px 6px rgba(0, 0, 0, 0.36);
+
+  /* Visualizer theme triplets */
+  --aurora-1: 34 160 107;
+  --aurora-2: 26 127 142;
+  --aurora-3: 91 147 214;
+  --album-tint: 34 160 107;
+}
+
+:root[data-mode="light"] {
+  color-scheme: light;
+
+  /* Sequoia Sage / Warm Porcelain Light (#F6F7F5) 2-Tone Wash */
+  --bg-canvas: #f6f7f5;
+  --bg-canvas-wash:
+    linear-gradient(
+      142deg,
+      rgba(34, 160, 107, 0.075) 0%,
+      rgba(26, 127, 142, 0.055) 48%,
+      rgba(91, 147, 214, 0.04) 100%
+    ),
+    #f6f7f5;
+  --bg-chrome: rgba(246, 247, 245, 0.84);
+  --bg-chrome-mica: rgba(246, 247, 245, 0.72);
+  --bg-surface: rgba(255, 255, 255, 0.86);
+  --bg-surface-solid: #ffffff;
+  --bg-surface-hover: rgba(255, 255, 255, 0.95);
+  --bg-elevated: rgba(252, 253, 251, 0.96);
+  --bg-subtle: rgba(17, 24, 21, 0.045);
+  --bg-subtle-hover: rgba(17, 24, 21, 0.085);
+  --bg-input: rgba(238, 241, 239, 0.78);
+
+  /* Crisp Hairline Borders & Top Specular Highlight */
+  --border-subtle: rgba(17, 24, 21, 0.085);
+  --border-strong: rgba(17, 24, 21, 0.16);
+  --edge-top: rgba(255, 255, 255, 0.92);
+
+  /* Ink Hierarchy */
+  --text-primary: #141917;
+  --text-secondary: #48544f;
+  --text-muted: #707d77;
+
+  /* Forest Emerald (#1B8759) + Deep Teal (#1A7F8E) */
+  --accent: #1b8759;
+  --accent-secondary: #1a7f8e;
+  --accent-solid: #1b8759;
+  --accent-solid-hover: #156e48;
+  --accent-satin-top: #22a06b;
+  --accent-satin-bottom: #187a51;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(27, 135, 89, 0.10);
+  --accent-border: rgba(27, 135, 89, 0.25);
+
+  /* macOS Settings Semantic Muted Icon Tones (Light) */
+  --tone-emerald: #1b8759;
+  --tone-teal: #1a7f8e;
+  --tone-sapphire: #2b6cb0;
+  --tone-amber: #b4690e;
+  --tone-indigo: #4c51bf;
+  --tone-rose: #be2b53;
+
+  /* Status */
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.09);
+  --warning: #b45309;
+  --warning-soft: rgba(180, 83, 9, 0.09);
+
+  /* Natural Soft Shadows */
+  --shadow-sm: 0 1px 2px rgba(17, 24, 21, 0.05);
+  --shadow-md: 0 8px 24px -8px rgba(17, 24, 21, 0.10), 0 1px 2px rgba(17, 24, 21, 0.05);
+  --shadow-lg: 0 20px 44px -12px rgba(17, 24, 21, 0.16), 0 2px 6px rgba(17, 24, 21, 0.06);
+
+  --aurora-1: 27 135 89;
+  --aurora-2: 26 127 142;
+  --aurora-3: 43 108 176;
+  --album-tint: 27 135 89;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-sans);
+  color: var(--text-primary);
+  background: transparent;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* =========================================================
+   MACOS SEQUOIA / ARC SURFACE PRIMITIVES
+   ========================================================= */
+
+.studio-window-frame {
+  background: var(--bg-canvas-wash);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-lg);
+}
+
+.studio-chrome {
+  background: var(--bg-chrome);
+  backdrop-filter: blur(14px) saturate(135%);
+  -webkit-backdrop-filter: blur(14px) saturate(135%);
+  border-color: var(--border-subtle);
+}
+
+:root[data-mica="true"] .studio-chrome {
+  background: var(--bg-chrome-mica);
+}
+
+.studio-card {
+  background: var(--bg-surface);
+  backdrop-filter: blur(12px) saturate(130%);
+  -webkit-backdrop-filter: blur(12px) saturate(130%);
+  border: 1px solid var(--border-subtle);
+  box-shadow:
+    inset 0 1px 0 var(--edge-top),
+    var(--shadow-sm);
+  transition:
+    border-color 150ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.studio-card-interactive:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--edge-top),
+    var(--shadow-md);
+}
+
+.studio-floating {
+  background: var(--bg-elevated);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--edge-top),
+    var(--shadow-lg);
+}
+
+.studio-popover {
+  background: var(--bg-elevated);
+  backdrop-filter: blur(18px) saturate(145%);
+  -webkit-backdrop-filter: blur(18px) saturate(145%);
+  border: 1px solid var(--border-strong);
+  box-shadow:
+    inset 0 1px 0 var(--edge-top),
+    var(--shadow-lg);
+}
+
+/* Satin macOS Sequoia Primary Button (~4% vertical sheen + 1px top specular edge) */
+.studio-btn-primary {
+  background: linear-gradient(180deg, var(--accent-satin-top) 0%, var(--accent-satin-bottom) 100%);
+  color: var(--accent-fg);
+  font-weight: 600;
+  border: 1px solid rgba(0, 0, 0, 0.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 2px 6px -1px rgba(0, 0, 0, 0.22);
+  transition:
+    filter 140ms cubic-bezier(0.2, 0, 0, 1),
+    transform 110ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.studio-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.studio-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+  filter: brightness(0.97);
+}
+
+.studio-btn-secondary {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--shadow-sm);
+  font-weight: 500;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.studio-btn-secondary:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+
+.studio-btn-ghost {
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid transparent;
+  transition: color 140ms ease;
+}
+
+.studio-btn-ghost:hover:not(:disabled) {
+  background: var(--bg-subtle-hover);
+  color: var(--text-primary);
+}
+
+.studio-active-nav {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 0 var(--edge-top), var(--shadow-sm);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.studio-active-pill {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.studio-input {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  transition: border-color 140ms ease;
+}
+
+.studio-input::placeholder {
+  color: var(--text-muted);
+}
+
+.studio-input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.studio-kbd {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+/* =========================================================
+   PRECISION SLIDERS
+   ========================================================= */
+
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].studio-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--border-strong);
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 9999px;
+  background: var(--text-primary);
+  border: 2px solid var(--bg-surface-solid);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 130ms ease;
+}
+
+input[type="range"].studio-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.16);
+}
+
+input[type="range"].studio-eq-slider {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  appearance: auto;
+  width: 24px;
+  height: 136px;
+  accent-color: var(--accent-solid);
+  cursor: pointer;
+}
+
+/* =========================================================
+   SCROLLBARS & VISUALIZER HELPERS
+   ========================================================= */
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+.visualizer-edge-fade {
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(0, 0, 0, 1) 8%,
+    rgba(0, 0, 0, 1) 92%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(0, 0, 0, 1) 8%,
+    rgba(0, 0, 0, 1) 92%,
+    transparent 100%
+  );
+}
+
+@keyframes vinylSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vinyl-disc-spin {
+  animation: vinylSpin 28s linear infinite;
+}
+
+/* Low-Spec / Reduce Motion Mode (instant opaque surfaces, 0 blur, 0 motion) */
+:root[data-low-spec="true"] .studio-window-frame {
+  background: var(--bg-canvas);
+}
+
+:root[data-low-spec="true"] .studio-card,
+:root[data-low-spec="true"] .studio-floating,
+:root[data-low-spec="true"] .studio-popover,
+:root[data-low-spec="true"] .studio-chrome {
+  background: var(--bg-surface-solid);
+}
+
+:root[data-low-spec="true"] *,
+:root[data-low-spec="true"] *::before,
+:root[data-low-spec="true"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vinyl-disc-spin {
+    animation: none !important;
+  }
+}
+
+/* =========================================================
+   CINEMA DARKROOM HUD PRIMITIVES (ALWAYS PURE DARK)
+   ========================================================= */
+
+.cinema-panel {
+  background: rgba(18, 21, 24, 0.90);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 18px 44px -10px rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+.cinema-pill {
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.cinema-pill:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.cinema-active {
+  background: rgba(34, 160, 107, 0.20);
+  border: 1px solid rgba(52, 199, 137, 0.42);
+  color: #ecfdf5;
+}
+
+.cinema-btn-primary {
+  background: linear-gradient(180deg, #22a06b 0%, #187a51 100%);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  transition: filter 140ms ease, transform 110ms ease;
+}
+
+.cinema-btn-primary:hover {
+  filter: brightness(1.07);
+}
+
+.cinema-btn-primary:active {
+  transform: scale(0.97);
+}
+
+/* Tauri drag regions */
+[data-tauri-drag-region] {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
