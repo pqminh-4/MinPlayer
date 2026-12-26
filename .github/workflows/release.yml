@@ -11,14 +11,9 @@ permissions:
 
 jobs:
   publish-tauri:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-latest
-            args: '--bundles nsis'
-
-    runs-on: ${{ matrix.platform }}
+    runs-on: windows-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -32,6 +27,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $pkgVer = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $setupPkgVer = (Get-Content -Raw setup-bootstrapper/package.json | ConvertFrom-Json).version
           $tauriConfVer = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
           $setupConfVer = (Get-Content -Raw setup-bootstrapper/src-tauri/tauri.conf.json | ConvertFrom-Json).version
 
@@ -42,6 +38,7 @@ jobs:
 
           $versions = [ordered]@{
             "package.json" = $pkgVer
+            "setup-bootstrapper/package.json" = $setupPkgVer
             "src-tauri/tauri.conf.json" = $tauriConfVer
             "src-tauri/Cargo.toml" = $mainCargoVer
             "setup-bootstrapper/src-tauri/Cargo.toml" = $setupCargoVer
@@ -85,10 +82,10 @@ jobs:
           ) -join "`n"
 
           $eof = "RELEASE_NOTES_EOF_" + [guid]::NewGuid().ToString("N")
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$pkgVer"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "notes<<$eof"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value $notes
-          Add-Content -Path $env:GITHUB_OUTPUT -Value $eof
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$pkgVer" -Encoding utf8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "notes<<$eof" -Encoding utf8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $notes -Encoding utf8
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $eof -Encoding utf8
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -103,6 +100,8 @@ jobs:
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
@@ -139,29 +138,79 @@ jobs:
       - name: Run Rust unit tests (Aurora Setup)
         run: cargo test --manifest-path setup-bootstrapper/src-tauri/Cargo.toml
 
-      - name: Build, Sign Ed25519 & Publish GitHub Release
-        uses: tauri-apps/tauri-action@v0
+      - name: Build & Sign Main NSIS Installer (Ed25519) & Generate latest.json
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: v__VERSION__
-          releaseName: 'MinPlayer v__VERSION__'
-          releaseBody: ${{ steps.version_check.outputs.notes }}
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
+          RELEASE_VERSION: ${{ steps.version_check.outputs.version }}
+          RELEASE_NOTES: ${{ steps.version_check.outputs.notes }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:RELEASE_VERSION
+          if ("${{ github.ref }}" -like "refs/tags/v*" -and -not $env:TAURI_SIGNING_PRIVATE_KEY) {
+            throw "TAURI_SIGNING_PRIVATE_KEY secret is required for tagged releases to preserve Ed25519 Auto-Update!"
+          }
+
+          pnpm tauri build --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $nsisDir = Join-Path (Get-Location) "src-tauri/target/release/bundle/nsis"
+          $setup = Join-Path $nsisDir "MinPlayer_${ver}_x64-setup.exe"
+          if (-not (Test-Path $setup)) {
+            throw "Missing compiled NSIS setup: $setup"
+          }
+
+          $distDir = Join-Path (Get-Location) "dist-release"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          Copy-Item -Force $setup (Join-Path $distDir "MinPlayer_${ver}_x64-setup.exe")
+
+          $sigPath = "$setup.sig"
+          if (Test-Path $sigPath) {
+            Copy-Item -Force $sigPath (Join-Path $distDir "MinPlayer_${ver}_x64-setup.exe.sig")
+            $sigText = ([System.IO.File]::ReadAllText($sigPath)).Trim()
+            $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            $downloadUrl = "https://github.com/${{ github.repository }}/releases/download/v${ver}/MinPlayer_${ver}_x64-setup.exe"
+            $entry = [ordered]@{
+              signature = $sigText
+              url = $downloadUrl
+            }
+            $manifest = [ordered]@{
+              version = $ver
+              notes = $env:RELEASE_NOTES
+              pub_date = $pubDate
+              platforms = [ordered]@{
+                "windows-x86_64" = $entry
+                "windows-x86_64-nsis" = $entry
+              }
+            } | ConvertTo-Json -Depth 5
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText((Join-Path $distDir "latest.json"), $manifest, $utf8NoBom)
+            Write-Host "Generated Ed25519-signed dist-release/latest.json for v$ver"
+          } elseif ("${{ github.ref }}" -like "refs/tags/v*") {
+            throw "Missing Ed25519 signature file: $sigPath"
+          } else {
+            Write-Warning "Skipping latest.json because no .sig file was generated on non-tag run."
+          }
 
       - name: Build All-in-One Offline Aurora Setup Bootstrapper
         shell: pwsh
-        run: ./scripts/build-aurora-setup.ps1 -SkipMainBuild
-
-      - name: Upload All-in-One Aurora Setup to GitHub Release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $pkg = Get-Content -Raw package.json | ConvertFrom-Json
-          $tag = "v$($pkg.version)"
-          gh release upload $tag "dist-release/MinPlayer-Aurora-Setup-$tag.exe" --clobber
+          ./scripts/build-aurora-setup.ps1 -SkipMainBuild
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist-release | Format-Table Name, Length
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: "MinPlayer v${{ steps.version_check.outputs.version }}"
+          body: ${{ steps.version_check.outputs.notes }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            dist-release/MinPlayer-Aurora-Setup-v*.exe
+            dist-release/MinPlayer_*_x64-setup.exe
+            dist-release/MinPlayer_*_x64-setup.exe.sig
+            dist-release/latest.json
