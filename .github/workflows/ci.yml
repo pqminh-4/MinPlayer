@@ -26,9 +26,16 @@ jobs:
       - name: Audit zero legacy MinDesign dependencies
         shell: pwsh
         run: |
-          $hits = git grep -n -E "vendor/mindesign|minstudio-ui|minstudio-gpui|minstudio-tokens|minstudio-aether"
+          $pattern = @(
+            'vendor/' + 'mindesign',
+            'minstudio-' + 'ui',
+            'minstudio-' + 'gpui',
+            'minstudio-' + 'tokens',
+            'minstudio-' + 'aether'
+          ) -join '|'
+          $hits = git grep -n -E $pattern
           if ($LASTEXITCODE -eq 0 -and $hits) {
-            Write-Error "Forbidden MinDesign dependency detected:`n$hits"
+            Write-Error "Forbidden legacy dependency detected:`n$hits"
             exit 1
           }
           Write-Host "Decoupling audit passed (0 matches)."
