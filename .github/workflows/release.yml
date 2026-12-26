@@ -23,6 +23,72 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify version parity across manifests and Git tag
+        id: version_check
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $pkgVer = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $tauriConfVer = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $setupConfVer = (Get-Content -Raw setup-bootstrapper/src-tauri/tauri.conf.json | ConvertFrom-Json).version
+
+          $mainCargoMatch = Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $setupCargoMatch = Select-String -Path setup-bootstrapper/src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $mainCargoVer = $mainCargoMatch.Matches[0].Groups[1].Value
+          $setupCargoVer = $setupCargoMatch.Matches[0].Groups[1].Value
+
+          $versions = [ordered]@{
+            "package.json" = $pkgVer
+            "src-tauri/tauri.conf.json" = $tauriConfVer
+            "src-tauri/Cargo.toml" = $mainCargoVer
+            "setup-bootstrapper/src-tauri/Cargo.toml" = $setupCargoVer
+            "setup-bootstrapper/src-tauri/tauri.conf.json" = $setupConfVer
+          }
+          foreach ($kv in $versions.GetEnumerator()) {
+            Write-Host "$($kv.Key): $($kv.Value)"
+            if ($kv.Value -ne $pkgVer) {
+              throw "Version mismatch: $($kv.Key) ($($kv.Value)) != package.json ($pkgVer)"
+            }
+          }
+
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tagName = "${{ github.ref_name }}"
+            $expectedTag = "v$pkgVer"
+            if ($tagName -ne $expectedTag) {
+              throw "Git tag ($tagName) does not match manifest version ($expectedTag)"
+            }
+          }
+
+          # Generate dynamic release notes from git commits since previous tag
+          $currentTag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "" }
+          $prevTag = git describe --tags --abbrev=0 --exclude "$currentTag" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $prevTag) {
+            $commits = git log "$prevTag..HEAD" --pretty=format:"- %s (%h)" --no-merges
+          } else {
+            $commits = git log -n 15 --pretty=format:"- %s (%h)" --no-merges
+          }
+          if (-not $commits) {
+            $commits = "- Cải thiện giao diện, hiệu năng và độ ổn định."
+          }
+
+          $notes = @(
+            "### Có gì mới trong MinPlayer v$pkgVer"
+            ""
+            $commits
+            ""
+            "---"
+            "- Tải **MinPlayer-Aurora-Setup-v$pkgVer.exe** để trải nghiệm trình cài đặt All-in-One Offline."
+            "- Bản cập nhật này đã được ký số mật mã **Ed25519** — ứng dụng MinPlayer đã cài sẽ tự động nhận thông báo và cập nhật 1 chạm."
+          ) -join "`n"
+
+          $eof = "RELEASE_NOTES_EOF_" + [guid]::NewGuid().ToString("N")
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$pkgVer"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "notes<<$eof"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $notes
+          Add-Content -Path $env:GITHUB_OUTPUT -Value $eof
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -82,14 +148,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: 'MinPlayer v__VERSION__'
-          releaseBody: |
-            ### Có gì mới trong MinPlayer v__VERSION__
-            - **Sửa triệt để lỗi Mini-Player nổi bị trắng cửa sổ và treo không đóng được trên Windows:**
-              - Chuyển lệnh `toggle_mini_player` sang bất đồng bộ (`async`) để tránh deadlock WebView2 trên luồng giao diện chính Windows, kèm khoá chống bấm liên tiếp (`AtomicFlagGuard`) và đồng bộ hiệu ứng kính mờ Acrylic.
-              - Khởi tạo ẩn trước khi hiển thị (`show()` sau khi React mount) giúp loại bỏ hiện tượng nháy trắng, sửa race condition đồng bộ `mini-sync` ban đầu, chặn xung đột vùng kéo thả trên nút đóng/điều khiển và bổ sung phím tắt `Esc` (đóng) / `Space` (phát/tạm dừng) cùng trạng thái sáng nút Mini-Player trên Titlebar.
-            - Giữ nguyên trọn bộ **Aurora Visualizer v2** (8 phong cách sóng nhạc, 6 bảng màu, Pre-Fader DSP & Sân khấu toàn màn hình) từ `v1.2.0`.
-            - Tải **MinPlayer-Aurora-Setup-v__VERSION__.exe** để trải nghiệm trình cài đặt Kính Mờ Aurora All-in-One Offline.
-            - Bản cập nhật này đã được ký số mật mã **Ed25519** — ứng dụng MinPlayer đã cài sẽ tự động nhận thông báo và cập nhật 1 chạm.
+          releaseBody: ${{ steps.version_check.outputs.notes }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

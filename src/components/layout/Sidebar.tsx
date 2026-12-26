@@ -68,7 +68,7 @@ export function Sidebar() {
         key={id}
         onClick={() => setActiveNav(id)}
         title={sidebarCollapsed ? label : undefined}
-        className={`group relative flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition ${
+        className={`group relative flex h-8.5 items-center gap-2.5 rounded-lg px-2.5 text-[13px] transition-[border-color,color,opacity] ${
           active
             ? 'studio-active-nav'
             : 'border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'

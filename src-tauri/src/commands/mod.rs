@@ -15,7 +15,7 @@ use chrono::Utc;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use uuid::Uuid;
@@ -33,9 +33,26 @@ pub struct AppState {
     pub server_token: String,
     pub minimize_to_tray: Arc<AtomicBool>,
     pub window_vibrancy: Arc<AtomicBool>,
+    pub mica_dark_mode: Arc<AtomicU8>,
     pub mini_toggling: Arc<AtomicBool>,
     pub watcher: Arc<LibraryWatcher>,
     pub startup_files: Mutex<Vec<String>>,
+}
+
+pub fn encode_mica_dark(is_dark: Option<bool>) -> u8 {
+    match is_dark {
+        Some(false) => 1,
+        Some(true) => 2,
+        None => 0,
+    }
+}
+
+pub fn decode_mica_dark(code: u8) -> Option<bool> {
+    match code {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
 }
 
 struct AtomicFlagGuard<'a>(&'a AtomicBool);
@@ -161,11 +178,6 @@ pub fn get_library(
     media_type: Option<String>,
 ) -> Result<Vec<MediaItem>, String> {
     state.db.get_all_media(media_type.as_deref())
-}
-
-#[tauri::command]
-pub fn get_media_item(state: State<'_, AppState>, id: String) -> Result<Option<MediaItem>, String> {
-    state.db.get_media_by_id(&id)
 }
 
 #[tauri::command]
@@ -595,14 +607,21 @@ pub fn set_window_vibrancy(
     app: AppHandle,
     state: State<'_, AppState>,
     enabled: bool,
+    is_dark: Option<bool>,
 ) -> Result<(), String> {
     state.window_vibrancy.store(enabled, Ordering::Relaxed);
+    if is_dark.is_some() {
+        state
+            .mica_dark_mode
+            .store(encode_mica_dark(is_dark), Ordering::Relaxed);
+    }
+    let dark_opt = decode_mica_dark(state.mica_dark_mode.load(Ordering::Relaxed));
     #[cfg(target_os = "windows")]
     {
         for label in ["main", "mini"] {
             if let Some(win) = app.get_webview_window(label) {
                 if enabled {
-                    let _ = window_vibrancy::apply_mica(&win, None);
+                    let _ = window_vibrancy::apply_mica(&win, dark_opt);
                 } else {
                     let _ = window_vibrancy::clear_mica(&win);
                     let _ = window_vibrancy::clear_acrylic(&win);
@@ -611,7 +630,29 @@ pub fn set_window_vibrancy(
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (app, enabled);
+    let _ = (app, enabled, dark_opt);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_window_theme_mode(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    is_dark: Option<bool>,
+) -> Result<(), String> {
+    state
+        .mica_dark_mode
+        .store(encode_mica_dark(is_dark), Ordering::Relaxed);
+    #[cfg(target_os = "windows")]
+    if state.window_vibrancy.load(Ordering::Relaxed) {
+        for label in ["main", "mini"] {
+            if let Some(win) = app.get_webview_window(label) {
+                let _ = window_vibrancy::apply_mica(&win, is_dark);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, is_dark);
     Ok(())
 }
 
@@ -668,6 +709,7 @@ pub async fn toggle_mini_player(
     }
 
     let vibrancy_enabled = state.window_vibrancy.load(Ordering::Relaxed);
+    let dark_opt = decode_mica_dark(state.mica_dark_mode.load(Ordering::Relaxed));
 
     let win = WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("mini.html".into()))
         .title("MinPlayer Mini")
@@ -687,11 +729,11 @@ pub async fn toggle_mini_player(
     if vibrancy_enabled {
         let win_for_mica = win.clone();
         let _ = app.run_on_main_thread(move || {
-            let _ = window_vibrancy::apply_mica(&win_for_mica, None);
+            let _ = window_vibrancy::apply_mica(&win_for_mica, dark_opt);
         });
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = vibrancy_enabled;
+    let _ = (vibrancy_enabled, dark_opt);
 
     let app_for_close = app.clone();
     win.on_window_event(move |ev| {
@@ -703,10 +745,10 @@ pub async fn toggle_mini_player(
         }
     });
 
-    // Fallback show in case the webview takes slightly longer to invoke `show()` from React
+    // Fallback show in case the webview takes longer to receive `mini-sync` and invoke `show()`
     let win_for_show = win.clone();
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(260)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(450)).await;
         if let Ok(false) = win_for_show.is_visible() {
             let _ = win_for_show.show();
             let _ = win_for_show.set_focus();

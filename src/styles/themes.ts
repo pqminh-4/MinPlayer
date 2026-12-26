@@ -18,9 +18,9 @@ export const STUDIO_THEMES: StudioThemeOption[] = [
     nameEn: 'Neutral Graphite',
     descriptionVi: 'Bề mặt than chì trung tính, tối ưu cho nghe nhạc & xem phim',
     descriptionEn: 'Neutral graphite darkroom tuned for music & cinema',
-    swatchBg: '#111214',
-    swatchSurface: '#1A1B1E',
-    swatchAccent: '#34D399',
+    swatchBg: '#111414',
+    swatchSurface: '#1A1E1F',
+    swatchAccent: '#22A06B',
   },
   {
     id: 'light',
@@ -28,9 +28,9 @@ export const STUDIO_THEMES: StudioThemeOption[] = [
     nameEn: 'Warm Porcelain',
     descriptionVi: 'Nền sứ ấm thanh sạch, viền mảnh tự nhiên cho không gian ban ngày',
     descriptionEn: 'Clean warm alabaster canvas with crisp ink contrast for daytime',
-    swatchBg: '#FAF9F6',
+    swatchBg: '#F6F7F5',
     swatchSurface: '#FFFFFF',
-    swatchAccent: '#15803D',
+    swatchAccent: '#1B8759',
   },
   {
     id: 'system',
@@ -38,14 +38,11 @@ export const STUDIO_THEMES: StudioThemeOption[] = [
     nameEn: 'Match Windows',
     descriptionVi: 'Tự động đồng bộ chế độ Sáng / Tối theo cài đặt Windows 11',
     descriptionEn: 'Automatically follows your Windows 11 appearance preference',
-    swatchBg: 'linear-gradient(135deg, #FAF9F6 50%, #111214 50%)',
-    swatchSurface: '#27292E',
-    swatchAccent: '#10B981',
+    swatchBg: 'linear-gradient(135deg, #F6F7F5 50%, #111414 50%)',
+    swatchSurface: '#1A7F8E',
+    swatchAccent: '#22A06B',
   },
 ];
-
-// Backward-compatible export for command palette / legacy callers
-export const AURORA_THEMES = STUDIO_THEMES;
 
 export function normalizeStudioTheme(raw?: string | null): StudioThemeMode {
   if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
@@ -90,29 +87,18 @@ export function applyStudioThemeToDocument(
   root.setAttribute('data-mica', options?.micaEnabled && !options?.lowSpec ? 'true' : 'false');
   root.classList.toggle('dark', resolved === 'dark');
 
-  // Keep subtle Forest Emerald triplets for visualizer 'theme' palette
+  // Keep Forest Emerald + Deep Teal triplets for visualizer 'theme' palette
   if (resolved === 'light') {
-    root.style.setProperty('--aurora-1', '21 128 61');
-    root.style.setProperty('--aurora-2', '16 185 129');
-    root.style.setProperty('--aurora-3', '100 116 139');
+    root.style.setProperty('--aurora-1', '27 135 89');
+    root.style.setProperty('--aurora-2', '26 127 142');
+    root.style.setProperty('--aurora-3', '43 108 176');
   } else {
-    root.style.setProperty('--aurora-1', '52 211 153');
-    root.style.setProperty('--aurora-2', '16 185 129');
-    root.style.setProperty('--aurora-3', '148 163 184');
+    root.style.setProperty('--aurora-1', '34 160 107');
+    root.style.setProperty('--aurora-2', '26 127 142');
+    root.style.setProperty('--aurora-3', '91 147 214');
   }
 
   if (options?.adaptiveTriplets) {
     root.style.setProperty('--album-tint', options.adaptiveTriplets[0]);
   }
-}
-
-export function applyAuroraThemeToDocument(
-  themeId: AuroraThemeId,
-  adaptiveTriplets?: [string, string, string] | null,
-  _blurPx = 0,
-  _intensity = 1.0,
-  lowSpec = false,
-  micaEnabled = true,
-) {
-  applyStudioThemeToDocument(themeId, { adaptiveTriplets, lowSpec, micaEnabled });
 }

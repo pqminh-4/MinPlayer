@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Music2, Pause, Play, SkipBack, SkipForward, X } from 'lucide-react';
 import { isTauriEnv, tauriApi } from '@/lib/tauri';
-import { applyStudioThemeToDocument } from '@/styles/themes';
+import { applyStudioThemeToDocument, normalizeStudioTheme } from '@/styles/themes';
 import { formatTime } from '@/lib/format';
 import { getTranslations } from '@/i18n/translations';
 import type { MiniPlayerSyncPayload } from '@/types/media';
@@ -14,14 +14,17 @@ export function MiniPlayerApp() {
     currentTime: 0,
     duration: 0,
     volume: 0.85,
+    muted: false,
     theme: 'dark',
     language: 'vi',
+    windowVibrancy: true,
     lowSpec: false,
     adaptiveColors: null,
     artworkUrl: null,
     bassEnergy: 0,
   });
   const [scrubSec, setScrubSec] = useState<number | null>(null);
+  const shownRef = useRef(false);
 
   const handleClose = useCallback(async () => {
     if (!isTauriEnv()) return;
@@ -36,10 +39,36 @@ export function MiniPlayerApp() {
     let active = true;
     let unlisten: (() => void) | null = null;
 
-    if (isTauriEnv()) {
+    const revealOnce = () => {
+      if (shownRef.current || !isTauriEnv()) return;
+      shownRef.current = true;
       const win = getCurrentWindow();
-      void win.show().then(() => win.setFocus()).catch(() => {});
+      window.requestAnimationFrame(() => {
+        void win.show().then(() => win.setFocus()).catch(() => {});
+      });
+    };
+
+    if (!isTauriEnv()) {
+      const paramMode = new URLSearchParams(window.location.search).get('mode');
+      const initialTheme =
+        paramMode === 'light' || paramMode === 'dark' || paramMode === 'system'
+          ? paramMode
+          : 'system';
+      setState((prev) => ({ ...prev, theme: initialTheme }));
+      applyStudioThemeToDocument(initialTheme, {
+        lowSpec: false,
+        micaEnabled: true,
+      });
     }
+
+    // Safety fallback so window never stays hidden if main window doesn't answer mini-sync in time
+    const fallbackRevealTimer = isTauriEnv()
+      ? window.setTimeout(() => {
+          if (!active || shownRef.current) return;
+          applyStudioThemeToDocument('system', { lowSpec: false, micaEnabled: true });
+          revealOnce();
+        }, 350)
+      : null;
 
     void tauriApi
       .listenEvent<MiniPlayerSyncPayload>('mini-sync', (payload) => {
@@ -48,8 +77,9 @@ export function MiniPlayerApp() {
         applyStudioThemeToDocument(payload.theme, {
           adaptiveTriplets: payload.adaptiveColors,
           lowSpec: payload.lowSpec,
-          micaEnabled: true,
+          micaEnabled: payload.windowVibrancy ?? true,
         });
+        revealOnce();
       })
       .then((fn) => {
         if (!active) {
@@ -73,16 +103,33 @@ export function MiniPlayerApp() {
 
     return () => {
       active = false;
+      if (fallbackRevealTimer !== null) window.clearTimeout(fallbackRevealTimer);
       window.removeEventListener('keydown', onKeyDown);
       unlisten?.();
     };
   }, [handleClose]);
+
+  // Keep `system` theme synchronized with Windows Light/Dark switches in real time
+  useEffect(() => {
+    if (normalizeStudioTheme(state.theme) !== 'system' || !window.matchMedia) return;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = () => {
+      applyStudioThemeToDocument('system', {
+        adaptiveTriplets: state.adaptiveColors,
+        lowSpec: state.lowSpec,
+        micaEnabled: state.windowVibrancy ?? true,
+      });
+    };
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, [state.theme, state.adaptiveColors, state.lowSpec, state.windowVibrancy]);
 
   const sendAction = (action: string, value?: number) => {
     void tauriApi.emitEvent('mini-control', { action, value });
   };
 
   const t = getTranslations(state.language ?? 'vi');
+  const hasItem = Boolean(state.currentItem);
   const shownTime = scrubSec !== null ? scrubSec : state.currentTime;
   const pct = state.duration > 0 ? Math.min(100, (shownTime / state.duration) * 100) : 0;
 
@@ -128,17 +175,19 @@ export function MiniPlayerApp() {
           >
             <button
               onClick={() => sendAction('prev')}
+              disabled={!hasItem}
               aria-label={t.player.prevTooltip}
               title={t.player.prevTooltip}
-              className="studio-btn-ghost rounded-md p-1"
+              className="studio-btn-ghost rounded-md p-1 disabled:opacity-35"
             >
               <SkipBack size={14} fill="currentColor" />
             </button>
             <button
               onClick={() => sendAction('toggle')}
+              disabled={!hasItem}
               aria-label={t.player.playPauseTooltip}
               title={t.player.playPauseTooltip}
-              className="studio-btn-primary flex h-7 w-7 items-center justify-center rounded-full"
+              className="studio-btn-primary flex h-7 w-7 items-center justify-center rounded-full disabled:opacity-35"
             >
               {state.isPlaying ? (
                 <Pause size={13} fill="currentColor" />
@@ -148,9 +197,10 @@ export function MiniPlayerApp() {
             </button>
             <button
               onClick={() => sendAction('next')}
+              disabled={!hasItem}
               aria-label={t.player.nextTooltip}
               title={t.player.nextTooltip}
-              className="studio-btn-ghost rounded-md p-1"
+              className="studio-btn-ghost rounded-md p-1 disabled:opacity-35"
             >
               <SkipForward size={14} fill="currentColor" />
             </button>
@@ -161,7 +211,7 @@ export function MiniPlayerApp() {
           onMouseDown={(e) => e.stopPropagation()}
           onClick={() => void handleClose()}
           aria-label="Close Mini-Player"
-          className="no-drag self-start rounded-md p-1 text-[var(--text-muted)] transition hover:bg-red-500/90 hover:text-white"
+          className="no-drag self-start rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-red-500/90 hover:text-white"
         >
           <X size={13} />
         </button>
@@ -186,16 +236,17 @@ export function MiniPlayerApp() {
             min={0}
             max={state.duration || 1}
             step={0.5}
+            disabled={!hasItem || state.duration <= 0}
             value={Math.min(state.duration || 1, shownTime)}
             onChange={(e) => setScrubSec(parseFloat(e.target.value))}
             onPointerUp={commitScrub}
             onMouseUp={commitScrub}
             onKeyUp={commitScrub}
-            className="studio-slider relative z-10 w-full"
+            className="studio-slider relative z-10 w-full disabled:cursor-default disabled:opacity-60"
           />
         </div>
         <span className="font-mono-num text-[10px] text-[var(--text-muted)]">
-          {state.duration > 0 ? formatTime(state.duration) : 'LIVE'}
+          {!hasItem ? '--:--' : state.duration > 0 ? formatTime(state.duration) : 'LIVE'}
         </span>
       </div>
     </div>

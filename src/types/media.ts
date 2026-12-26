@@ -246,8 +246,7 @@ export interface MiniPlayerSyncPayload {
   muted?: boolean;
   theme: AuroraThemeId;
   language?: LanguageCode;
-  glassBlur?: number;
-  auroraIntensity?: number;
+  windowVibrancy?: boolean;
   lowSpec?: boolean;
   adaptiveColors: [string, string, string] | null;
   artworkUrl: string | null;
@@ -257,8 +256,6 @@ export interface MiniPlayerSyncPayload {
 export interface AppSettings {
   theme: AuroraThemeId;
   language: LanguageCode;
-  glassBlur: number; // 16..44
-  auroraIntensity: number; // 0.3..1.4
   audioReactiveAurora: boolean;
   windowVibrancy: boolean;
   lowSpec?: boolean;

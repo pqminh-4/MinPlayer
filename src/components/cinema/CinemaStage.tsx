@@ -100,7 +100,6 @@ export function CinemaStage() {
     cinemaOpen,
     setCinemaOpen,
     setEqOpen,
-    setAmbilightColors,
     showToast,
     language,
   } = useUIStore();
@@ -544,12 +543,11 @@ export function CinemaStage() {
     return () => controller.abort();
   }, [active, currentItem, activeSubtitleTrack, customSubtitles, serverInfo]);
 
-  // Real-Time Ambient Glow (Ambilight) sampler
+  // Real-Time Ambient Glow (Ambilight) sampler (local-only state, zero global store writes)
   useEffect(() => {
     if (!active || !ambilightEnabled || !isPlaying) {
       if (!ambilightEnabled) {
         setLocalAmbilightRgb(null);
-        setAmbilightColors(null);
       }
       return;
     }
@@ -564,9 +562,9 @@ export function CinemaStage() {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
 
-    let ema1 = [45, 212, 191];
-    let ema2 = [56, 189, 248];
-    let ema3 = [129, 140, 248];
+    let ema1 = [34, 160, 107];
+    let ema2 = [26, 127, 142];
+    let ema3 = [91, 147, 214];
 
     const timer = window.setInterval(() => {
       if (document.hidden) return;
@@ -587,7 +585,7 @@ export function CinemaStage() {
               n++;
             }
           }
-          return n > 0 ? [r / n, g / n, b / n] : [45, 212, 191];
+          return n > 0 ? [r / n, g / n, b / n] : [34, 160, 107];
         };
 
         const left = avgRegion(0, 4, 0, 9);
@@ -605,7 +603,6 @@ export function CinemaStage() {
           `${Math.round(arr[0])} ${Math.round(arr[1])} ${Math.round(arr[2])}`;
         const triple: [string, string, string] = [toStr(ema1), toStr(ema2), toStr(ema3)];
         setLocalAmbilightRgb(triple);
-        setAmbilightColors(triple);
       } catch {
         // Remote non-CORS stream may taint canvas
       }
@@ -613,9 +610,8 @@ export function CinemaStage() {
 
     return () => {
       window.clearInterval(timer);
-      setAmbilightColors(null);
     };
-  }, [active, ambilightEnabled, isPlaying, setAmbilightColors]);
+  }, [active, ambilightEnabled, isPlaying]);
 
   // Persist watch progress every 5s
   useEffect(() => {
@@ -653,10 +649,10 @@ export function CinemaStage() {
       videoRef.current.pause();
     }
     setIsPlayingExternal(false);
-    setAmbilightColors(null);
+    setLocalAmbilightRgb(null);
     setOpenMenu('none');
     setCinemaOpen(false);
-  }, [setAmbilightColors, setCinemaOpen, setIsPlayingExternal]);
+  }, [setCinemaOpen, setIsPlayingExternal]);
 
   const handleCaptureScreenshot = useCallback(async () => {
     const video = videoRef.current;
@@ -970,7 +966,7 @@ export function CinemaStage() {
                       fontFamily: subtitleStyle.fontFamily,
                       fontSize: `${subtitleStyle.fontSize}px`,
                       color: subtitleStyle.color,
-                      backgroundColor: `rgba(6, 10, 20, ${subtitleStyle.bgOpacity})`,
+                      backgroundColor: `rgba(14, 17, 17, ${subtitleStyle.bgOpacity})`,
                       textShadow:
                         subtitleStyle.edgeStyle === 'outline'
                           ? '-1.5px -1.5px 0 #000, 1.5px -1.5px 0 #000, -1.5px 1.5px 0 #000, 1.5px 1.5px 0 #000'
@@ -991,7 +987,7 @@ export function CinemaStage() {
                 onClick={(e) => e.stopPropagation()}
                 className="cinema-panel absolute right-8 bottom-28 z-30 w-80 rounded-2xl p-4"
               >
-                <div className="text-[11px] font-semibold tracking-wider text-cyan-300 uppercase">
+                <div className="text-[11px] font-semibold tracking-wider text-emerald-300 uppercase">
                   {t.cinema.nextEpisodeIn} {remainingSec}s
                 </div>
                 <div className="mt-1 truncate text-sm font-bold text-white">
@@ -1047,9 +1043,9 @@ export function CinemaStage() {
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
                       !isTranscoded
-                        ? 'bg-emerald-400/20 text-emerald-200'
+                        ? 'bg-emerald-500/20 text-emerald-200'
                         : isFastRemux
-                          ? 'bg-cyan-400/20 text-cyan-200'
+                          ? 'bg-teal-500/20 text-teal-200'
                           : 'bg-amber-400/20 text-amber-200'
                     }`}
                   >
@@ -1068,7 +1064,7 @@ export function CinemaStage() {
                 onClick={() => setAmbilightEnabled(!ambilightEnabled)}
                 title={t.cinema.ambilight}
                 className={`cinema-pill flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs ${
-                  ambilightEnabled ? 'border-cyan-400/45 text-cyan-200' : 'text-slate-300'
+                  ambilightEnabled ? 'border-emerald-400/45 text-emerald-200' : 'text-slate-300'
                 }`}
               >
                 <Sparkles size={14} />
@@ -1313,7 +1309,7 @@ export function CinemaStage() {
                     onClick={() => setOpenMenu(openMenu === 'audio' ? 'none' : 'audio')}
                     className={`cinema-pill flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 ${
                       currentItem.audioTracks.length > 1 || videoAudioDelayMs > 0
-                        ? 'border-cyan-400/45 text-cyan-200'
+                        ? 'border-emerald-400/45 text-emerald-200'
                         : 'text-slate-200'
                     }`}
                     title={t.cinema.audioTrackHint}
@@ -1329,7 +1325,7 @@ export function CinemaStage() {
                         : t.cinema.audioTrack}
                     </span>
                     {currentItem.audioTracks.length > 1 && (
-                      <span className="font-mono-num rounded bg-cyan-400/20 px-1.5 py-0.5 text-[10px] font-bold text-cyan-200">
+                      <span className="font-mono-num rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">
                         {activeAudioTrack + 1}/{currentItem.audioTracks.length}
                       </span>
                     )}
@@ -1339,7 +1335,7 @@ export function CinemaStage() {
                   <button
                     onClick={() => setOpenMenu(openMenu === 'sub' ? 'none' : 'sub')}
                     className={`cinema-pill flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 ${
-                      activeSubtitleTrack !== null ? 'border-cyan-400/45 text-cyan-200' : 'text-slate-200'
+                      activeSubtitleTrack !== null ? 'border-emerald-400/45 text-emerald-200' : 'text-slate-200'
                     }`}
                   >
                     <Subtitles size={14} />
@@ -1402,7 +1398,7 @@ export function CinemaStage() {
                           <button
                             onClick={() => void handleRefreshTracks(false)}
                             disabled={refreshingTracks}
-                            className="cinema-pill flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] text-cyan-200 disabled:opacity-50"
+                            className="cinema-pill flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] text-emerald-200 disabled:opacity-50"
                             title={t.cinema.rescanTracksTooltip}
                           >
                             <RefreshCw size={11} className={refreshingTracks ? 'animate-spin' : ''} />
@@ -1457,7 +1453,7 @@ export function CinemaStage() {
                           <span className="font-medium text-slate-200">
                             {t.cinema.audioDelayLabel}
                           </span>
-                          <span className="font-mono-num font-semibold text-cyan-200">
+                          <span className="font-mono-num font-semibold text-emerald-200">
                             +{videoAudioDelayMs} ms
                           </span>
                         </div>
@@ -1529,7 +1525,7 @@ export function CinemaStage() {
                         </span>
                         <button
                           onClick={() => void handleLoadExternalSubtitle()}
-                          className="cinema-pill flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-cyan-200"
+                          className="cinema-pill flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] text-emerald-200"
                         >
                           <Upload size={11} />
                           {t.cinema.loadSubFile}
@@ -1582,7 +1578,7 @@ export function CinemaStage() {
                       <div className="space-y-2.5 border-t border-white/10 pt-3">
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="text-slate-300">{t.cinema.subSize}</span>
-                          <span className="font-mono-num text-cyan-200">{subtitleStyle.fontSize}px</span>
+                          <span className="font-mono-num text-emerald-200">{subtitleStyle.fontSize}px</span>
                         </div>
                         <input
                           type="range"
@@ -1597,7 +1593,7 @@ export function CinemaStage() {
 
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="text-slate-300">{t.cinema.subDelay}</span>
-                          <span className="font-mono-num text-cyan-200">
+                          <span className="font-mono-num text-emerald-200">
                             {subtitleStyle.delayMs >= 0 ? `+${subtitleStyle.delayMs}ms` : `${subtitleStyle.delayMs}ms`}
                           </span>
                         </div>
@@ -1615,7 +1611,7 @@ export function CinemaStage() {
 
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="text-slate-300">{t.cinema.subBg}</span>
-                          <span className="font-mono-num text-cyan-200">
+                          <span className="font-mono-num text-emerald-200">
                             {Math.round(subtitleStyle.bgOpacity * 100)}%
                           </span>
                         </div>
@@ -1634,12 +1630,12 @@ export function CinemaStage() {
                         <div className="flex items-center justify-between pt-1">
                           <span className="text-[11px] text-slate-300">{t.cinema.subColor}</span>
                           <div className="flex items-center gap-1.5">
-                            {['#ffffff', '#fde047', '#67e8f9', '#fda4af'].map((col) => (
+                            {['#ffffff', '#fde047', '#6ee7b7', '#fda4af'].map((col) => (
                               <button
                                 key={col}
                                 onClick={() => updateSubtitleStyle({ color: col })}
                                 className={`h-5 w-5 rounded-full border ${
-                                  subtitleStyle.color === col ? 'scale-110 border-white ring-2 ring-cyan-400' : 'border-white/25'
+                                  subtitleStyle.color === col ? 'scale-110 border-white ring-2 ring-emerald-400' : 'border-white/25'
                                 }`}
                                 style={{ backgroundColor: col }}
                               />

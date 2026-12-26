@@ -24,9 +24,9 @@ export function AuroraBackdrop() {
     >
       {showAlbumWash && adaptiveColors && (
         <div
-          className="absolute inset-x-0 top-0 h-[42vh] transition-opacity duration-500"
+          className="absolute inset-x-0 top-0 h-[44vh] transition-opacity duration-500"
           style={{
-            background: `linear-gradient(180deg, rgba(${adaptiveColors[0]} / 0.11) 0%, rgba(${adaptiveColors[1]} / 0.04) 55%, transparent 100%)`,
+            background: `linear-gradient(142deg, rgb(${adaptiveColors[0]} / 0.10) 0%, rgb(${adaptiveColors[1]} / 0.045) 52%, transparent 100%)`,
           }}
         />
       )}

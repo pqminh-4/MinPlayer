@@ -33,15 +33,17 @@ function formatGb(bytes: number): string {
   return `${gb.toFixed(1)} GB`;
 }
 
-function applySetupTheme(choice: ThemeChoice) {
+function resolveSetupMode(themeId: ThemeChoice['id']): 'dark' | 'light' {
+  if (themeId === 'light' || themeId === 'dark') return themeId;
+  return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+function applySetupTheme(themeId: ThemeChoice['id']) {
   const root = document.documentElement;
-  const resolved =
-    choice.id === 'system'
-      ? window.matchMedia('(prefers-color-scheme: light)').matches
-        ? 'light'
-        : 'dark'
-      : choice.id;
+  const resolved = resolveSetupMode(themeId);
   root.setAttribute('data-mode', resolved);
+  root.classList.toggle('dark', resolved === 'dark');
+  void setupApi.setThemeMode(resolved === 'dark');
 }
 
 export default function App() {
@@ -72,6 +74,7 @@ export default function App() {
   const t = SETUP_I18N[lang];
   const insufficientSpace = Boolean(ctx && freeBytes > 0 && freeBytes < ctx.requiredBytes);
   const canStartInstall = Boolean(ctx && installDir.trim().length > 0 && !insufficientSpace);
+  const selectedThemeMeta = SETUP_THEMES.find((x) => x.id === selectedTheme) ?? SETUP_THEMES[0];
 
   useEffect(() => {
     let cancelled = false;
@@ -111,8 +114,12 @@ export default function App() {
   }, [ctx, installDir]);
 
   useEffect(() => {
-    const choice = SETUP_THEMES.find((x) => x.id === selectedTheme) ?? SETUP_THEMES[0];
-    applySetupTheme(choice);
+    applySetupTheme(selectedTheme);
+    if (selectedTheme !== 'system' || !window.matchMedia) return;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = () => applySetupTheme('system');
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
   }, [selectedTheme]);
 
   const handleBrowseInstallDir = async () => {
@@ -190,7 +197,8 @@ export default function App() {
     }
   };
 
-  const stepIndex = step === 'welcome' ? 0 : step === 'customize' ? 1 : step === 'installing' ? 2 : 3;
+  const stepIndex =
+    step === 'welcome' ? 0 : step === 'customize' ? 1 : step === 'installing' ? 2 : 3;
   const stageOrder = ['prepare', 'install', 'personalize', 'done'] as const;
   const currentStageIdx = Math.max(
     0,
@@ -216,7 +224,7 @@ export default function App() {
           <span className="font-display text-xs font-semibold text-[var(--text-primary)]">
             MinPlayer Setup
           </span>
-          <span className="font-mono-num rounded bg-black/15 px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
+          <span className="font-mono-num rounded border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
             v{ctx?.version || '1.2.1'}
           </span>
         </div>
@@ -226,26 +234,32 @@ export default function App() {
           {[0, 1, 2, 3].map((i) => (
             <div
               key={i}
-              className={`h-1.5 rounded-full transition-all duration-200 ${
-                i === stepIndex
-                  ? 'w-5 bg-[var(--accent-solid)]'
-                  : i < stepIndex
-                    ? 'w-2 bg-[var(--accent)]/60'
-                    : 'w-2 bg-[var(--border-strong)]'
-              }`}
+              className="h-1.5 rounded-full transition-[width] duration-200"
+              style={{
+                width: i === stepIndex ? '20px' : '8px',
+                backgroundColor:
+                  i === stepIndex
+                    ? 'var(--accent-solid)'
+                    : i < stepIndex
+                      ? 'var(--accent)'
+                      : 'var(--border-strong)',
+                opacity: i < stepIndex ? 0.65 : 1,
+              }}
             />
           ))}
         </div>
 
         {/* Language Toggle + Window Buttons */}
         <div className="no-drag flex items-center gap-1">
-          <div className="mr-1.5 flex overflow-hidden rounded-lg border border-white/12 bg-white/[0.04] p-0.5 text-[10px] font-semibold">
+          <div className="mr-1.5 flex overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] p-0.5 text-[10px] font-semibold">
             {(['vi', 'en'] as const).map((code) => (
               <button
                 key={code}
                 onClick={() => setLang(code)}
-                className={`rounded-md px-2 py-0.5 uppercase transition ${
-                  lang === code ? 'setup-active text-white' : 'text-slate-400 hover:text-white'
+                className={`rounded-md px-2 py-0.5 uppercase transition-[color,border-color] ${
+                  lang === code
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                 }`}
               >
                 {code}
@@ -254,7 +268,7 @@ export default function App() {
           </div>
           <button
             onClick={() => setupApi.minimize()}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--text-primary)]"
             aria-label="Minimize"
           >
             <Minus size={14} />
@@ -262,7 +276,7 @@ export default function App() {
           <button
             onClick={() => setupApi.close()}
             disabled={step === 'installing' && !installError}
-            className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-300 hover:bg-rose-500/80 hover:text-white disabled:opacity-35"
+            className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-red-500/90 hover:text-white disabled:opacity-35"
             aria-label="Close"
           >
             <X size={14} />
@@ -303,7 +317,14 @@ export default function App() {
                 </p>
 
                 {ctx?.existingVersion && (
-                  <div className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-300">
+                  <div
+                    className="mt-3 rounded-lg border px-3 py-1.5 text-[11px] font-medium"
+                    style={{
+                      borderColor: 'var(--warning-border)',
+                      backgroundColor: 'var(--warning-soft)',
+                      color: 'var(--warning)',
+                    }}
+                  >
                     {t.existingDetected} (v{ctx.existingVersion})
                   </div>
                 )}
@@ -320,12 +341,12 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between border-t border-white/10 pt-4">
+              <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-4">
                 <button
                   onClick={() =>
                     void setupApi.openExternal(ctx?.repoUrl || 'https://github.com/pqminh-4/MinPlayer')
                   }
-                  className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-cyan-200"
+                  className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] transition-colors hover:text-[var(--accent)]"
                 >
                   <ExternalLink size={12} />
                   pqminh-4/MinPlayer
@@ -334,7 +355,7 @@ export default function App() {
                   <button
                     onClick={() => void runInstall()}
                     disabled={!canStartInstall}
-                    className="setup-pill rounded-xl px-4 py-2.5 text-xs font-semibold text-slate-100 disabled:cursor-not-allowed disabled:opacity-45"
+                    className="setup-pill rounded-xl px-4 py-2.5 text-xs font-semibold text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {t.quickInstall}
                   </button>
@@ -362,19 +383,21 @@ export default function App() {
               className="flex h-full flex-col justify-between"
             >
               <div>
-                <h2 className="font-display text-xl font-bold text-white">
+                <h2 className="font-display text-xl font-bold text-[var(--text-primary)]">
                   {t.stepCustomizeTitle}
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-400">{t.stepCustomizeSub}</p>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{t.stepCustomizeSub}</p>
 
                 <div className="mt-4 grid grid-cols-12 gap-4">
                   {/* Left: Install Path + Windows Integration Toggles */}
                   <div className="col-span-7 space-y-3">
                     <div className="setup-glass rounded-2xl p-3.5">
                       <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                        <span className="font-semibold text-slate-200">{t.installDirLabel}</span>
-                        <span className="font-mono-num flex items-center gap-1 text-slate-400">
-                          <HardDrive size={11} className="text-cyan-300" />
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {t.installDirLabel}
+                        </span>
+                        <span className="font-mono-num flex items-center gap-1 text-[var(--text-muted)]">
+                          <HardDrive size={11} className="text-[var(--accent-secondary)]" />
                           {t.freeSpace}: {formatGb(freeBytes)} • {t.required}
                         </span>
                       </div>
@@ -382,17 +405,17 @@ export default function App() {
                         <input
                           value={installDir}
                           onChange={(e) => setInstallDir(e.target.value)}
-                          className="font-mono-num min-w-0 flex-1 rounded-xl border border-white/12 bg-slate-950/60 px-3 py-1.5 text-[11px] text-white outline-none focus:border-cyan-400/50"
+                          className="setup-input font-mono-num min-w-0 flex-1 rounded-xl px-3 py-1.5 text-[11px]"
                         />
                         <button
                           onClick={() => void handleBrowseInstallDir()}
-                          className="setup-pill rounded-xl px-3 py-1.5 text-[11px] font-medium text-slate-200"
+                          className="setup-pill rounded-xl px-3 py-1.5 text-[11px] font-medium text-[var(--text-primary)]"
                         >
                           {t.browse}
                         </button>
                       </div>
                       {insufficientSpace && (
-                        <p className="mt-1.5 flex items-center gap-1 text-[11px] text-rose-300">
+                        <p className="mt-1.5 flex items-center gap-1 text-[11px] text-[var(--danger)]">
                           <AlertTriangle size={12} className="shrink-0" />
                           {t.insufficientDisk}
                         </p>
@@ -408,25 +431,25 @@ export default function App() {
                       ].map(([checked, setter, label], idx) => (
                         <label
                           key={idx}
-                          className="flex cursor-pointer items-center justify-between rounded-xl border border-white/8 bg-white/[0.03] px-3 py-2 text-xs text-slate-200 transition hover:bg-white/[0.06]"
+                          className="setup-row flex cursor-pointer items-center justify-between rounded-xl px-3 py-2 text-xs"
                         >
                           <span className="pr-2">{label as string}</span>
                           <input
                             type="checkbox"
                             checked={checked as boolean}
                             onChange={(e) => (setter as (v: boolean) => void)(e.target.checked)}
-                            className="h-4 w-4 shrink-0 accent-cyan-400"
+                            className="h-4 w-4 shrink-0 accent-[var(--accent-solid)]"
                           />
                         </label>
                       ))}
                     </div>
                   </div>
 
-                  {/* Right: Live Aurora Theme Picker + Initial Media Folder */}
+                  {/* Right: Live Appearance Mode Picker + Initial Media Folder */}
                   <div className="col-span-5 flex flex-col gap-3">
                     <div className="setup-glass flex-1 rounded-2xl p-3.5">
-                      <div className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
-                        <Palette size={13} className="text-[rgb(var(--aurora-1))]" />
+                      <div className="mb-2.5 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                        <Palette size={13} className="text-[var(--accent)]" />
                         {t.themePickerLabel}
                       </div>
                       <div className="space-y-2">
@@ -436,17 +459,17 @@ export default function App() {
                             <button
                               key={th.id}
                               onClick={() => setSelectedTheme(th.id)}
-                              className={`flex w-full items-center gap-2.5 rounded-lg border p-2 text-left transition ${
+                              className={`flex w-full items-center gap-2.5 rounded-lg border p-2 text-left transition-[border-color,color] ${
                                 active
-                                  ? 'setup-active'
-                                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+                                  ? 'setup-active font-semibold'
+                                  : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
                               }`}
                             >
                               <span
-                                className="h-5 w-5 shrink-0 rounded-md border border-black/20"
+                                className="h-5 w-5 shrink-0 rounded-md border border-[var(--border-strong)]"
                                 style={{ background: th.swatch }}
                               />
-                              <span className="truncate text-[11px] font-medium">
+                              <span className="truncate text-[11px]">
                                 {lang === 'vi' ? th.nameVi : th.nameEn}
                               </span>
                             </button>
@@ -456,28 +479,30 @@ export default function App() {
                     </div>
 
                     <div className="setup-glass rounded-2xl p-3.5">
-                      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
-                        <FolderOpen size={13} className="text-[rgb(var(--aurora-2))]" />
+                      <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                        <FolderOpen size={13} className="text-[var(--accent-secondary)]" />
                         {t.mediaFolderLabel}
                       </div>
                       <button
                         onClick={() => void handleBrowseMediaDir()}
-                        className="setup-pill flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[11px] text-slate-300"
+                        className="setup-pill flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[11px] text-[var(--text-secondary)]"
                       >
                         <span className="truncate">
                           {initialFolder || t.mediaFolderPlaceholder}
                         </span>
-                        <span className="shrink-0 font-semibold text-cyan-300">{t.browse}</span>
+                        <span className="shrink-0 font-semibold text-[var(--accent)]">
+                          {t.browse}
+                        </span>
                       </button>
                     </div>
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between border-t border-white/10 pt-4">
+              <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-4">
                 <button
                   onClick={() => setStep('welcome')}
-                  className="setup-pill flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs text-slate-200"
+                  className="setup-pill flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs text-[var(--text-primary)]"
                 >
                   <ArrowLeft size={14} />
                   {t.back}
@@ -504,16 +529,19 @@ export default function App() {
               className="flex h-full flex-col items-center justify-center"
             >
               {installError ? (
-                <div className="setup-glass w-full max-w-lg rounded-3xl border-rose-400/35 p-6 text-center">
-                  <AlertTriangle size={34} className="mx-auto text-rose-400" />
-                  <h3 className="font-display mt-3 text-lg font-bold text-white">
+                <div
+                  className="setup-glass w-full max-w-lg rounded-3xl p-6 text-center"
+                  style={{ borderColor: 'var(--danger-border)' }}
+                >
+                  <AlertTriangle size={34} className="mx-auto text-[var(--danger)]" />
+                  <h3 className="font-display mt-3 text-lg font-bold text-[var(--text-primary)]">
                     {t.installErrorTitle}
                   </h3>
-                  <p className="mt-2 break-words text-xs text-rose-200/90">{installError}</p>
+                  <p className="mt-2 break-words text-xs text-[var(--danger)]">{installError}</p>
                   <div className="mt-5 flex justify-center gap-2.5">
                     <button
                       onClick={() => setStep('customize')}
-                      className="setup-pill rounded-xl px-4 py-2 text-xs text-slate-200"
+                      className="setup-pill rounded-xl px-4 py-2 text-xs text-[var(--text-primary)]"
                     >
                       {t.back}
                     </button>
@@ -528,28 +556,37 @@ export default function App() {
               ) : (
                 <div className="w-full max-w-xl space-y-5">
                   <div className="text-center">
-                    <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/8 text-[rgb(var(--aurora-1))] ring-1 ring-white/15">
+                    <div
+                      className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border text-[var(--accent)]"
+                      style={{
+                        backgroundColor: 'var(--accent-soft)',
+                        borderColor: 'var(--accent-border)',
+                      }}
+                    >
                       <Loader2 size={28} className="animate-spin" />
                     </div>
-                    <h2 className="font-display text-2xl font-bold text-white">
+                    <h2 className="font-display text-2xl font-bold text-[var(--text-primary)]">
                       {t.installingTitle}
                     </h2>
-                    <p className="mt-1 text-xs text-slate-300">{progress.message || t.installingSub}</p>
+                    <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                      {progress.message || t.installingSub}
+                    </p>
                   </div>
 
-                  {/* Luminous Progress Bar */}
+                  {/* Sequoia Precision Progress Bar */}
                   <div className="space-y-1.5">
                     <div className="flex justify-between text-xs">
-                      <span className="text-slate-400">{installDir}</span>
-                      <span className="font-mono-num font-bold text-[rgb(var(--aurora-1))]">
+                      <span className="truncate pr-3 text-[var(--text-muted)]">{installDir}</span>
+                      <span className="font-mono-num font-bold text-[var(--accent)]">
                         {progress.percent}%
                       </span>
                     </div>
                     <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--border-subtle)]">
                       <div
-                        className="h-full rounded-full bg-[var(--accent-solid)] transition-[width] duration-300"
+                        className="h-full rounded-full transition-[width] duration-300"
                         style={{
                           width: `${Math.max(5, progress.percent)}%`,
+                          backgroundColor: 'var(--accent-solid)',
                         }}
                       />
                     </div>
@@ -557,36 +594,39 @@ export default function App() {
 
                   {/* 4 Stage Checklist */}
                   <div className="setup-glass grid grid-cols-2 gap-2.5 rounded-2xl p-4 text-xs">
-                    {[
-                      t.stagePrepare,
-                      t.stageInstall,
-                      t.stagePersonalize,
-                      t.stageDone,
-                    ].map((label, idx) => {
-                      const done = idx < currentStageIdx || progress.stage === 'done';
-                      const active = idx === currentStageIdx && progress.stage !== 'done';
-                      return (
-                        <div
-                          key={idx}
-                          className={`flex items-center gap-2 rounded-xl px-3 py-2 ${
-                            done
-                              ? 'bg-emerald-500/12 text-emerald-200'
-                              : active
-                                ? 'setup-active text-white'
-                                : 'bg-white/[0.03] text-slate-500'
-                          }`}
-                        >
-                          {done ? (
-                            <CheckCircle2 size={14} className="shrink-0 text-emerald-400" />
-                          ) : active ? (
-                            <Loader2 size={14} className="shrink-0 animate-spin text-cyan-300" />
-                          ) : (
-                            <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/20" />
-                          )}
-                          <span className="truncate">{label}</span>
-                        </div>
-                      );
-                    })}
+                    {[t.stagePrepare, t.stageInstall, t.stagePersonalize, t.stageDone].map(
+                      (label, idx) => {
+                        const done = idx < currentStageIdx || progress.stage === 'done';
+                        const active = idx === currentStageIdx && progress.stage !== 'done';
+                        return (
+                          <div
+                            key={idx}
+                            className={`flex items-center gap-2 rounded-xl border px-3 py-2 ${
+                              done
+                                ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                : active
+                                  ? 'setup-active font-medium'
+                                  : 'border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                            }`}
+                          >
+                            {done ? (
+                              <CheckCircle2
+                                size={14}
+                                className="shrink-0 text-[var(--accent)]"
+                              />
+                            ) : active ? (
+                              <Loader2
+                                size={14}
+                                className="shrink-0 animate-spin text-[var(--accent-secondary)]"
+                              />
+                            ) : (
+                              <span className="h-3.5 w-3.5 shrink-0 rounded-full border border-[var(--border-strong)]" />
+                            )}
+                            <span className="truncate">{label}</span>
+                          </div>
+                        );
+                      },
+                    )}
                   </div>
                 </div>
               )}
@@ -602,44 +642,65 @@ export default function App() {
               className="flex h-full flex-col justify-between"
             >
               <div className="flex flex-1 flex-col items-center justify-center text-center">
-                <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--accent-solid)] text-[var(--accent-fg)]">
+                <div
+                  className="mb-4 flex h-14 w-14 items-center justify-center rounded-full shadow-md"
+                  style={{
+                    backgroundColor: 'var(--accent-solid)',
+                    color: 'var(--accent-fg)',
+                  }}
+                >
                   <Check size={28} strokeWidth={2.5} />
                 </div>
 
-                <h2 className="font-display text-3xl font-extrabold text-white">{t.finishTitle}</h2>
-                <p className="mt-1.5 max-w-md text-xs text-slate-300">
+                <h2 className="font-display text-3xl font-extrabold text-[var(--text-primary)]">
+                  {t.finishTitle}
+                </h2>
+                <p className="mt-1.5 max-w-md text-xs text-[var(--text-secondary)]">
                   {launchAfter && !launchError ? t.autoLaunching : t.finishSub}
                 </p>
                 {launchError && (
-                  <p className="mt-2 max-w-md rounded-xl border border-rose-400/35 bg-rose-500/12 px-3 py-1.5 text-xs text-rose-200">
+                  <p
+                    className="mt-2 max-w-md rounded-xl border px-3 py-1.5 text-xs"
+                    style={{
+                      borderColor: 'var(--danger-border)',
+                      backgroundColor: 'var(--danger-soft)',
+                      color: 'var(--danger)',
+                    }}
+                  >
                     {launchError}
                   </p>
                 )}
 
                 <div className="setup-glass mt-5 grid w-full max-w-lg grid-cols-2 gap-2.5 rounded-2xl p-4 text-left text-xs">
                   <div>
-                    <div className="text-[10px] text-slate-400 uppercase">{t.installDirLabel}</div>
-                    <div className="font-mono-num mt-0.5 truncate text-slate-100">{installDir}</div>
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">
+                      {t.installDirLabel}
+                    </div>
+                    <div className="font-mono-num mt-0.5 truncate text-[var(--text-primary)]">
+                      {installDir}
+                    </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-slate-400 uppercase">Aurora Theme</div>
-                    <div className="mt-0.5 font-semibold text-cyan-200 capitalize">
-                      {selectedTheme}
+                    <div className="text-[10px] text-[var(--text-muted)] uppercase">
+                      {t.themeSummaryLabel}
+                    </div>
+                    <div className="mt-0.5 font-semibold text-[var(--accent)]">
+                      {lang === 'vi' ? selectedThemeMeta.nameVi : selectedThemeMeta.nameEn}
                     </div>
                   </div>
                   <div className="col-span-2 flex flex-wrap gap-1.5 pt-1 text-[10px]">
                     {desktopShortcut && (
-                      <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-slate-200">
+                      <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[var(--text-secondary)]">
                         ✓ Desktop Shortcut
                       </span>
                     )}
                     {startWithWindows && (
-                      <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-slate-200">
+                      <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[var(--text-secondary)]">
                         ✓ Start with Windows
                       </span>
                     )}
                     {registerOpenWith && (
-                      <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-cyan-200">
+                      <span className="rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 font-medium text-[var(--accent)]">
                         ✓ Windows Open With (.mp3/.flac/.mp4/.mkv)
                       </span>
                     )}
@@ -647,12 +708,12 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between border-t border-white/10 pt-4">
+              <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-4">
                 <button
                   onClick={() =>
                     void setupApi.openExternal(ctx?.repoUrl || 'https://github.com/pqminh-4/MinPlayer')
                   }
-                  className="flex items-center gap-1.5 text-xs text-slate-400 hover:text-cyan-200"
+                  className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] transition-colors hover:text-[var(--accent)]"
                 >
                   <ExternalLink size={12} />
                   {t.githubLink}
@@ -666,7 +727,7 @@ export default function App() {
                       }
                       setupApi.close();
                     }}
-                    className="setup-pill rounded-xl px-4 py-2.5 text-xs text-slate-200"
+                    className="setup-pill rounded-xl px-4 py-2.5 text-xs text-[var(--text-primary)]"
                   >
                     {t.close}
                   </button>

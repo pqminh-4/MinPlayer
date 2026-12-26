@@ -222,9 +222,14 @@ export const tauriApi = {
     return invoke<string>('save_video_screenshot', { dataUrl, title });
   },
 
-  async setWindowVibrancy(enabled: boolean): Promise<void> {
+  async setWindowVibrancy(enabled: boolean, isDark?: boolean | null): Promise<void> {
     if (!isTauriEnv()) return;
-    return invoke('set_window_vibrancy', { enabled });
+    return invoke('set_window_vibrancy', { enabled, isDark: isDark ?? null });
+  },
+
+  async setWindowThemeMode(isDark: boolean | null): Promise<void> {
+    if (!isTauriEnv()) return;
+    await invoke('set_window_theme_mode', { isDark }).catch(() => {});
   },
 
   async setMinimizeToTray(enabled: boolean): Promise<void> {

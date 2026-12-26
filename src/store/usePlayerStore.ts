@@ -693,7 +693,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   setAmbilightEnabled: (ambilightEnabled, persist = true) => {
     set({ ambilightEnabled });
-    if (!ambilightEnabled) useUIStore.getState().setAmbilightColors(null);
     if (persist) void tauriApi.saveSetting('ambilightEnabled', ambilightEnabled);
   },
 
@@ -812,8 +811,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       muted: s.muted,
       theme: ui.theme,
       language: ui.language,
-      glassBlur: ui.glassBlur,
-      auroraIntensity: ui.auroraIntensity,
+      windowVibrancy: ui.windowVibrancy,
       lowSpec: ui.lowSpec,
       adaptiveColors: ui.adaptiveColors,
       artworkUrl: buildArtworkUrl(s.currentItem, server),

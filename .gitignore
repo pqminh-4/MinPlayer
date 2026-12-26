@@ -3,6 +3,7 @@ dist
 dist-ssr
 dist-release
 *.local
+*.tsbuildinfo
 src-tauri/target
 src-tauri/gen
 setup-bootstrapper/node_modules
@@ -18,6 +19,4 @@ __pycache__/
 *.pyc
 *.key
 *.sig
-
-
 target

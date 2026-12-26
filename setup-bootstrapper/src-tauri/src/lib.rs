@@ -7,10 +7,20 @@ compile_error!(
 
 use installer::{
     default_install_dir, detect_existing_install, execute_full_install, get_free_disk_bytes,
-    has_embedded_payload, launch_installed_app, InstallOptions, InstallProgressEvent, SetupContext,
-    APP_VERSION,
+    has_embedded_payload, launch_installed_app, InstallOptions, SetupContext, APP_VERSION,
 };
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
+
+#[cfg(target_os = "windows")]
+fn apply_setup_acrylic(win: &tauri::WebviewWindow, is_dark: bool) {
+    // Neutral Graphite Dark (#111414) vs Warm Porcelain Light (#F6F7F5)
+    let tint = if is_dark {
+        (17, 20, 20, 224)
+    } else {
+        (246, 247, 245, 232)
+    };
+    let _ = window_vibrancy::apply_acrylic(win, Some(tint));
+}
 
 #[tauri::command]
 fn get_setup_context() -> SetupContext {
@@ -45,25 +55,13 @@ async fn start_install(app: AppHandle, opts: InstallOptions) -> Result<(), Strin
 }
 
 #[tauri::command]
-async fn run_simulated_install(app: AppHandle) -> Result<(), String> {
-    let stages = [
-        ("prepare", 18, "Đang giải nén & kiểm tra chữ ký Ed25519 gói cài đặt..."),
-        ("install", 52, "Đang cài đặt MinPlayer (NSIS Per-User, không hỏi UAC)..."),
-        ("personalize", 84, "Đang tạo Shortcut, đăng ký Windows Open With & lưu chủ đề Aurora..."),
-        ("done", 100, "Cài đặt MinPlayer hoàn tất!"),
-    ];
-    for (stage, pct, msg) in stages {
-        let _ = app.emit(
-            "setup-progress",
-            InstallProgressEvent {
-                stage: stage.into(),
-                percent: pct,
-                message: msg.into(),
-            },
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+fn set_setup_theme_mode(app: AppHandle, is_dark: bool) {
+    #[cfg(target_os = "windows")]
+    if let Some(win) = app.get_webview_window("setup") {
+        apply_setup_acrylic(&win, is_dark);
     }
-    Ok(())
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, is_dark);
 }
 
 #[tauri::command]
@@ -81,7 +79,7 @@ pub fn run() {
         .setup(|app| {
             #[cfg(target_os = "windows")]
             if let Some(win) = app.get_webview_window("setup") {
-                let _ = window_vibrancy::apply_acrylic(&win, Some((6, 10, 20, 200)));
+                apply_setup_acrylic(&win, true);
             }
             Ok(())
         })
@@ -89,9 +87,9 @@ pub fn run() {
             get_setup_context,
             check_disk_space,
             start_install,
-            run_simulated_install,
+            set_setup_theme_mode,
             launch_minplayer,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running MinPlayer Aurora Setup");
+        .expect("error while running MinPlayer Setup");
 }

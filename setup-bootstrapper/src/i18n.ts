@@ -12,19 +12,19 @@ export const SETUP_THEMES: ThemeChoice[] = [
     id: 'dark',
     nameVi: 'Than Chì Tối',
     nameEn: 'Neutral Graphite',
-    swatch: '#111214',
+    swatch: '#111414',
   },
   {
     id: 'light',
     nameVi: 'Sứ Ấm Sáng',
     nameEn: 'Warm Porcelain',
-    swatch: '#FAF9F6',
+    swatch: '#F6F7F5',
   },
   {
     id: 'system',
     nameVi: 'Theo Windows',
     nameEn: 'Match Windows',
-    swatch: 'linear-gradient(135deg, #FAF9F6 50%, #111214 50%)',
+    swatch: 'linear-gradient(135deg, #F6F7F5 50%, #111414 50%)',
   },
 ];
 
@@ -69,6 +69,7 @@ export const SETUP_I18N = {
     retry: 'Thử lại',
     finishTitle: 'Cài Đặt Hoàn Tất',
     finishSub: 'Mọi thiết lập của bạn đã được áp dụng cho lần khởi chạy đầu tiên.',
+    themeSummaryLabel: 'Chế độ giao diện',
     launchNow: 'Mở MinPlayer Ngay',
     close: 'Đóng',
     githubLink: 'pqminh-4/MinPlayer',
@@ -113,6 +114,7 @@ export const SETUP_I18N = {
     retry: 'Retry',
     finishTitle: 'Installation Complete',
     finishSub: 'Your preferences have been configured for your first launch.',
+    themeSummaryLabel: 'Appearance Mode',
     launchNow: 'Launch MinPlayer',
     close: 'Close',
     githubLink: 'pqminh-4/MinPlayer',

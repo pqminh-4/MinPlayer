@@ -4,6 +4,7 @@ import {
   applyStudioThemeToDocument,
   hexToRgbTriplet,
   normalizeStudioTheme,
+  resolveEffectiveMode,
 } from '@/styles/themes';
 import { tauriApi } from '@/lib/tauri';
 
@@ -19,8 +20,6 @@ interface UIState {
   sidebarCollapsed: boolean;
   theme: StudioThemeMode;
   language: LanguageCode;
-  glassBlur: number;
-  auroraIntensity: number;
   audioReactiveAurora: boolean;
   windowVibrancy: boolean;
   lowSpec: boolean;
@@ -28,7 +27,6 @@ interface UIState {
   tmdbApiKey: string;
   ffmpegPath: string;
   adaptiveColors: [string, string, string] | null;
-  ambilightColors: [string, string, string] | null;
   alwaysOnTop: boolean;
   miniPlayerOpen: boolean;
 
@@ -36,7 +34,6 @@ interface UIState {
   cinemaOpen: boolean;
   eqOpen: boolean;
   queueOpen: boolean;
-  lyricsOpen: boolean;
   commandPaletteOpen: boolean;
   sleepTimerOpen: boolean;
   dragActive: boolean;
@@ -48,8 +45,6 @@ interface UIState {
   toggleSidebar: () => void;
   setTheme: (theme: AuroraThemeId, persist?: boolean) => void;
   setLanguage: (lang: LanguageCode, persist?: boolean) => void;
-  setGlassBlur: (blur: number, persist?: boolean) => void;
-  setAuroraIntensity: (intensity: number, persist?: boolean) => void;
   setAudioReactiveAurora: (enabled: boolean, persist?: boolean) => void;
   setWindowVibrancy: (enabled: boolean, persist?: boolean) => void;
   setLowSpec: (enabled: boolean, persist?: boolean) => void;
@@ -57,7 +52,6 @@ interface UIState {
   setTmdbApiKey: (key: string, persist?: boolean) => void;
   setFfmpegPath: (path: string) => void;
   setAdaptiveFromHex: (primary?: string | null, accent?: string | null) => void;
-  setAmbilightColors: (colors: [string, string, string] | null) => void;
   toggleAlwaysOnTop: () => void;
   setMiniPlayerOpen: (open: boolean) => void;
 
@@ -65,7 +59,6 @@ interface UIState {
   setCinemaOpen: (open: boolean) => void;
   setEqOpen: (open: boolean) => void;
   setQueueOpen: (open: boolean) => void;
-  setLyricsOpen: (open: boolean) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setSleepTimerOpen: (open: boolean) => void;
   setDragActive: (active: boolean) => void;
@@ -94,16 +87,13 @@ export const useUIStore = create<UIState>((set, get) => ({
   sidebarCollapsed: false,
   theme: 'dark',
   language: 'vi',
-  glassBlur: 0,
-  auroraIntensity: 0.4,
-  audioReactiveAurora: false,
+  audioReactiveAurora: true,
   windowVibrancy: true,
   lowSpec: false,
   minimizeToTray: false,
   tmdbApiKey: '',
   ffmpegPath: '',
   adaptiveColors: null,
-  ambilightColors: null,
   alwaysOnTop: false,
   miniPlayerOpen: false,
 
@@ -111,7 +101,6 @@ export const useUIStore = create<UIState>((set, get) => ({
   cinemaOpen: false,
   eqOpen: false,
   queueOpen: false,
-  lyricsOpen: false,
   commandPaletteOpen: false,
   sleepTimerOpen: false,
   dragActive: false,
@@ -127,6 +116,8 @@ export const useUIStore = create<UIState>((set, get) => ({
     const theme = normalizeStudioTheme(rawTheme);
     set({ theme });
     syncDocumentAppearance({ ...get(), theme });
+    const isDark = resolveEffectiveMode(theme) === 'dark';
+    void tauriApi.setWindowThemeMode(isDark);
     if (persist) void tauriApi.saveSetting('theme', theme);
   },
 
@@ -137,16 +128,6 @@ export const useUIStore = create<UIState>((set, get) => ({
     if (persist) void tauriApi.saveSetting('language', language);
   },
 
-  setGlassBlur: (glassBlur, persist = true) => {
-    set({ glassBlur });
-    if (persist) void tauriApi.saveSetting('glassBlur', glassBlur);
-  },
-
-  setAuroraIntensity: (auroraIntensity, persist = true) => {
-    set({ auroraIntensity });
-    if (persist) void tauriApi.saveSetting('auroraIntensity', auroraIntensity);
-  },
-
   setAudioReactiveAurora: (audioReactiveAurora, persist = true) => {
     set({ audioReactiveAurora });
     if (persist) void tauriApi.saveSetting('audioReactiveAurora', audioReactiveAurora);
@@ -154,16 +135,20 @@ export const useUIStore = create<UIState>((set, get) => ({
 
   setWindowVibrancy: (windowVibrancy, persist = true) => {
     set({ windowVibrancy });
-    const effective = windowVibrancy && !get().lowSpec;
-    void tauriApi.setWindowVibrancy(effective);
-    syncDocumentAppearance({ ...get(), windowVibrancy });
+    const state = get();
+    const effective = windowVibrancy && !state.lowSpec;
+    const isDark = resolveEffectiveMode(state.theme) === 'dark';
+    void tauriApi.setWindowVibrancy(effective, isDark);
+    syncDocumentAppearance({ ...state, windowVibrancy });
     if (persist) void tauriApi.saveSetting('windowVibrancy', windowVibrancy);
   },
 
   setLowSpec: (lowSpec, persist = true) => {
     set({ lowSpec });
-    void tauriApi.setWindowVibrancy(get().windowVibrancy && !lowSpec);
-    syncDocumentAppearance({ ...get(), lowSpec });
+    const state = get();
+    const isDark = resolveEffectiveMode(state.theme) === 'dark';
+    void tauriApi.setWindowVibrancy(state.windowVibrancy && !lowSpec, isDark);
+    syncDocumentAppearance({ ...state, lowSpec });
     if (persist) void tauriApi.saveSetting('lowSpec', lowSpec);
   },
 
@@ -181,15 +166,13 @@ export const useUIStore = create<UIState>((set, get) => ({
   setFfmpegPath: (ffmpegPath) => set({ ffmpegPath }),
 
   setAdaptiveFromHex: (primary, accent) => {
-    const c1 = hexToRgbTriplet(primary) || '52 211 153';
-    const c2 = hexToRgbTriplet(accent) || '16 185 129';
-    const c3 = '148 163 184';
+    const c1 = hexToRgbTriplet(primary) || '34 160 107';
+    const c2 = hexToRgbTriplet(accent) || '26 127 142';
+    const c3 = '91 147 214';
     const adaptiveColors: [string, string, string] = [c1, c2, c3];
     set({ adaptiveColors });
     syncDocumentAppearance({ ...get(), adaptiveColors });
   },
-
-  setAmbilightColors: (ambilightColors) => set({ ambilightColors }),
 
   toggleAlwaysOnTop: () => {
     const next = !get().alwaysOnTop;
@@ -203,7 +186,6 @@ export const useUIStore = create<UIState>((set, get) => ({
   setCinemaOpen: (cinemaOpen) => set({ cinemaOpen }),
   setEqOpen: (eqOpen) => set((s) => ({ eqOpen, queueOpen: eqOpen ? false : s.queueOpen })),
   setQueueOpen: (queueOpen) => set((s) => ({ queueOpen, eqOpen: queueOpen ? false : s.eqOpen })),
-  setLyricsOpen: (lyricsOpen) => set({ lyricsOpen }),
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   setSleepTimerOpen: (sleepTimerOpen) => set({ sleepTimerOpen }),
   setDragActive: (dragActive) => set({ dragActive }),
@@ -229,9 +211,7 @@ export const useUIStore = create<UIState>((set, get) => ({
     };
     const theme = normalizeStudioTheme(parse<string>('theme', 'dark'));
     const language = parse<LanguageCode>('language', 'vi');
-    const glassBlur = parse<number>('glassBlur', 0);
-    const auroraIntensity = parse<number>('auroraIntensity', 0.4);
-    const audioReactiveAurora = parse<boolean>('audioReactiveAurora', false);
+    const audioReactiveAurora = parse<boolean>('audioReactiveAurora', true);
     const windowVibrancy = parse<boolean>('windowVibrancy', true);
     const lowSpec = parse<boolean>('lowSpec', false);
     const minimizeToTray = parse<boolean>('minimizeToTray', false);
@@ -241,8 +221,6 @@ export const useUIStore = create<UIState>((set, get) => ({
     set({
       theme,
       language,
-      glassBlur,
-      auroraIntensity,
       audioReactiveAurora,
       windowVibrancy,
       lowSpec,
@@ -257,7 +235,9 @@ export const useUIStore = create<UIState>((set, get) => ({
       lowSpec,
       windowVibrancy,
     });
-    void tauriApi.setWindowVibrancy(windowVibrancy && !lowSpec);
+    const isDark = resolveEffectiveMode(theme) === 'dark';
+    void tauriApi.setWindowThemeMode(isDark);
+    void tauriApi.setWindowVibrancy(windowVibrancy && !lowSpec, isDark);
     void tauriApi.setMinimizeToTray(minimizeToTray);
     void tauriApi.updateTrayLanguage(language);
   },
@@ -270,6 +250,7 @@ if (typeof window !== 'undefined' && window.matchMedia) {
     const state = useUIStore.getState();
     if (state.theme === 'system') {
       syncDocumentAppearance(state);
+      void tauriApi.setWindowThemeMode(resolveEffectiveMode('system') === 'dark');
     }
   });
 }

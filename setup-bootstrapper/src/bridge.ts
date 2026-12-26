@@ -92,6 +92,11 @@ export const setupApi = {
     return invoke<void>('launch_minplayer', { installDir });
   },
 
+  async setThemeMode(isDark: boolean): Promise<void> {
+    if (!isTauriEnv()) return;
+    await invoke<void>('set_setup_theme_mode', { isDark }).catch(() => {});
+  },
+
   async openExternal(url: string): Promise<void> {
     if (isTauriEnv()) await openUrl(url);
     else window.open(url, '_blank', 'noopener,noreferrer');

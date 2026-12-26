@@ -152,12 +152,13 @@ export default function App() {
       }
     });
 
-    // Push theme/language/blur changes immediately to Mini-Player when open
+    // Push theme/language/vibrancy/lowSpec changes immediately to Mini-Player when open
     const unsubUi = useUIStore.subscribe((state, prevState) => {
       if (
         state.miniPlayerOpen &&
         (state.theme !== prevState.theme ||
           state.language !== prevState.language ||
+          state.windowVibrancy !== prevState.windowVibrancy ||
           state.lowSpec !== prevState.lowSpec ||
           state.adaptiveColors !== prevState.adaptiveColors)
       ) {

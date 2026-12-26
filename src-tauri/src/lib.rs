@@ -10,7 +10,7 @@ use db::Database;
 use media::ffmpeg::FfmpegToolkit;
 use media::watcher::LibraryWatcher;
 use server::{start_media_server, MediaServerState};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -166,6 +166,24 @@ pub fn run() {
                 }
             }
 
+            let low_spec = saved_settings
+                .get("lowSpec")
+                .and_then(|v| serde_json::from_str::<bool>(v).ok())
+                .unwrap_or(false);
+
+            let initial_theme = saved_settings
+                .get("theme")
+                .and_then(|v| serde_json::from_str::<String>(v).ok())
+                .unwrap_or_else(|| "dark".into());
+            let initial_mica_dark = match initial_theme.as_str() {
+                "light" => Some(false),
+                "system" => None,
+                _ => Some(true),
+            };
+            let mica_dark_mode = Arc::new(AtomicU8::new(commands::encode_mica_dark(
+                initial_mica_dark,
+            )));
+
             let watcher = Arc::new(LibraryWatcher::start(
                 app.handle().clone(),
                 db.clone(),
@@ -187,17 +205,20 @@ pub fn run() {
                 server_token: token,
                 minimize_to_tray: minimize_to_tray.clone(),
                 window_vibrancy: window_vibrancy.clone(),
+                mica_dark_mode,
                 mini_toggling: Arc::new(AtomicBool::new(false)),
                 watcher,
                 startup_files: Mutex::new(startup_files),
             });
 
             #[cfg(target_os = "windows")]
-            if window_vibrancy.load(Ordering::Relaxed) {
+            if window_vibrancy.load(Ordering::Relaxed) && !low_spec {
                 if let Some(main_win) = app.get_webview_window("main") {
-                    let _ = window_vibrancy::apply_mica(&main_win, None);
+                    let _ = window_vibrancy::apply_mica(&main_win, initial_mica_dark);
                 }
             }
+            #[cfg(not(target_os = "windows"))]
+            let _ = low_spec;
 
             // Build localized System Tray
             let tray_menu = build_localized_tray_menu(app.handle(), &initial_lang)?;
@@ -285,7 +306,6 @@ pub fn run() {
             commands::get_server_info,
             commands::update_ffmpeg_path,
             commands::get_library,
-            commands::get_media_item,
             commands::refresh_media_tracks,
             commands::search_library,
             commands::list_folders,
@@ -315,6 +335,7 @@ pub fn run() {
             commands::enrich_tmdb_poster,
             commands::save_video_screenshot,
             commands::set_window_vibrancy,
+            commands::set_window_theme_mode,
             commands::set_minimize_to_tray,
             commands::prepare_for_update,
             commands::consume_setup_seed,
