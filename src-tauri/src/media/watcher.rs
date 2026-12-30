@@ -1,6 +1,7 @@
 use crate::db::Database;
 use crate::media::cleanup_cached_media_files;
 use crate::media::ffmpeg::FfmpegToolkit;
+use crate::media::path_utils::{canonical_path_key, is_path_in_folder, normalize_path};
 use crate::media::scanner::{classify_extension, index_single_file_with_id, is_sidecar_extension};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashMap;
@@ -12,7 +13,7 @@ use tauri::{AppHandle, Emitter};
 
 pub struct LibraryWatcher {
     inner: Mutex<Option<RecommendedWatcher>>,
-    folder_kinds: Arc<RwLock<HashMap<PathBuf, String>>>,
+    folder_kinds: Arc<RwLock<HashMap<String, (PathBuf, String)>>>,
 }
 
 impl LibraryWatcher {
@@ -22,7 +23,7 @@ impl LibraryWatcher {
         ffmpeg: Arc<RwLock<FfmpegToolkit>>,
         cache_dir: PathBuf,
     ) -> Self {
-        let folder_kinds: Arc<RwLock<HashMap<PathBuf, String>>> =
+        let folder_kinds: Arc<RwLock<HashMap<String, (PathBuf, String)>>> =
             Arc::new(RwLock::new(HashMap::new()));
 
         let (tx, rx) = mpsc::channel::<PathBuf>();
@@ -71,7 +72,7 @@ impl LibraryWatcher {
                     if is_sidecar_extension(&ext) {
                         if let Some(parent) = path.parent() {
                             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                                let base_stem = stem.split('.').next().unwrap_or(stem).to_lowercase();
+                                let stem_low = stem.to_lowercase();
                                 if let Ok(entries) = std::fs::read_dir(parent) {
                                     for entry in entries.flatten() {
                                         let sibling = entry.path();
@@ -90,8 +91,11 @@ impl LibraryWatcher {
                                             .and_then(|s| s.to_str())
                                             .unwrap_or("")
                                             .to_lowercase();
-                                        if s_stem == base_stem {
-                                            let s_str = sibling.to_string_lossy().to_string();
+                                        if !s_stem.is_empty()
+                                            && (stem_low == s_stem
+                                                || stem_low.starts_with(&format!("{s_stem}.")))
+                                        {
+                                            let s_str = normalize_path(&sibling.to_string_lossy());
                                             let existing_id =
                                                 db_bg.get_media_id_by_path(&s_str).ok().flatten();
                                             let ff = ff_bg
@@ -120,7 +124,7 @@ impl LibraryWatcher {
                         continue;
                     };
 
-                    let path_str = path.to_string_lossy().to_string();
+                    let path_str = normalize_path(&path.to_string_lossy());
                     if !path.exists() {
                         // Deleted or moved out -> remove from DB & clean cached files
                         if let Ok(Some((mid, art))) = db_bg.delete_media_by_path(&path_str) {
@@ -134,12 +138,14 @@ impl LibraryWatcher {
                         continue;
                     }
 
-                    // Respect watched folder kind ("music" | "video" | "mixed")
+                    // Respect watched folder kind ("music" | "video" | "mixed") case-insensitively on Windows
                     let allowed = {
                         let map = kinds_bg.read().unwrap_or_else(|e| e.into_inner());
                         let matched_kind = map
-                            .iter()
-                            .filter(|(dir, _)| path.starts_with(dir))
+                            .values()
+                            .filter(|(dir, _)| {
+                                is_path_in_folder(&path_str, &dir.to_string_lossy())
+                            })
                             .max_by_key(|(dir, _)| dir.as_os_str().len())
                             .map(|(_, k)| k.as_str());
                         match matched_kind {
@@ -208,12 +214,13 @@ impl LibraryWatcher {
         if !path.exists() {
             return;
         }
+        let key = canonical_path_key(&path.to_string_lossy());
         {
             let mut kinds = self
                 .folder_kinds
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            kinds.insert(path.clone(), kind);
+            kinds.insert(key, (path.clone(), kind));
         }
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(ref mut w) = *guard {
@@ -223,16 +230,17 @@ impl LibraryWatcher {
     }
 
     pub fn unwatch_path(&self, path: &Path) {
-        {
+        let key = canonical_path_key(&path.to_string_lossy());
+        let removed_path = {
             let mut kinds = self
                 .folder_kinds
                 .write()
                 .unwrap_or_else(|e| e.into_inner());
-            kinds.remove(path);
-        }
+            kinds.remove(&key).map(|(p, _)| p)
+        };
         if let Ok(mut guard) = self.inner.lock() {
             if let Some(ref mut w) = *guard {
-                let _ = w.unwatch(path);
+                let _ = w.unwatch(removed_path.as_deref().unwrap_or(path));
             }
         }
     }

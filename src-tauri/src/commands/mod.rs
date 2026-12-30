@@ -1,15 +1,22 @@
 use crate::db::Database;
 use crate::media::ffmpeg::FfmpegToolkit;
+use crate::media::path_utils::{is_path_in_folder, normalize_path};
 use crate::media::scanner::{
-    extract_dominant_colors, index_single_file_with_id, scan_folder_with_progress,
+    extract_dominant_colors, index_single_file_with_id, scan_folder_with_options,
+    scan_folder_with_progress,
 };
 use crate::media::watcher::LibraryWatcher;
-use crate::media::{cleanup_cached_media_files, read_allowed_text_file};
+use crate::media::{
+    cleanup_cached_media_files, clear_media_cache as clear_cache_files, compute_cache_stats,
+    read_allowed_text_file, CacheStats,
+};
 use crate::models::{
     GlobalShortcutsConfig, InsightsData, LibraryFolder, LyricsLookupResponse, MediaItem,
     MediaServerInfo, ParsedM3uEntry, PlayHistoryEntry, Playlist, SetupSeedConfig,
 };
-use crate::online::{fetch_tmdb_poster, lookup_lyrics, parse_m3u_content};
+use crate::online::{
+    fetch_tmdb_poster, lookup_lyrics, parse_m3u_content, protect_secret, unprotect_secret,
+};
 use base64::Engine;
 use chrono::Utc;
 use serde::Deserialize;
@@ -18,9 +25,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
-const ALLOWED_TEXT_EXTS: &[&str] = &["srt", "vtt", "ass", "ssa", "lrc", "txt"];
+// `.txt` is intentionally excluded from open WebView `read_text_file`; plain-text lyrics use
+// `pick_and_read_lyrics_file` which enforces an explicit native OS file dialog selection.
+const ALLOWED_TEXT_EXTS: &[&str] = &["srt", "vtt", "ass", "ssa", "lrc"];
+const ALLOWED_LYRICS_DIALOG_EXTS: &[&str] = &["lrc", "txt"];
 const ALLOWED_M3U_EXTS: &[&str] = &["m3u", "m3u8"];
 const MAX_TEXT_FILE_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 
@@ -33,8 +44,10 @@ pub struct AppState {
     pub server_token: String,
     pub minimize_to_tray: Arc<AtomicBool>,
     pub window_vibrancy: Arc<AtomicBool>,
+    pub mica_supported: Arc<AtomicBool>,
     pub mica_dark_mode: Arc<AtomicU8>,
     pub mini_toggling: Arc<AtomicBool>,
+    pub language: Arc<RwLock<String>>,
     pub global_shortcuts: Mutex<GlobalShortcutsConfig>,
     pub watcher: Arc<LibraryWatcher>,
     pub startup_files: Mutex<Vec<String>>,
@@ -54,6 +67,12 @@ pub fn decode_mica_dark(code: u8) -> Option<bool> {
         2 => Some(true),
         _ => None,
     }
+}
+
+fn is_en_lang(lang: &Arc<RwLock<String>>) -> bool {
+    lang.read()
+        .map(|s| s.eq_ignore_ascii_case("en"))
+        .unwrap_or(false)
 }
 
 struct AtomicFlagGuard<'a>(&'a AtomicBool);
@@ -133,52 +152,62 @@ fn build_stream_media_item(title: &str, trimmed_url: &str, genre: Option<String>
     }
 }
 
-#[tauri::command]
-pub fn get_server_info(state: State<'_, AppState>) -> MediaServerInfo {
-    let ff = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
+pub fn build_server_info(
+    base_url: &Arc<RwLock<String>>,
+    token: &str,
+    ff: &FfmpegToolkit,
+) -> MediaServerInfo {
     MediaServerInfo {
-        base_url: state
-            .server_base_url
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone(),
-        token: state.server_token.clone(),
+        base_url: base_url.read().unwrap_or_else(|e| e.into_inner()).clone(),
+        token: token.to_string(),
         ffmpeg_available: ff.available,
-        ffmpeg_version: ff.version,
-        hw_encoder: ff.hw_encoder,
+        ffmpeg_version: ff.version.clone(),
+        hw_encoder: ff.hw_encoder.clone(),
     }
 }
 
 #[tauri::command]
-pub fn update_ffmpeg_path(
+pub fn get_server_info(state: State<'_, AppState>) -> MediaServerInfo {
+    let ff = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
+    build_server_info(&state.server_base_url, &state.server_token, &ff)
+}
+
+#[tauri::command]
+pub async fn update_ffmpeg_path(
+    app: AppHandle,
     state: State<'_, AppState>,
     custom_path: String,
 ) -> Result<MediaServerInfo, String> {
-    let detected = FfmpegToolkit::detect(Some(&custom_path));
+    let custom_owned = custom_path.clone();
+    let detected = tauri::async_runtime::spawn_blocking(move || {
+        FfmpegToolkit::detect(Some(&custom_owned))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
     *state.ffmpeg.write().unwrap_or_else(|e| e.into_inner()) = detected.clone();
     let _ = state.db.set_setting(
         "ffmpegPath",
         &serde_json::to_string(&custom_path).unwrap_or_else(|_| "\"\"".into()),
     );
-    Ok(MediaServerInfo {
-        base_url: state
-            .server_base_url
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone(),
-        token: state.server_token.clone(),
-        ffmpeg_available: detected.available,
-        ffmpeg_version: detected.version,
-        hw_encoder: detected.hw_encoder,
-    })
+    if let Ok(cache_json) = serde_json::to_string(&detected.to_cache_entry()) {
+        let _ = state.db.set_setting("ffmpegCache", &cache_json);
+    }
+
+    let info = build_server_info(&state.server_base_url, &state.server_token, &detected);
+    let _ = app.emit("server-info-updated", &info);
+    Ok(info)
 }
 
 #[tauri::command]
-pub fn get_library(
+pub async fn get_library(
     state: State<'_, AppState>,
     media_type: Option<String>,
 ) -> Result<Vec<MediaItem>, String> {
-    state.db.get_all_media(media_type.as_deref())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_all_media(media_type.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -201,7 +230,9 @@ pub async fn refresh_media_tracks(
 
     let updated = tauri::async_runtime::spawn_blocking(move || {
         let path = PathBuf::from(&fp);
-        if let Some(fresh) = index_single_file_with_id(&path, &ffmpeg, &cache_dir, Some(&existing_id)) {
+        if let Some(fresh) =
+            index_single_file_with_id(&path, &ffmpeg, &cache_dir, Some(&existing_id))
+        {
             db.upsert_media_item(&fresh)
         } else {
             Ok(existing)
@@ -215,12 +246,15 @@ pub async fn refresh_media_tracks(
 }
 
 #[tauri::command]
-pub fn search_library(
+pub async fn search_library(
     state: State<'_, AppState>,
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<MediaItem>, String> {
-    state.db.search_media(&query, limit.unwrap_or(30))
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.search_media(&query, limit.unwrap_or(30)))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -235,11 +269,16 @@ pub async fn add_folder(
     path: String,
     kind: String,
 ) -> Result<LibraryFolder, String> {
-    let folder_path = PathBuf::from(&path);
+    let norm = normalize_path(&path);
+    let folder_path = PathBuf::from(&norm);
     if !folder_path.is_dir() {
-        return Err("Thư mục không tồn tại hoặc không hợp lệ".into());
+        return Err(if is_en_lang(&state.language) {
+            "Folder does not exist or is invalid".into()
+        } else {
+            "Thư mục không tồn tại hoặc không hợp lệ".into()
+        });
     }
-    let folder = state.db.add_folder(&path, &kind)?;
+    let folder = state.db.add_folder(&norm, &kind)?;
     state.watcher.watch_path(folder_path.clone(), kind.clone());
     let db = state.db.clone();
     let ffmpeg = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
@@ -258,34 +297,61 @@ pub async fn add_folder(
 }
 
 #[tauri::command]
-pub fn remove_folder(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
-    let (removed_path, removed_items) = state.db.remove_folder(&id)?;
-    if let Some(fp) = removed_path {
-        state.watcher.unwatch_path(Path::new(&fp));
-    }
-    for (mid, art) in removed_items {
-        cleanup_cached_media_files(&state.cache_dir, &mid, art.as_deref());
-    }
+pub async fn remove_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    let watcher = state.watcher.clone();
+    let cache_dir = state.cache_dir.clone();
+
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let (removed_path, removed_items) = db.remove_folder(&id)?;
+        if let Some(fp) = removed_path {
+            watcher.unwatch_path(Path::new(&fp));
+        }
+        for (mid, art) in removed_items {
+            cleanup_cached_media_files(&cache_dir, &mid, art.as_deref());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
     let _ = app.emit("library-updated", ());
     Ok(())
 }
 
 #[tauri::command]
-pub async fn rescan_all_folders(app: AppHandle, state: State<'_, AppState>) -> Result<usize, String> {
+pub async fn rescan_all_folders(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> Result<usize, String> {
     let folders = state.db.list_folders()?;
     let db = state.db.clone();
     let ffmpeg = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
     let cache_dir = state.cache_dir.clone();
     let app_clone = app.clone();
+    let force_rescan = force.unwrap_or(true);
 
     let count = tauri::async_runtime::spawn_blocking(move || {
         let mut total = 0usize;
         for f in folders {
             let p = PathBuf::from(&f.path);
             if p.exists() {
-                if let Ok(n) = scan_folder_with_progress(&p, &f.kind, &db, &ffmpeg, &cache_dir, |ev| {
-                    let _ = app_clone.emit("scan-progress", ev);
-                }) {
+                if let Ok(n) = scan_folder_with_options(
+                    &p,
+                    &f.kind,
+                    &db,
+                    &ffmpeg,
+                    &cache_dir,
+                    force_rescan,
+                    |ev| {
+                        let _ = app_clone.emit("scan-progress", ev);
+                    },
+                ) {
                     total += n;
                 }
             }
@@ -312,19 +378,21 @@ pub async fn import_local_files(
 
     let imported = tauri::async_runtime::spawn_blocking(move || {
         let mut out = Vec::new();
-        for p_str in paths {
+        for raw_p in paths {
+            let p_str = normalize_path(&raw_p);
             let path = PathBuf::from(&p_str);
             if path.is_dir() {
                 if db.add_folder(&p_str, "mixed").is_ok() {
                     watcher.watch_path(path.clone(), "mixed".into());
                 }
                 let _ = scan_folder_with_progress(&path, "mixed", &db, &ffmpeg, &cache_dir, |_| {});
-                // Also collect scanned items in this folder so callers (drag-and-drop) can start playback immediately
+                // Collect scanned items strictly inside this folder (respecting separator boundary)
                 if let Ok(all) = db.get_all_media(None) {
-                    let norm = p_str.trim_end_matches(['\\', '/']);
                     for it in all {
                         if let Some(ref fp) = it.file_path {
-                            if fp.starts_with(norm) && !out.iter().any(|x: &MediaItem| x.id == it.id) {
+                            if is_path_in_folder(fp, &p_str)
+                                && !out.iter().any(|x: &MediaItem| x.id == it.id)
+                            {
                                 out.push(it);
                             }
                         }
@@ -360,7 +428,11 @@ pub fn add_stream(
 ) -> Result<MediaItem, String> {
     let trimmed_url = url.trim();
     if !(trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://")) {
-        return Err("URL phải bắt đầu bằng http:// hoặc https://".into());
+        return Err(if is_en_lang(&state.language) {
+            "URL must start with http:// or https://".into()
+        } else {
+            "URL phải bắt đầu bằng http:// hoặc https://".into()
+        });
     }
     let item = build_stream_media_item(&title, trimmed_url, genre);
     let saved = state.db.upsert_media_item(&item)?;
@@ -369,33 +441,36 @@ pub fn add_stream(
 }
 
 #[tauri::command]
-pub fn batch_add_streams(
+pub async fn batch_add_streams(
     app: AppHandle,
     state: State<'_, AppState>,
     entries: Vec<BatchStreamInput>,
 ) -> Result<usize, String> {
-    let existing_urls: std::collections::HashSet<String> = state
-        .db
-        .get_all_media(Some("stream"))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|m| m.stream_url)
-        .collect();
+    let db = state.db.clone();
+    let added = tauri::async_runtime::spawn_blocking(move || -> Result<usize, String> {
+        let mut existing_urls: std::collections::HashSet<String> = db
+            .get_all_media(Some("stream"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|m| m.stream_url)
+            .collect();
 
-    let mut added = 0usize;
-    for entry in entries {
-        let trimmed_url = entry.url.trim();
-        if !(trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://")) {
-            continue;
+        let mut to_insert = Vec::new();
+        for entry in entries {
+            let trimmed_url = entry.url.trim();
+            if !(trimmed_url.starts_with("http://") || trimmed_url.starts_with("https://")) {
+                continue;
+            }
+            if !existing_urls.insert(trimmed_url.to_string()) {
+                continue;
+            }
+            to_insert.push(build_stream_media_item(&entry.title, trimmed_url, entry.genre));
         }
-        if existing_urls.contains(trimmed_url) {
-            continue;
-        }
-        let item = build_stream_media_item(&entry.title, trimmed_url, entry.genre);
-        if state.db.upsert_media_item(&item).is_ok() {
-            added += 1;
-        }
-    }
+        db.batch_insert_streams(&to_insert)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
     if added > 0 {
         let _ = app.emit("library-updated", ());
     }
@@ -403,7 +478,11 @@ pub fn batch_add_streams(
 }
 
 #[tauri::command]
-pub fn delete_media_item(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+pub fn delete_media_item(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
     let art = state.db.delete_media_item(&id)?;
     cleanup_cached_media_files(&state.cache_dir, &id, art.as_deref());
     let _ = app.emit("library-updated", ());
@@ -411,9 +490,14 @@ pub fn delete_media_item(app: AppHandle, state: State<'_, AppState>, id: String)
 }
 
 #[tauri::command]
-pub fn parse_m3u_file(path: String) -> Result<Vec<ParsedM3uEntry>, String> {
-    let content = read_allowed_text_file(Path::new(&path), ALLOWED_M3U_EXTS, MAX_TEXT_FILE_BYTES)?;
-    Ok(parse_m3u_content(&content))
+pub async fn parse_m3u_file(path: String) -> Result<Vec<ParsedM3uEntry>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let content =
+            read_allowed_text_file(Path::new(&path), ALLOWED_M3U_EXTS, MAX_TEXT_FILE_BYTES)?;
+        Ok(parse_m3u_content(&content))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -530,13 +614,36 @@ pub fn get_play_history(
 }
 
 #[tauri::command]
-pub fn get_insights(state: State<'_, AppState>) -> Result<InsightsData, String> {
-    state.db.get_insights()
+pub async fn get_insights(state: State<'_, AppState>) -> Result<InsightsData, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.get_insights())
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub fn get_all_settings(state: State<'_, AppState>) -> Result<HashMap<String, String>, String> {
-    state.db.get_all_settings()
+    let mut map = state.db.get_all_settings()?;
+    // Transparently decrypt DPAPI-protected TMDB key (and auto-migrate legacy plaintext key)
+    if let Some(raw_json) = map.get("tmdbApiKey").cloned() {
+        if let Ok(stored) = serde_json::from_str::<String>(&raw_json) {
+            if !stored.is_empty() {
+                if stored.starts_with("dpapi:") {
+                    let plain = unprotect_secret(&stored);
+                    if let Ok(plain_json) = serde_json::to_string(&plain) {
+                        map.insert("tmdbApiKey".into(), plain_json);
+                    }
+                } else {
+                    // Legacy plaintext key found -> encrypt at rest in SQLite immediately
+                    let protected = protect_secret(&stored);
+                    if let Ok(prot_json) = serde_json::to_string(&protected) {
+                        let _ = state.db.set_setting("tmdbApiKey", &prot_json);
+                    }
+                }
+            }
+        }
+    }
+    Ok(map)
 }
 
 #[tauri::command]
@@ -545,18 +652,58 @@ pub fn save_setting(
     key: String,
     value_json: String,
 ) -> Result<(), String> {
+    if key == "language" {
+        if let Ok(lang) = serde_json::from_str::<String>(&value_json) {
+            *state.language.write().unwrap_or_else(|e| e.into_inner()) = lang;
+        }
+    }
+    if key == "tmdbApiKey" {
+        if let Ok(plain) = serde_json::from_str::<String>(&value_json) {
+            let protected = protect_secret(&plain);
+            let enc_json = serde_json::to_string(&protected).unwrap_or(value_json);
+            return state.db.set_setting(&key, &enc_json);
+        }
+    }
     state.db.set_setting(&key, &value_json)
 }
 
 #[tauri::command]
-pub fn read_text_file(path: String) -> Result<String, String> {
-    read_allowed_text_file(Path::new(&path), ALLOWED_TEXT_EXTS, MAX_TEXT_FILE_BYTES)
+pub async fn read_text_file(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        read_allowed_text_file(Path::new(&path), ALLOWED_TEXT_EXTS, MAX_TEXT_FILE_BYTES)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Opens a native OS file picker for lyrics (`.lrc` / `.txt`) and reads the user-selected file
+/// directly in Rust, avoiding arbitrary `.txt` filesystem access from WebView.
+#[tauri::command]
+pub async fn pick_and_read_lyrics_file(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .add_filter("Lyrics", ALLOWED_LYRICS_DIALOG_EXTS)
+            .blocking_pick_file();
+        let Some(fp) = picked else {
+            return Ok(None);
+        };
+        let path = fp
+            .into_path()
+            .map_err(|e| format!("Invalid selected lyrics path: {e}"))?;
+        let text = read_allowed_text_file(&path, ALLOWED_LYRICS_DIALOG_EXTS, MAX_TEXT_FILE_BYTES)?;
+        Ok(Some(text))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub async fn lookup_media_lyrics(
     state: State<'_, AppState>,
     media_id: String,
+    allow_online: Option<bool>,
 ) -> Result<LyricsLookupResponse, String> {
     let item = state
         .db
@@ -569,6 +716,7 @@ pub async fn lookup_media_lyrics(
         item.artist.as_deref(),
         item.album.as_deref(),
         item.duration_ms,
+        allow_online.unwrap_or(true),
     )
     .await)
 }
@@ -586,10 +734,11 @@ pub async fn enrich_tmdb_poster(
         .get_media_by_id(&media_id)?
         .ok_or_else(|| "Media not found".to_string())?;
     let query_title = item.series_name.as_deref().unwrap_or(&item.title);
+    let plain_key = unprotect_secret(&api_key);
     let art_path = fetch_tmdb_poster(
         query_title,
         item.year,
-        &api_key,
+        &plain_key,
         &state.cache_dir,
         &media_id,
         language.as_deref(),
@@ -608,36 +757,66 @@ pub async fn enrich_tmdb_poster(
 }
 
 #[tauri::command]
-pub fn save_video_screenshot(data_url: String, title: String) -> Result<String, String> {
-    let b64 = data_url
-        .split_once(',')
-        .map(|(_, b)| b)
-        .unwrap_or(&data_url);
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .map_err(|e| format!("Decode PNG failed: {e}"))?;
+pub async fn save_video_screenshot(data_url: String, title: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let b64 = data_url
+            .split_once(',')
+            .map(|(_, b)| b)
+            .unwrap_or(&data_url);
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| format!("Decode PNG failed: {e}"))?;
 
-    let base_dir = dirs::picture_dir()
-        .or_else(dirs::desktop_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("MinPlayer Screenshots");
-    std::fs::create_dir_all(&base_dir).map_err(|e| e.to_string())?;
+        let base_dir = dirs::picture_dir()
+            .or_else(dirs::desktop_dir)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("MinPlayer Screenshots");
+        std::fs::create_dir_all(&base_dir).map_err(|e| e.to_string())?;
 
-    let safe_title: String = title
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' })
-        .take(40)
-        .collect();
-    let trimmed_title = safe_title.trim();
-    let prefix = if trimmed_title.is_empty() {
-        "MinPlayer"
-    } else {
-        trimmed_title
-    };
-    let ts = Utc::now().format("%Y%m%d_%H%M%S_%3f");
-    let out_file = base_dir.join(format!("{prefix}_{ts}.png"));
-    std::fs::write(&out_file, bytes).map_err(|e| e.to_string())?;
-    Ok(out_file.to_string_lossy().to_string())
+        let safe_title: String = title
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == ' ' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(40)
+            .collect();
+        let trimmed_title = safe_title.trim();
+        let prefix = if trimmed_title.is_empty() {
+            "MinPlayer"
+        } else {
+            trimmed_title
+        };
+        let ts = Utc::now().format("%Y%m%d_%H%M%S_%3f");
+        let out_file = base_dir.join(format!("{prefix}_{ts}.png"));
+        std::fs::write(&out_file, bytes).map_err(|e| e.to_string())?;
+        Ok(out_file.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_cache_stats(state: State<'_, AppState>) -> Result<CacheStats, String> {
+    let cache_dir = state.cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || compute_cache_stats(&cache_dir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn clear_media_cache(state: State<'_, AppState>) -> Result<u64, String> {
+    let db = state.db.clone();
+    let cache_dir = state.cache_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let refs = db.list_referenced_artwork_keys().unwrap_or_default();
+        clear_cache_files(&cache_dir, &refs)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -646,7 +825,7 @@ pub fn set_window_vibrancy(
     state: State<'_, AppState>,
     enabled: bool,
     is_dark: Option<bool>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     state.window_vibrancy.store(enabled, Ordering::Relaxed);
     if is_dark.is_some() {
         state
@@ -654,12 +833,15 @@ pub fn set_window_vibrancy(
             .store(encode_mica_dark(is_dark), Ordering::Relaxed);
     }
     let dark_opt = decode_mica_dark(state.mica_dark_mode.load(Ordering::Relaxed));
+    let mut applied = false;
     #[cfg(target_os = "windows")]
     {
         for label in ["main", "mini"] {
             if let Some(win) = app.get_webview_window(label) {
                 if enabled {
-                    let _ = window_vibrancy::apply_mica(&win, dark_opt);
+                    if window_vibrancy::apply_mica(&win, dark_opt).is_ok() && label == "main" {
+                        applied = true;
+                    }
                 } else {
                     let _ = window_vibrancy::clear_mica(&win);
                     let _ = window_vibrancy::clear_acrylic(&win);
@@ -669,7 +851,8 @@ pub fn set_window_vibrancy(
     }
     #[cfg(not(target_os = "windows"))]
     let _ = (app, enabled, dark_opt);
-    Ok(())
+    state.mica_supported.store(applied, Ordering::Relaxed);
+    Ok(applied)
 }
 
 #[tauri::command]
@@ -677,21 +860,33 @@ pub fn set_window_theme_mode(
     app: AppHandle,
     state: State<'_, AppState>,
     is_dark: Option<bool>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     state
         .mica_dark_mode
         .store(encode_mica_dark(is_dark), Ordering::Relaxed);
+    let mut applied = false;
     #[cfg(target_os = "windows")]
     if state.window_vibrancy.load(Ordering::Relaxed) {
         for label in ["main", "mini"] {
             if let Some(win) = app.get_webview_window(label) {
-                let _ = window_vibrancy::apply_mica(&win, is_dark);
+                if window_vibrancy::apply_mica(&win, is_dark).is_ok() && label == "main" {
+                    applied = true;
+                }
             }
         }
     }
     #[cfg(not(target_os = "windows"))]
     let _ = (app, is_dark);
-    Ok(())
+    state.mica_supported.store(applied, Ordering::Relaxed);
+    Ok(applied)
+}
+
+#[tauri::command]
+pub fn reveal_main_window(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
 }
 
 #[tauri::command]
@@ -798,7 +993,12 @@ pub async fn toggle_mini_player(
 }
 
 #[tauri::command]
-pub fn update_tray_language(app: AppHandle, language: String) -> Result<(), String> {
+pub fn update_tray_language(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    language: String,
+) -> Result<(), String> {
+    *state.language.write().unwrap_or_else(|e| e.into_inner()) = language.clone();
     crate::rebuild_tray_menu(&app, &language)
 }
 
@@ -829,7 +1029,8 @@ pub fn update_global_shortcuts(
         .map(|g| g.clone())
         .unwrap_or_default();
 
-    if let Err(err) = crate::apply_global_shortcuts_strict(&app, &cleaned) {
+    let is_en = is_en_lang(&state.language);
+    if let Err(err) = crate::apply_global_shortcuts_strict(&app, &cleaned, is_en) {
         crate::register_global_shortcuts_best_effort(&app, &previous);
         return Err(err);
     }
@@ -849,15 +1050,19 @@ mod tests {
     use crate::media::{decode_text_bytes, read_allowed_text_file};
 
     #[test]
-    fn test_read_allowed_text_file_blocks_disallowed_extensions() {
+    fn test_read_allowed_text_file_blocks_disallowed_extensions_including_txt() {
         let tmp = std::env::temp_dir().join(format!("minplayer_sec_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&tmp);
         let secret = tmp.join("secret.key");
+        let plain_txt = tmp.join("notes.txt");
         let sub = tmp.join("movie.srt");
         std::fs::write(&secret, "PRIVATE_KEY").unwrap();
+        std::fs::write(&plain_txt, "Sensitive notes").unwrap();
         std::fs::write(&sub, "1\n00:00:01,000 --> 00:00:02,000\nXin chào\n").unwrap();
 
         assert!(read_allowed_text_file(&secret, ALLOWED_TEXT_EXTS, MAX_TEXT_FILE_BYTES).is_err());
+        assert!(read_allowed_text_file(&plain_txt, ALLOWED_TEXT_EXTS, MAX_TEXT_FILE_BYTES).is_err());
+        assert!(read_allowed_text_file(&plain_txt, ALLOWED_LYRICS_DIALOG_EXTS, MAX_TEXT_FILE_BYTES).is_ok());
         let ok = read_allowed_text_file(&sub, ALLOWED_TEXT_EXTS, MAX_TEXT_FILE_BYTES).unwrap();
         assert!(ok.contains("Xin chào"));
 

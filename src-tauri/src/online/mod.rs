@@ -1,5 +1,6 @@
 use crate::media::decode_text_bytes;
 use crate::models::{LyricsLookupResponse, ParsedM3uEntry};
+use base64::Engine;
 use lofty::prelude::{ItemKey, TaggedFileExt};
 use lofty::probe::Probe;
 use regex::Regex;
@@ -7,12 +8,108 @@ use serde::Deserialize;
 use std::path::Path;
 use std::sync::OnceLock;
 
+const DPAPI_PREFIX: &str = "dpapi:";
+
+/// Encrypt a sensitive setting (e.g. TMDB API Key) using Windows DPAPI (`CryptProtectData`),
+/// scoped to the current Windows user profile.
+#[cfg(target_os = "windows")]
+pub fn protect_secret(plain: &str) -> String {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let trimmed = plain.trim();
+    if trimmed.is_empty() || trimmed.starts_with(DPAPI_PREFIX) {
+        return trimmed.to_string();
+    }
+    let bytes = trimmed.as_bytes();
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    unsafe {
+        let ok = CryptProtectData(
+            &in_blob,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        );
+        if ok != 0 && !out_blob.pbData.is_null() && out_blob.cbData > 0 {
+            let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+            let encoded = base64::engine::general_purpose::STANDARD.encode(slice);
+            LocalFree(out_blob.pbData as _);
+            return format!("{DPAPI_PREFIX}{encoded}");
+        }
+    }
+    trimmed.to_string()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn protect_secret(plain: &str) -> String {
+    plain.trim().to_string()
+}
+
+/// Decrypt a DPAPI-protected setting back to plaintext (transparently passes through legacy plaintext values).
+#[cfg(target_os = "windows")]
+pub fn unprotect_secret(stored: &str) -> String {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    let Some(b64) = stored.strip_prefix(DPAPI_PREFIX) else {
+        return stored.to_string();
+    };
+    let Ok(mut raw) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+        return String::new();
+    };
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: raw.len() as u32,
+        pbData: raw.as_mut_ptr(),
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
+    unsafe {
+        let ok = CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out_blob,
+        );
+        if ok != 0 && !out_blob.pbData.is_null() {
+            let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+            let plain = String::from_utf8_lossy(slice).into_owned();
+            LocalFree(out_blob.pbData as _);
+            return plain;
+        }
+    }
+    String::new()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn unprotect_secret(stored: &str) -> String {
+    stored.strip_prefix(DPAPI_PREFIX).unwrap_or(stored).to_string()
+}
+
 fn shared_online_client() -> Result<&'static reqwest::Client, String> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
             reqwest::Client::builder()
-                .user_agent("MinPlayer/1.0 (Aurora Glass Media Suite)")
+                .user_agent(concat!("MinPlayer/", env!("CARGO_PKG_VERSION"), " (MinStudio)"))
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .map_err(|e| e.to_string())
@@ -40,6 +137,7 @@ pub async fn lookup_lyrics(
     artist: Option<&str>,
     album: Option<&str>,
     duration_ms: i64,
+    allow_online: bool,
 ) -> LyricsLookupResponse {
     // 1. Priority: Sidecar .lrc file (supports UTF-8 / UTF-16 BOM / lossy ANSI)
     if let Some(lp) = lyrics_path {
@@ -88,7 +186,15 @@ pub async fn lookup_lyrics(
         }
     }
 
-    // 3. Priority: Free LRCLIB online API
+    // 3. Priority: Free LRCLIB online API (only when permitted by user privacy setting)
+    if !allow_online {
+        return LyricsLookupResponse {
+            source: "none".into(),
+            synced_lyrics: None,
+            plain_lyrics: None,
+        };
+    }
+
     let client = match shared_online_client() {
         Ok(c) => c,
         Err(_) => {
@@ -187,7 +293,8 @@ pub async fn fetch_tmdb_poster(
     media_id: &str,
     language: Option<&str>,
 ) -> Result<String, String> {
-    if api_key.trim().is_empty() {
+    let key_trimmed = api_key.trim();
+    if key_trimmed.is_empty() {
         return Err("TMDB API key is empty".into());
     }
     let client = shared_online_client()?;
@@ -196,25 +303,33 @@ pub async fn fetch_tmdb_poster(
         _ => "vi-VN",
     };
 
+    // Support both TMDB v4 Bearer Read Access Token and v3 API Key; never leak secrets in error strings
+    let is_bearer = key_trimmed.len() > 40 && key_trimmed.contains('.');
     let mut url = format!(
-        "https://api.themoviedb.org/3/search/multi?api_key={}&query={}&language={}",
-        urlencoding::encode(api_key.trim()),
+        "https://api.themoviedb.org/3/search/multi?query={}&language={}",
         urlencoding::encode(title.trim()),
         lang
     );
+    if !is_bearer {
+        url.push_str(&format!("&api_key={}", urlencoding::encode(key_trimmed)));
+    }
     if let Some(y) = year {
         url.push_str(&format!("&year={y}"));
     }
 
-    let resp = client
-        .get(&url)
+    let mut req = client.get(&url);
+    if is_bearer {
+        req = req.bearer_auth(key_trimmed);
+    }
+
+    let resp = req
         .send()
         .await
-        .map_err(|e| format!("TMDB request failed: {e}"))?;
+        .map_err(|e| format!("TMDB request failed: {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!("TMDB HTTP {}", resp.status()));
     }
-    let data: TmdbSearchResponse = resp.json().await.map_err(|e| e.to_string())?;
+    let data: TmdbSearchResponse = resp.json().await.map_err(|e| e.without_url().to_string())?;
     let poster_rel = data
         .results
         .into_iter()
@@ -227,11 +342,14 @@ pub async fn fetch_tmdb_poster(
         .get(&img_url)
         .send()
         .await
-        .map_err(|e| format!("TMDB image download failed: {e}"))?;
+        .map_err(|e| format!("TMDB image download failed: {}", e.without_url()))?;
     if !img_resp.status().is_success() {
         return Err(format!("TMDB image HTTP {}", img_resp.status()));
     }
-    let bytes = img_resp.bytes().await.map_err(|e| e.to_string())?;
+    let bytes = img_resp
+        .bytes()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
     if bytes.is_empty() {
         return Err("TMDB returned empty poster image".into());
     }
@@ -240,6 +358,19 @@ pub async fn fetch_tmdb_poster(
     tokio::fs::create_dir_all(&art_dir)
         .await
         .map_err(|e| e.to_string())?;
+
+    // Remove previous TMDB posters for this media item to prevent cache file leaks
+    let old_prefix = format!("{media_id}_tmdb_");
+    if let Ok(mut rd) = tokio::fs::read_dir(&art_dir).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            if let Some(name) = entry.file_name().to_str() {
+                if name.starts_with(&old_prefix) && name.ends_with(".jpg") {
+                    let _ = tokio::fs::remove_file(entry.path()).await;
+                }
+            }
+        }
+    }
+
     let ts = chrono::Utc::now().timestamp_millis();
     let out_path = art_dir.join(format!("{media_id}_tmdb_{ts}.jpg"));
     tokio::fs::write(&out_path, &bytes)

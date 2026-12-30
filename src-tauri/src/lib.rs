@@ -5,9 +5,9 @@ pub mod models;
 pub mod online;
 pub mod server;
 
-use commands::AppState;
+use commands::{build_server_info, AppState};
 use db::Database;
-use media::ffmpeg::FfmpegToolkit;
+use media::ffmpeg::{FfmpegCachedProbe, FfmpegToolkit};
 use media::watcher::LibraryWatcher;
 use models::GlobalShortcutsConfig;
 use server::{start_media_server, MediaServerState};
@@ -89,7 +89,10 @@ pub fn rebuild_tray_menu(app: &AppHandle, lang: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_shortcut_uniqueness(config: &GlobalShortcutsConfig) -> Result<(), String> {
+fn validate_shortcut_uniqueness(
+    config: &GlobalShortcutsConfig,
+    is_en: bool,
+) -> Result<(), String> {
     let mut seen = HashSet::new();
     for combo in [
         config.play_pause.trim(),
@@ -102,7 +105,11 @@ fn validate_shortcut_uniqueness(config: &GlobalShortcutsConfig) -> Result<(), St
         }
         let norm = combo.to_ascii_lowercase();
         if !seen.insert(norm) {
-            return Err(format!("Phím tắt '{combo}' bị trùng lặp giữa hai hành động."));
+            return Err(if is_en {
+                format!("Shortcut '{combo}' is duplicated across two actions.")
+            } else {
+                format!("Phím tắt '{combo}' bị trùng lặp giữa hai hành động.")
+            });
         }
     }
     Ok(())
@@ -133,11 +140,16 @@ pub fn register_global_shortcuts_best_effort(app: &AppHandle, config: &GlobalSho
 pub fn apply_global_shortcuts_strict(
     app: &AppHandle,
     config: &GlobalShortcutsConfig,
+    is_en: bool,
 ) -> Result<(), String> {
-    validate_shortcut_uniqueness(config)?;
-    app.global_shortcut()
-        .unregister_all()
-        .map_err(|e| format!("Không thể đặt lại phím tắt toàn cục: {e}"))?;
+    validate_shortcut_uniqueness(config, is_en)?;
+    app.global_shortcut().unregister_all().map_err(|e| {
+        if is_en {
+            format!("Failed to reset global shortcuts: {e}")
+        } else {
+            format!("Không thể đặt lại phím tắt toàn cục: {e}")
+        }
+    })?;
 
     let entries = [
         (config.play_pause.trim(), "play_pause"),
@@ -157,7 +169,13 @@ pub fn apply_global_shortcuts_strict(
                     let _ = app_h.emit("tray-action", act.as_str());
                 }
             })
-            .map_err(|e| format!("Phím tắt '{combo}' không hợp lệ hoặc đang được ứng dụng khác dùng: {e}"))?;
+            .map_err(|e| {
+                if is_en {
+                    format!("Shortcut '{combo}' is invalid or already used by another app: {e}")
+                } else {
+                    format!("Phím tắt '{combo}' không hợp lệ hoặc đang được ứng dụng khác dùng: {e}")
+                }
+            })?;
     }
     Ok(())
 }
@@ -187,14 +205,25 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
-            let app_data = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| std::env::temp_dir().join("minplayer"));
-            let cache_dir = app
-                .path()
-                .app_cache_dir()
-                .unwrap_or_else(|_| app_data.join("cache"));
+            // Portable Mode: if `portable.flag` exists beside minplayer.exe, store DB & cache locally
+            let portable_root = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                .filter(|dir| dir.join("portable.flag").is_file());
+
+            let (app_data, cache_dir) = if let Some(p_root) = portable_root {
+                (p_root.join("data"), p_root.join("cache"))
+            } else {
+                let data = app
+                    .path()
+                    .app_data_dir()
+                    .unwrap_or_else(|_| std::env::temp_dir().join("minplayer"));
+                let cache = app
+                    .path()
+                    .app_cache_dir()
+                    .unwrap_or_else(|_| data.join("cache"));
+                (data, cache)
+            };
 
             let db_path = app_data.join("minplayer.db");
             let db = Database::open(&db_path)?;
@@ -208,7 +237,20 @@ pub fn run() {
                 .and_then(|v| serde_json::from_str::<String>(v).ok())
                 .unwrap_or_else(|| "vi".into());
 
-            let ffmpeg = Arc::new(RwLock::new(FfmpegToolkit::detect(custom_ffmpeg.as_deref())));
+            // Instant zero-block startup: hydrate cached FFmpeg probe immediately and refresh off main thread
+            let cached_ffmpeg = saved_settings
+                .get("ffmpegCache")
+                .and_then(|v| serde_json::from_str::<FfmpegCachedProbe>(v).ok())
+                .and_then(|entry| FfmpegToolkit::from_cache_entry(&entry, custom_ffmpeg.as_deref()));
+
+            let initial_ffmpeg = cached_ffmpeg.unwrap_or_else(|| FfmpegToolkit {
+                ffmpeg_bin: custom_ffmpeg.clone().unwrap_or_else(|| "ffmpeg".into()),
+                ffprobe_bin: "ffprobe".into(),
+                available: false,
+                version: None,
+                hw_encoder: None,
+            });
+            let ffmpeg = Arc::new(RwLock::new(initial_ffmpeg));
 
             let token = Uuid::new_v4().to_string().replace('-', "");
             let base_url = Arc::new(RwLock::new(String::new()));
@@ -220,12 +262,37 @@ pub fn run() {
                 token: token.clone(),
                 base_url: base_url.clone(),
                 storyboard_inflight: Arc::new(Mutex::new(std::collections::HashSet::new())),
+                storyboard_active_cancel: Arc::new(Mutex::new(None)),
                 storyboard_sem: Arc::new(tokio::sync::Semaphore::new(1)),
                 http_client: MediaServerState::build_proxy_client(),
             };
 
             let started_url = tauri::async_runtime::block_on(start_media_server(server_state))?;
             *base_url.write().unwrap_or_else(|e| e.into_inner()) = started_url;
+
+            // Detect/verify FFmpeg + GPU HW encoder asynchronously without blocking window startup
+            {
+                let app_ff = app.handle().clone();
+                let ff_lock = ffmpeg.clone();
+                let db_ff = db.clone();
+                let base_ff = base_url.clone();
+                let tok_ff = token.clone();
+                let custom_ff = custom_ffmpeg.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(detected) = tauri::async_runtime::spawn_blocking(move || {
+                        FfmpegToolkit::detect(custom_ff.as_deref())
+                    })
+                    .await
+                    {
+                        *ff_lock.write().unwrap_or_else(|e| e.into_inner()) = detected.clone();
+                        if let Ok(cache_json) = serde_json::to_string(&detected.to_cache_entry()) {
+                            let _ = db_ff.set_setting("ffmpegCache", &cache_json);
+                        }
+                        let info = build_server_info(&base_ff, &tok_ff, &detected);
+                        let _ = app_ff.emit("server-info-updated", &info);
+                    }
+                });
+            }
 
             let minimize_to_tray = Arc::new(AtomicBool::new(false));
             if let Some(v) = saved_settings.get("minimizeToTray") {
@@ -276,6 +343,9 @@ pub fn run() {
                 .and_then(|v| serde_json::from_str::<GlobalShortcutsConfig>(v).ok())
                 .unwrap_or_default();
 
+            let mica_supported = Arc::new(AtomicBool::new(false));
+            let language_state = Arc::new(RwLock::new(initial_lang.clone()));
+
             app.manage(AppState {
                 db,
                 ffmpeg,
@@ -285,8 +355,10 @@ pub fn run() {
                 server_token: token,
                 minimize_to_tray: minimize_to_tray.clone(),
                 window_vibrancy: window_vibrancy.clone(),
+                mica_supported: mica_supported.clone(),
                 mica_dark_mode,
                 mini_toggling: Arc::new(AtomicBool::new(false)),
+                language: language_state,
                 global_shortcuts: Mutex::new(initial_shortcuts.clone()),
                 watcher,
                 startup_files: Mutex::new(startup_files),
@@ -295,11 +367,25 @@ pub fn run() {
             #[cfg(target_os = "windows")]
             if window_vibrancy.load(Ordering::Relaxed) && !low_spec {
                 if let Some(main_win) = app.get_webview_window("main") {
-                    let _ = window_vibrancy::apply_mica(&main_win, initial_mica_dark);
+                    if window_vibrancy::apply_mica(&main_win, initial_mica_dark).is_ok() {
+                        mica_supported.store(true, Ordering::Relaxed);
+                    }
                 }
             }
             #[cfg(not(target_os = "windows"))]
             let _ = low_spec;
+
+            // Safety fallback: ensure main window reveals even if frontend theme hydration stalls
+            if let Some(main_win) = app.get_webview_window("main") {
+                let win_reveal = main_win.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+                    if let Ok(false) = win_reveal.is_visible() {
+                        let _ = win_reveal.show();
+                        let _ = win_reveal.set_focus();
+                    }
+                });
+            }
 
             // Build localized System Tray
             let tray_menu = build_localized_tray_menu(app.handle(), &initial_lang)?;
@@ -400,11 +486,15 @@ pub fn run() {
             commands::get_all_settings,
             commands::save_setting,
             commands::read_text_file,
+            commands::pick_and_read_lyrics_file,
             commands::lookup_media_lyrics,
             commands::enrich_tmdb_poster,
             commands::save_video_screenshot,
+            commands::get_cache_stats,
+            commands::clear_media_cache,
             commands::set_window_vibrancy,
             commands::set_window_theme_mode,
+            commands::reveal_main_window,
             commands::set_minimize_to_tray,
             commands::prepare_for_update,
             commands::consume_setup_seed,
@@ -425,7 +515,7 @@ mod tests {
     #[test]
     fn test_validate_shortcut_uniqueness() {
         let def = GlobalShortcutsConfig::default();
-        assert!(validate_shortcut_uniqueness(&def).is_ok());
+        assert!(validate_shortcut_uniqueness(&def, false).is_ok());
 
         let dup = GlobalShortcutsConfig {
             play_pause: "Alt+Shift+M".into(),
@@ -433,7 +523,10 @@ mod tests {
             prev: "".into(),
             toggle_mini: "alt+shift+m".into(),
         };
-        assert!(validate_shortcut_uniqueness(&dup).is_err());
+        assert!(validate_shortcut_uniqueness(&dup, false).is_err());
+        assert!(validate_shortcut_uniqueness(&dup, true)
+            .unwrap_err()
+            .contains("duplicated"));
 
         let empty_ok = GlobalShortcutsConfig {
             play_pause: "".into(),
@@ -441,6 +534,6 @@ mod tests {
             prev: "".into(),
             toggle_mini: "Ctrl+Shift+M".into(),
         };
-        assert!(validate_shortcut_uniqueness(&empty_ok).is_ok());
+        assert!(validate_shortcut_uniqueness(&empty_ok, false).is_ok());
     }
 }

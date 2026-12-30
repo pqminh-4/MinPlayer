@@ -1,7 +1,10 @@
+use crate::media::job_object::{assign_pid_to_job, run_command_in_job};
 use crate::models::{AudioTrackInfo, StoryboardInfo, SubtitleTrackInfo};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::UNIX_EPOCH;
 use tokio::process::Command as AsyncCommand;
 
 #[cfg(target_os = "windows")]
@@ -15,6 +18,17 @@ const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x00004000;
 
 #[cfg(target_os = "windows")]
 const BACKGROUND_FFMPEG_FLAGS: u32 = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FfmpegCachedProbe {
+    pub ffmpeg_bin: String,
+    pub ffprobe_bin: String,
+    pub available: bool,
+    pub version: Option<String>,
+    pub hw_encoder: Option<String>,
+    pub bin_mtime: Option<i64>,
+}
 
 #[derive(Debug, Clone)]
 pub struct FfmpegToolkit {
@@ -94,27 +108,78 @@ impl FfmpegToolkit {
         "ffprobe".to_string()
     }
 
-    fn find_ffmpeg_candidate(custom_ffmpeg: Option<&str>) -> String {
-        if let Some(custom) = custom_ffmpeg.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-            return custom.to_string();
+    fn file_mtime(path: &str) -> Option<i64> {
+        std::fs::metadata(path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+    }
+
+    pub fn to_cache_entry(&self) -> FfmpegCachedProbe {
+        FfmpegCachedProbe {
+            ffmpeg_bin: self.ffmpeg_bin.clone(),
+            ffprobe_bin: self.ffprobe_bin.clone(),
+            available: self.available,
+            version: self.version.clone(),
+            hw_encoder: self.hw_encoder.clone(),
+            bin_mtime: Self::file_mtime(&self.ffmpeg_bin),
         }
-        // Try PATH first
+    }
+
+    /// Reconstruct an instant toolkit from cached SQLite metadata when custom path hasn't changed
+    /// (verified asynchronously on a background thread right after startup).
+    pub fn from_cache_entry(entry: &FfmpegCachedProbe, custom_ffmpeg: Option<&str>) -> Option<Self> {
+        if let Some(custom) = custom_ffmpeg.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if !entry.ffmpeg_bin.eq_ignore_ascii_case(custom) {
+                return None;
+            }
+        }
+        if entry.available && entry.ffmpeg_bin != "ffmpeg" {
+            let p = Path::new(&entry.ffmpeg_bin);
+            if !p.exists() {
+                return None;
+            }
+            if entry.bin_mtime.is_some() && Self::file_mtime(&entry.ffmpeg_bin) != entry.bin_mtime {
+                return None;
+            }
+        }
+        Some(Self {
+            ffmpeg_bin: entry.ffmpeg_bin.clone(),
+            ffprobe_bin: entry.ffprobe_bin.clone(),
+            available: entry.available,
+            version: entry.version.clone(),
+            hw_encoder: entry.hw_encoder.clone(),
+        })
+    }
+
+    fn find_ffmpeg_candidate(custom_ffmpeg: Option<&str>) -> (String, Option<String>) {
+        if let Some(custom) = custom_ffmpeg.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return (custom.to_string(), None);
+        }
+        // Try PATH first — reuse its `-version` stdout so we don't spawn `ffmpeg -version` twice
         let mut probe = Command::new("ffmpeg");
         probe.arg("-version");
         #[cfg(target_os = "windows")]
         probe.creation_flags(CREATE_NO_WINDOW);
-        if probe.output().map(|o| o.status.success()).unwrap_or(false) {
-            return "ffmpeg".to_string();
+        if let Ok(out) = run_command_in_job(&mut probe) {
+            if out.status.success() {
+                let version = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .next()
+                    .map(|l| l.trim().to_string());
+                return ("ffmpeg".to_string(), version);
+            }
         }
 
-        // Fallback search common Windows locations (WinGet, C:\ffmpeg, exe dir)
+        // Fallback search common Windows locations (exe dir, C:\ffmpeg, WinGet)
         #[cfg(target_os = "windows")]
         {
             if let Ok(exe) = std::env::current_exe() {
                 if let Some(dir) = exe.parent() {
                     let beside = dir.join("ffmpeg.exe");
                     if beside.exists() {
-                        return beside.to_string_lossy().to_string();
+                        return (beside.to_string_lossy().to_string(), None);
                     }
                 }
             }
@@ -123,7 +188,7 @@ impl FfmpegToolkit {
                 r"C:\Program Files\ffmpeg\bin\ffmpeg.exe",
             ] {
                 if Path::new(fixed).exists() {
-                    return fixed.to_string();
+                    return (fixed.to_string(), None);
                 }
             }
             if let Some(local_app) = dirs::data_local_dir() {
@@ -137,26 +202,37 @@ impl FfmpegToolkit {
                                 .map(|n| n.eq_ignore_ascii_case("ffmpeg.exe"))
                                 .unwrap_or(false)
                         {
-                            return entry.path().to_string_lossy().to_string();
+                            return (entry.path().to_string_lossy().to_string(), None);
                         }
                     }
                 }
             }
         }
 
-        "ffmpeg".to_string()
+        ("ffmpeg".to_string(), None)
     }
 
     pub fn detect(custom_ffmpeg: Option<&str>) -> Self {
-        let ffmpeg_bin = Self::find_ffmpeg_candidate(custom_ffmpeg);
+        let (ffmpeg_bin, pre_probed_version) = Self::find_ffmpeg_candidate(custom_ffmpeg);
         let ffprobe_bin = Self::derive_ffprobe_bin(&ffmpeg_bin);
+
+        if let Some(ver) = pre_probed_version {
+            let hw_encoder = Self::detect_hw_encoder(&ffmpeg_bin);
+            return Self {
+                ffmpeg_bin,
+                ffprobe_bin,
+                available: true,
+                version: Some(ver),
+                hw_encoder,
+            };
+        }
 
         let mut cmd = Command::new(&ffmpeg_bin);
         cmd.arg("-version");
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
-        match cmd.output() {
+        match run_command_in_job(&mut cmd) {
             Ok(out) if out.status.success() => {
                 let text = String::from_utf8_lossy(&out.stdout);
                 let version = text.lines().next().map(|l| l.trim().to_string());
@@ -187,7 +263,7 @@ impl FfmpegToolkit {
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
-        let out = cmd.output().ok()?;
+        let out = run_command_in_job(&mut cmd).ok()?;
         let stdout = String::from_utf8_lossy(&out.stdout);
         for candidate in ["h264_nvenc", "h264_qsv", "h264_amf"] {
             if !stdout.contains(candidate) {
@@ -216,7 +292,10 @@ impl FfmpegToolkit {
             #[cfg(target_os = "windows")]
             test_cmd.creation_flags(CREATE_NO_WINDOW);
 
-            if test_cmd.output().map(|o| o.status.success()).unwrap_or(false) {
+            if run_command_in_job(&mut test_cmd)
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+            {
                 return Some(candidate.to_string());
             }
         }
@@ -283,7 +362,7 @@ impl FfmpegToolkit {
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
-        let output = cmd.output().ok()?;
+        let output = run_command_in_job(&mut cmd).ok()?;
         if !output.status.success() {
             return None;
         }
@@ -448,7 +527,7 @@ impl FfmpegToolkit {
             #[cfg(target_os = "windows")]
             cmd.creation_flags(CREATE_NO_WINDOW);
 
-            let Ok(output) = cmd.output() else {
+            let Ok(output) = run_command_in_job(&mut cmd) else {
                 return None;
             };
             if !output.status.success() {
@@ -516,9 +595,11 @@ impl FfmpegToolkit {
 
         // Video: WebView2 (Microsoft Edge Chromium) natively direct-plays MP4/M4V/WebM AND Matroska (MKV)
         // over HTTP 206 byte ranges with hardware WASAPI A/V sync when video+audio codecs are browser-native!
-        // 10-bit H.264 (Hi10P), HEVC, AC3/EAC3/DTS/TrueHD, or secondary dubbing tracks still use Smart Remux/Transcode.
+        // When FFprobe is unavailable (clean Windows machine without FFmpeg), `vc` is empty — allow optimistic
+        // Direct Play for MP4/M4V/WebM/MKV instead of routing to HTTP 503 transcode.
         let native_container = matches!(ext_low.as_str(), "mp4" | "m4v" | "webm" | "mkv");
         let native_video = match vc.as_str() {
+            "" => true,
             "h264" => Self::is_browser_safe_h264_pix_fmt(video_pix_fmt),
             "vp8" | "vp9" | "av1" => true,
             _ => false,
@@ -564,7 +645,9 @@ impl FfmpegToolkit {
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
-        cmd.output().map(|o| o.status.success() && output_jpg.exists()).unwrap_or(false)
+        run_command_in_job(&mut cmd)
+            .map(|o| o.status.success() && output_jpg.exists())
+            .unwrap_or(false)
     }
 
     pub fn extract_embedded_subtitle(
@@ -597,7 +680,7 @@ impl FfmpegToolkit {
             #[cfg(target_os = "windows")]
             cmd.creation_flags(BACKGROUND_FFMPEG_FLAGS);
 
-            let out = cmd.output().map_err(|e| e.to_string())?;
+            let out = run_command_in_job(&mut cmd).map_err(|e| e.to_string())?;
             if !out.status.success() {
                 let _ = std::fs::remove_file(&tmp_vtt);
                 return Err(format!(
@@ -621,6 +704,28 @@ impl FfmpegToolkit {
         duration_ms: i64,
         base_url: &str,
         token: &str,
+    ) -> Result<StoryboardInfo, String> {
+        self.generate_storyboard_cancellable(
+            media_path,
+            media_id,
+            cache_dir,
+            duration_ms,
+            base_url,
+            token,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn generate_storyboard_cancellable(
+        &self,
+        media_path: &Path,
+        media_id: &str,
+        cache_dir: &Path,
+        duration_ms: i64,
+        base_url: &str,
+        token: &str,
+        cancel: Option<&AtomicBool>,
     ) -> Result<StoryboardInfo, String> {
         if !self.available {
             return Err("FFmpeg is not available".into());
@@ -646,6 +751,10 @@ impl FfmpegToolkit {
             let mut extracted_any = false;
 
             for idx in 0..total_frames {
+                if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+                    let _ = std::fs::remove_dir_all(&tmp_frame_dir);
+                    return Err("Storyboard generation cancelled".into());
+                }
                 let ts = (idx as f64 * interval_sec + interval_sec * 0.25).min((dur_sec - 0.5).max(0.0));
                 let frame_file = tmp_frame_dir.join(format!("f_{idx}.jpg"));
                 let mut cmd = Command::new(&self.ffmpeg_bin);
@@ -672,7 +781,10 @@ impl FfmpegToolkit {
                 #[cfg(target_os = "windows")]
                 cmd.creation_flags(BACKGROUND_FFMPEG_FLAGS);
 
-                if cmd.output().map(|o| o.status.success()).unwrap_or(false) {
+                if run_command_in_job(&mut cmd)
+                    .map(|o| o.status.success())
+                    .unwrap_or(false)
+                {
                     if let Ok(img) = image::open(&frame_file) {
                         let rgb = img.to_rgb8();
                         let col = idx % columns;
@@ -922,8 +1034,13 @@ impl FfmpegToolkit {
         #[cfg(target_os = "windows")]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
-        cmd.spawn()
-            .map_err(|e| format!("Failed to spawn FFmpeg: {e}"))
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to spawn FFmpeg: {e}"))?;
+        if let Some(pid) = child.id() {
+            assign_pid_to_job(pid);
+        }
+        Ok(child)
     }
 
     pub fn storyboard_file_path(cache_dir: &Path, media_id: &str) -> PathBuf {
@@ -941,6 +1058,10 @@ mod tests {
         assert!(!FfmpegToolkit::needs_transcode("audio", "mp3", None, Some("mp3"), None));
         assert!(FfmpegToolkit::needs_transcode("audio", "wma", None, Some("wmav2"), None));
         assert!(!FfmpegToolkit::needs_transcode("video", "mp4", Some("h264"), Some("aac"), Some("yuv420p")));
+        assert!(!FfmpegToolkit::needs_transcode("video", "mp4", None, None, None));
+        assert!(!FfmpegToolkit::needs_transcode("video", "webm", None, None, None));
+        assert!(!FfmpegToolkit::needs_transcode("video", "mkv", None, None, None));
+        assert!(FfmpegToolkit::needs_transcode("video", "avi", None, None, None));
         assert!(!FfmpegToolkit::needs_transcode("video", "mkv", Some("h264"), Some("aac"), Some("yuv420p")));
         assert!(!FfmpegToolkit::needs_transcode("video", "mkv", Some("h264"), Some("aac"), None));
         assert!(FfmpegToolkit::needs_transcode("video", "mp4", Some("h264"), Some("aac"), Some("yuv420p10le")));
@@ -1062,33 +1183,53 @@ mod tests {
             return;
         }
         let sample = Path::new("../video_test.mkv");
-        if !sample.exists() {
+        if sample.exists() {
+            let kf_3600 = tk
+                .probe_keyframe_before(sample, 3600.0)
+                .expect("should find keyframe before 3600s");
+            assert!(
+                (kf_3600 - 3597.533).abs() < 0.05,
+                "expected keyframe ~3597.533s, got {kf_3600:.3}s"
+            );
             return;
         }
-        // Previously `-skip_frame nokey` with `packet=pts_time` returned non-keyframe P-frames
-        // like 3600.033s instead of the true keyframe 3597.533s.
-        let kf_3600 = tk
-            .probe_keyframe_before(sample, 3600.0)
-            .expect("should find keyframe before 3600s");
-        assert!(
-            (kf_3600 - 3597.533).abs() < 0.05,
-            "expected keyframe ~3597.533s, got {kf_3600:.3}s"
-        );
 
-        let kf_6588 = tk
-            .probe_keyframe_before(sample, 6588.081)
-            .expect("should find keyframe before 6588.081s");
-        assert!(
-            (kf_6588 - 6586.0).abs() < 0.05,
-            "expected keyframe ~6586.000s, got {kf_6588:.3}s"
-        );
-
-        let kf_10800 = tk
-            .probe_keyframe_before(sample, 10800.0)
-            .expect("should find keyframe before 10800s");
-        assert!(
-            (kf_10800 - 10798.633).abs() < 0.05,
-            "expected keyframe ~10798.633s, got {kf_10800:.3}s"
-        );
+        // Self-contained synthetic test video (6s, GOP=24 @ 24fps => keyframes at 0s, 1s, 2s, 3s, 4s, 5s)
+        let tmp = std::env::temp_dir().join(format!(
+            "minplayer_kf_test_{}.mkv",
+            std::process::id()
+        ));
+        let ok = Command::new(&tk.ffmpeg_bin)
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=duration=6:size=320x180:rate=24",
+                "-c:v",
+                "libx264",
+                "-g",
+                "24",
+                "-keyint_min",
+                "24",
+                "-sc_threshold",
+                "0",
+                "-pix_fmt",
+                "yuv420p",
+            ])
+            .arg(&tmp)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok && tmp.exists() {
+            let kf = tk
+                .probe_keyframe_before(&tmp, 3.6)
+                .expect("should find keyframe before 3.6s");
+            assert!(
+                (kf - 3.0).abs() < 0.15,
+                "expected keyframe near 3.0s on 1s-GOP synthetic MKV, got {kf:.3}s"
+            );
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 }

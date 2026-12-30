@@ -1,8 +1,10 @@
 use crate::db::Database;
-use crate::media::cleanup_cached_media_files;
 use crate::media::ffmpeg::FfmpegToolkit;
+use crate::media::path_utils::{canonical_path_key, normalize_path};
+use crate::media::{cleanup_cached_media_files, sha256_hex};
 use crate::models::{MediaItem, ScanProgressEvent, SubtitleTrackInfo};
 use chrono::Utc;
+use image::imageops::FilterType;
 use image::GenericImageView;
 use lofty::file::{AudioFile, FileType};
 use lofty::prelude::{Accessor, TaggedFileExt};
@@ -245,6 +247,37 @@ fn codec_from_lofty_file_type(ft: FileType) -> Option<String> {
     }
 }
 
+fn save_deduped_resized_artwork(art_dir: &Path, raw_bytes: &[u8]) -> Option<String> {
+    if raw_bytes.is_empty() {
+        return None;
+    }
+    let digest = sha256_hex(raw_bytes);
+    let art_file = art_dir.join(format!("hash_{}.jpg", &digest[..16]));
+    if art_file.is_file() {
+        return Some(normalize_path(&art_file.to_string_lossy()));
+    }
+    let img = image::load_from_memory(raw_bytes).ok()?;
+    let resized = if img.width() > 600 || img.height() > 600 {
+        img.resize(600, 600, FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgb = resized.to_rgb8();
+    let unique = Uuid::new_v4().to_string();
+    let tmp_file = art_dir.join(format!("hash_{}.{unique}.tmp.jpg", &digest[..16]));
+    let mut out_buf = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out_buf, 85);
+    encoder.encode_image(&rgb).ok()?;
+    std::fs::write(&tmp_file, &out_buf).ok()?;
+    if std::fs::rename(&tmp_file, &art_file).is_err() {
+        let _ = std::fs::remove_file(&tmp_file);
+        if !art_file.is_file() {
+            return None;
+        }
+    }
+    Some(normalize_path(&art_file.to_string_lossy()))
+}
+
 pub fn index_single_file(
     path: &Path,
     ffmpeg: &FfmpegToolkit,
@@ -330,10 +363,7 @@ pub fn index_single_file_with_id(
                 disc_number = tag.disk().map(|n| n as i32);
 
                 if let Some(pic) = tag.pictures().first() {
-                    let art_file = art_dir.join(format!("{id}.jpg"));
-                    if std::fs::write(&art_file, pic.data()).is_ok() {
-                        artwork_path = Some(art_file.to_string_lossy().to_string());
-                    }
+                    artwork_path = save_deduped_resized_artwork(&art_dir, pic.data());
                 }
             }
         }
@@ -446,7 +476,7 @@ pub fn index_single_file_with_id(
 
     Some(MediaItem {
         id,
-        file_path: Some(path.to_string_lossy().to_string()),
+        file_path: Some(normalize_path(&path.to_string_lossy())),
         stream_url: None,
         media_type: media_type.to_string(),
         title,
@@ -494,13 +524,28 @@ pub fn scan_folder_with_progress<F>(
     db: &Database,
     ffmpeg: &FfmpegToolkit,
     cache_dir: &Path,
+    on_progress: F,
+) -> Result<usize, String>
+where
+    F: FnMut(ScanProgressEvent),
+{
+    scan_folder_with_options(folder, kind, db, ffmpeg, cache_dir, false, on_progress)
+}
+
+pub fn scan_folder_with_options<F>(
+    folder: &Path,
+    kind: &str,
+    db: &Database,
+    ffmpeg: &FfmpegToolkit,
+    cache_dir: &Path,
+    force_rescan: bool,
     mut on_progress: F,
 ) -> Result<usize, String>
 where
     F: FnMut(ScanProgressEvent),
 {
-    let existing_mtimes = db.get_file_mtime_map().unwrap_or_default();
-    let folder_str = folder.to_string_lossy().to_string();
+    let existing_meta = db.get_scan_state_map().unwrap_or_default();
+    let folder_str = normalize_path(&folder.to_string_lossy());
     let mut scanned = 0usize;
     let mut updated = 0usize;
 
@@ -523,7 +568,8 @@ where
         }
 
         scanned += 1;
-        let path_str = path.to_string_lossy().to_string();
+        let path_str = normalize_path(&path.to_string_lossy());
+        let path_key = canonical_path_key(&path_str);
         let current_mtime = std::fs::metadata(path)
             .ok()
             .and_then(|m| m.modified().ok())
@@ -531,8 +577,14 @@ where
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
-        if existing_mtimes.get(&path_str).copied() == Some(current_mtime) && current_mtime > 0 {
-            continue;
+        if !force_rescan {
+            if let Some(meta) = existing_meta.get(&path_key) {
+                let needs_ffmpeg_reprobe =
+                    mt == "video" && ffmpeg.available && meta.video_codec_missing;
+                if !needs_ffmpeg_reprobe && meta.mtime == current_mtime && current_mtime > 0 {
+                    continue;
+                }
+            }
         }
 
         let existing_id = db.get_media_id_by_path(&path_str).ok().flatten();

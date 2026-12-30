@@ -7,16 +7,65 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode}
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
 use tower_http::cors::{AllowOrigin, CorsLayer};
+
+const MAX_ARTWORK_STREAM_BYTES: u64 = 15 * 1024 * 1024; // 15 MB safety cap
+
+/// Custom DNS resolver that validates every resolved IP right at dial time,
+/// preventing TOCTOU DNS Rebinding attacks on `/api/proxy` (including redirect hops).
+struct SsrfSafeResolver;
+
+impl Resolve for SsrfSafeResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let host_low = host.trim_matches(['[', ']']).to_lowercase();
+            if host_low.is_empty()
+                || host_low == "localhost"
+                || host_low.ends_with(".localhost")
+                || host_low.ends_with(".local")
+            {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Blocked private/local proxy destination",
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host_low.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
+            if resolved.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::AddrNotAvailable,
+                    "No IP address resolved for host",
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            for sock in &resolved {
+                if is_forbidden_ip(sock.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Blocked proxy target resolving to private/local IP",
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            let addrs: Addrs = Box::new(resolved.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+pub type StoryboardCancelSlot = Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>;
 
 #[derive(Clone)]
 pub struct MediaServerState {
@@ -26,6 +75,7 @@ pub struct MediaServerState {
     pub token: String,
     pub base_url: Arc<RwLock<String>>,
     pub storyboard_inflight: Arc<Mutex<HashSet<String>>>,
+    pub storyboard_active_cancel: StoryboardCancelSlot,
     pub storyboard_sem: Arc<Semaphore>,
     pub http_client: reqwest::Client,
 }
@@ -33,9 +83,11 @@ pub struct MediaServerState {
 impl MediaServerState {
     pub fn build_proxy_client() -> reqwest::Client {
         reqwest::Client::builder()
-            .user_agent("MinPlayer/1.0")
+            .user_agent(concat!("MinPlayer/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(10))
-            // Redirects are handled manually so every hop is SSRF-validated
+            // DNS-pinned SSRF validation at dial time (zero TOCTOU DNS rebinding)
+            .dns_resolver(Arc::new(SsrfSafeResolver))
+            // Redirects are handled manually so every hop scheme/host is validated too
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("failed to build shared reqwest client")
@@ -136,8 +188,14 @@ fn is_forbidden_v4(ip: Ipv4Addr) -> bool {
         || ip.is_unspecified()
         || ip.is_multicast()
         || ip.is_documentation()
+        // "This network" 0.0.0.0/8
+        || octets[0] == 0
         // Carrier-grade NAT 100.64.0.0/10
         || (octets[0] == 100 && (octets[1] & 0b1100_0000) == 64)
+        // Benchmarking 198.18.0.0/15
+        || (octets[0] == 198 && (octets[1] & 0xfe) == 18)
+        // Reserved / Class E 240.0.0.0/4
+        || octets[0] >= 240
 }
 
 fn is_forbidden_v6(ip: Ipv6Addr) -> bool {
@@ -145,6 +203,14 @@ fn is_forbidden_v6(ip: Ipv6Addr) -> bool {
         return is_forbidden_v4(v4);
     }
     let segs = ip.segments();
+    // NAT64 well-known prefix 64:ff9b::/96 (embedded IPv4 in last 32 bits)
+    if segs[0] == 0x0064 && segs[1] == 0xff9b && segs[2..6] == [0, 0, 0, 0] {
+        return true;
+    }
+    // Deprecated IPv4-compatible ::/96
+    if segs[0..6] == [0, 0, 0, 0, 0, 0] {
+        return true;
+    }
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
@@ -152,6 +218,8 @@ fn is_forbidden_v6(ip: Ipv6Addr) -> bool {
         || (segs[0] & 0xfe00) == 0xfc00
         // Link-local fe80::/10
         || (segs[0] & 0xffc0) == 0xfe80
+        // Deprecated site-local fec0::/10
+        || (segs[0] & 0xffc0) == 0xfec0
 }
 
 async fn validate_proxy_url(raw_url: &str) -> Result<reqwest::Url, String> {
@@ -483,17 +551,25 @@ async fn handle_artwork(
         return (StatusCode::NOT_FOUND, "No artwork").into_response();
     };
     let path = PathBuf::from(&art);
-    match tokio::fs::read(&path).await {
-        Ok(bytes) => {
-            let mut resp = Response::new(Body::from(bytes));
-            resp.headers_mut()
-                .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime_for_path(&path)));
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
-            resp
-        }
-        Err(_) => (StatusCode::NOT_FOUND, "Artwork missing").into_response(),
+    let file = match File::open(&path).await {
+        Ok(f) => f,
+        Err(_) => return (StatusCode::NOT_FOUND, "Artwork missing").into_response(),
+    };
+    let Ok(meta) = file.metadata().await else {
+        return (StatusCode::NOT_FOUND, "Artwork missing").into_response();
+    };
+    if meta.len() > MAX_ARTWORK_STREAM_BYTES {
+        return (StatusCode::PAYLOAD_TOO_LARGE, "Artwork exceeds size limit").into_response();
     }
+    let stream = ReaderStream::with_capacity(file, 32 * 1024);
+    let mut resp = Response::new(Body::from_stream(stream));
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime_for_path(&path)));
+    resp.headers_mut()
+        .insert(header::CONTENT_LENGTH, HeaderValue::from(meta.len()));
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=86400"));
+    resp
 }
 
 async fn handle_subtitle(
@@ -585,12 +661,31 @@ async fn handle_storyboard_meta(
         key: id.clone(),
     };
 
+    // Cancel any previous movie's in-flight storyboard generation so switching movies never wastes CPU
+    let cancel_token = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = state
+            .storyboard_active_cancel
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((prev_id, prev_flag)) = active.as_ref() {
+            if prev_id != &id {
+                prev_flag.store(true, Ordering::Relaxed);
+            }
+        }
+        *active = Some((id.clone(), cancel_token.clone()));
+    }
+
     let _permit = match state.storyboard_sem.clone().acquire_owned().await {
         Ok(p) => p,
         Err(_) => {
             return (StatusCode::SERVICE_UNAVAILABLE, "Storyboard busy").into_response();
         }
     };
+
+    if cancel_token.load(Ordering::Relaxed) {
+        return (StatusCode::NO_CONTENT, "Cancelled").into_response();
+    }
 
     let ffmpeg = state.ffmpeg.read().unwrap_or_else(|e| e.into_inner()).clone();
     let cache_dir = state.cache_dir.clone();
@@ -600,13 +695,14 @@ async fn handle_storyboard_meta(
     let id_for_task = id.clone();
 
     let res = tokio::task::spawn_blocking(move || {
-        ffmpeg.generate_storyboard(
+        ffmpeg.generate_storyboard_cancellable(
             Path::new(&fp),
             &id_for_task,
             &cache_dir,
             duration_ms,
             &base_url,
             &token,
+            Some(&cancel_token),
         )
     })
     .await;
@@ -798,11 +894,17 @@ mod tests {
     #[test]
     fn test_forbidden_ip_blocks_ssrf_targets() {
         assert!(is_forbidden_ip("127.0.0.1".parse().unwrap()));
+        assert!(is_forbidden_ip("0.0.0.1".parse().unwrap()));
         assert!(is_forbidden_ip("10.0.0.1".parse().unwrap()));
+        assert!(is_forbidden_ip("100.64.0.1".parse().unwrap()));
         assert!(is_forbidden_ip("192.168.1.1".parse().unwrap()));
         assert!(is_forbidden_ip("169.254.169.254".parse().unwrap()));
+        assert!(is_forbidden_ip("198.18.0.1".parse().unwrap()));
+        assert!(is_forbidden_ip("240.0.0.1".parse().unwrap()));
         assert!(is_forbidden_ip("::1".parse().unwrap()));
         assert!(is_forbidden_ip("fe80::1".parse().unwrap()));
+        assert!(is_forbidden_ip("fec0::1".parse().unwrap()));
+        assert!(is_forbidden_ip("64:ff9b::127.0.0.1".parse().unwrap()));
         assert!(is_forbidden_ip("::ffff:127.0.0.1".parse().unwrap()));
         assert!(!is_forbidden_ip("8.8.8.8".parse().unwrap()));
         assert!(!is_forbidden_ip("1.1.1.1".parse().unwrap()));

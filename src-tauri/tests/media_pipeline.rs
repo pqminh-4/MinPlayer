@@ -123,10 +123,13 @@ fn test_real_ffmpeg_media_pipeline_end_to_end() {
     assert!(sb.total_frames >= 1);
     assert!(FfmpegToolkit::storyboard_file_path(&cache_dir, &mkv_item.id).exists());
 
-    // 6. Verify SQLite FTS5 Vietnamese search across indexed media
+    // 6. Verify SQLite FTS5 Vietnamese search (accented & unaccented) across indexed media
     let found = db.search_media("Giao Hưởng", 10).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].id, flac_item.id);
+    let found_unaccented = db.search_media("giao huong cuc quang", 10).unwrap();
+    assert_eq!(found_unaccented.len(), 1);
+    assert_eq!(found_unaccented[0].id, flac_item.id);
 
     // 7. Synthesize a Multi-Audio Dubbing MKV (3 audio tracks: Original EN + Vietnamese Thuyết Minh + Japanese Dub)
     let multi_mkv = tmp_dir.join("MultiAudio.Dub.Movie.mkv");

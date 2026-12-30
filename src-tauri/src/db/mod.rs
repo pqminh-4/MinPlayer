@@ -1,16 +1,80 @@
+use crate::media::path_utils::{canonical_path_key, is_path_in_folder, normalize_path};
 use crate::models::{
     AudioTrackInfo, DailyActivityStat, InsightsData, LibraryFolder, MediaItem, PlayHistoryEntry,
     Playlist, SubtitleTrackInfo, TopArtistStat, TopGenreStat,
 };
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 pub type RemovedMediaRecord = (String, Option<String>);
 pub type RemovedFolderResult = (Option<String>, Vec<RemovedMediaRecord>);
+
+#[derive(Debug, Clone, Copy)]
+pub struct ScanFileState {
+    pub mtime: i64,
+    pub video_codec_missing: bool,
+}
+
+/// Fold Vietnamese (precomposed NFC + combining NFD diacritics + đ/Đ) and common Latin accents
+/// into lowercase ASCII for accent- and case-insensitive search (FTS5 & substring fallback).
+pub fn normalize_vietnamese_search(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        // Strip Unicode combining diacritical marks (handles NFD-decomposed Vietnamese)
+        if ('\u{0300}'..='\u{036F}').contains(&ch) {
+            continue;
+        }
+        let mapped = match ch {
+            'á' | 'à' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ắ' | 'ằ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ấ' | 'ầ'
+            | 'ẩ' | 'ẫ' | 'ậ' | 'Á' | 'À' | 'Ả' | 'Ã' | 'Ạ' | 'Ă' | 'Ắ' | 'Ằ' | 'Ẳ' | 'Ẵ' | 'Ặ'
+            | 'Â' | 'Ấ' | 'Ầ' | 'Ẩ' | 'Ẫ' | 'Ậ' | 'ä' | 'å' | 'Ä' | 'Å' => 'a',
+            'é' | 'è' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ế' | 'ề' | 'ể' | 'ễ' | 'ệ' | 'É' | 'È' | 'Ẻ'
+            | 'Ẽ' | 'Ẹ' | 'Ê' | 'Ế' | 'Ề' | 'Ể' | 'Ễ' | 'Ệ' | 'ë' | 'Ë' => 'e',
+            'í' | 'ì' | 'ỉ' | 'ĩ' | 'ị' | 'Í' | 'Ì' | 'Ỉ' | 'Ĩ' | 'Ị' | 'î' | 'ï' | 'Î' | 'Ï' => {
+                'i'
+            }
+            'ó' | 'ò' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ố' | 'ồ' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ớ' | 'ờ'
+            | 'ở' | 'ỡ' | 'ợ' | 'Ó' | 'Ò' | 'Ỏ' | 'Õ' | 'Ọ' | 'Ô' | 'Ố' | 'Ồ' | 'Ổ' | 'Ỗ' | 'Ộ'
+            | 'Ơ' | 'Ớ' | 'Ờ' | 'Ở' | 'Ỡ' | 'Ợ' | 'ö' | 'ø' | 'Ö' | 'Ø' => 'o',
+            'ú' | 'ù' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ứ' | 'ừ' | 'ử' | 'ữ' | 'ự' | 'Ú' | 'Ù' | 'Ủ'
+            | 'Ũ' | 'Ụ' | 'Ư' | 'Ứ' | 'Ừ' | 'Ử' | 'Ữ' | 'Ự' | 'û' | 'ü' | 'Û' | 'Ü' => 'u',
+            'ý' | 'ỳ' | 'ỷ' | 'ỹ' | 'ỵ' | 'Ý' | 'Ỳ' | 'Ỷ' | 'Ỹ' | 'Ỵ' | 'ÿ' | 'Ÿ' => 'y',
+            'đ' | 'Đ' => 'd',
+            'ñ' | 'Ñ' => 'n',
+            'ç' | 'Ç' => 'c',
+            other => {
+                for lc in other.to_lowercase() {
+                    out.push(lc);
+                }
+                continue;
+            }
+        };
+        out.push(mapped);
+    }
+    out
+}
+
+fn build_search_norm(
+    title: &str,
+    artist: Option<&str>,
+    album: Option<&str>,
+    series_name: Option<&str>,
+    genre: Option<&str>,
+) -> String {
+    let combined = format!(
+        "{} {} {} {} {}",
+        title,
+        artist.unwrap_or(""),
+        album.unwrap_or(""),
+        series_name.unwrap_or(""),
+        genre.unwrap_or(""),
+    );
+    normalize_vietnamese_search(&combined)
+}
 
 struct ExistingMediaPreserved {
     id: String,
@@ -31,16 +95,6 @@ fn escape_sql_like(input: &str) -> String {
         .replace('\\', "\\\\")
         .replace('%', "\\%")
         .replace('_', "\\_")
-}
-
-fn folder_like_patterns(folder_path: &str) -> (String, String, String) {
-    let trimmed = folder_path.trim_end_matches(['\\', '/']);
-    let escaped = escape_sql_like(trimmed);
-    (
-        trimmed.to_string(),
-        format!("{escaped}\\\\%"),
-        format!("{escaped}/%"),
-    )
 }
 
 #[derive(Clone)]
@@ -175,7 +229,9 @@ impl Database {
                 artist,
                 album,
                 series_name,
-                genre
+                genre,
+                search_norm,
+                tokenize='unicode61 remove_diacritics 2'
             );
             "#,
         )
@@ -200,6 +256,161 @@ impl Database {
             "#,
             [],
         );
+
+        // One-time schema rev 2 migration:
+        // (1) Deduplicate & normalize Windows paths in `library_folders` & `media_items`
+        // (2) Upgrade `media_fts` to include normalized Vietnamese `search_norm` column & `remove_diacritics 2`
+        let current_rev: i64 = conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = 'db_schema_rev'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|s| s.trim_matches('"').parse::<i64>().ok())
+            .unwrap_or(1);
+
+        if current_rev < 2 {
+            // 1. Normalize folder paths & remove case-only duplicates
+            let folders: Vec<(String, String)> = conn
+                .prepare("SELECT id, path FROM library_folders ORDER BY last_scanned_at DESC")
+                .ok()
+                .and_then(|mut st| {
+                    st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                        .ok()
+                        .map(|rows| rows.flatten().collect())
+                })
+                .unwrap_or_default();
+            let mut seen_folders: HashSet<String> = HashSet::new();
+            for (fid, fpath) in folders {
+                let norm = normalize_path(&fpath);
+                let key = canonical_path_key(&norm);
+                if !seen_folders.insert(key) {
+                    let _ = conn.execute("DELETE FROM library_folders WHERE id = ?1", params![fid]);
+                } else if norm != fpath {
+                    let _ = conn.execute(
+                        "UPDATE library_folders SET path = ?2 WHERE id = ?1",
+                        params![fid, norm],
+                    );
+                }
+            }
+
+            // 2. Normalize media_items.file_path & merge Windows case-only duplicates safely
+            let media_paths: Vec<(String, String, i64, i32, i64)> = conn
+                .prepare("SELECT id, file_path, play_count, is_favorite, resume_position_ms FROM media_items WHERE file_path IS NOT NULL ORDER BY play_count DESC, added_at ASC")
+                .ok()
+                .and_then(|mut st| {
+                    st.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, i32>(3)?,
+                            r.get::<_, i64>(4)?,
+                        ))
+                    })
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+                })
+                .unwrap_or_default();
+            let mut seen_media: HashMap<String, String> = HashMap::new();
+            for (mid, mpath, plays, fav, resume) in media_paths {
+                let norm = normalize_path(&mpath);
+                let key = canonical_path_key(&norm);
+                if let Some(keep_id) = seen_media.get(&key) {
+                    let _ = conn.execute(
+                        "UPDATE media_items SET play_count = play_count + ?2, is_favorite = MAX(is_favorite, ?3), resume_position_ms = MAX(resume_position_ms, ?4) WHERE id = ?1",
+                        params![keep_id, plays, fav, resume],
+                    );
+                    let _ = conn.execute(
+                        "UPDATE OR IGNORE playlist_items SET media_id = ?1 WHERE media_id = ?2",
+                        params![keep_id, mid],
+                    );
+                    let _ = conn.execute("DELETE FROM media_items WHERE id = ?1", params![mid]);
+                } else {
+                    seen_media.insert(key, mid.clone());
+                    if norm != mpath {
+                        let _ = conn.execute(
+                            "UPDATE media_items SET file_path = ?2 WHERE id = ?1",
+                            params![mid, norm],
+                        );
+                    }
+                }
+            }
+
+            // 3. Rebuild media_fts with Vietnamese search_norm column & remove_diacritics 2
+            let _ = conn.execute_batch(
+                r#"
+                DROP TABLE IF EXISTS media_fts;
+                CREATE VIRTUAL TABLE media_fts USING fts5(
+                    media_id UNINDEXED,
+                    title,
+                    artist,
+                    album,
+                    series_name,
+                    genre,
+                    search_norm,
+                    tokenize='unicode61 remove_diacritics 2'
+                );
+                "#,
+            );
+
+            type FtsIndexRow = (
+                String,
+                String,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            );
+            let rows_to_index: Vec<FtsIndexRow> = conn
+                .prepare("SELECT id, title, artist, album, series_name, genre FROM media_items")
+                .ok()
+                .and_then(|mut st| {
+                    st.query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                            r.get::<_, Option<String>>(4)?,
+                            r.get::<_, Option<String>>(5)?,
+                        ))
+                    })
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+                })
+                .unwrap_or_default();
+
+            for (id, title, artist, album, series_name, genre) in rows_to_index {
+                let norm_text = build_search_norm(
+                    &title,
+                    artist.as_deref(),
+                    album.as_deref(),
+                    series_name.as_deref(),
+                    genre.as_deref(),
+                );
+                let _ = conn.execute(
+                    "INSERT INTO media_fts (media_id, title, artist, album, series_name, genre, search_norm) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        id,
+                        title,
+                        artist.unwrap_or_default(),
+                        album.unwrap_or_default(),
+                        series_name.unwrap_or_default(),
+                        genre.unwrap_or_default(),
+                        norm_text,
+                    ],
+                );
+            }
+
+            let _ = conn.execute(
+                "INSERT INTO app_settings (key, value_json) VALUES ('db_schema_rev', '2') ON CONFLICT(key) DO UPDATE SET value_json = '2'",
+                [],
+            );
+        }
         Ok(())
     }
 
@@ -260,34 +471,38 @@ impl Database {
         let audio_json = serde_json::to_string(&item.audio_tracks).unwrap_or_else(|_| "[]".into());
         let sub_json = serde_json::to_string(&item.subtitle_tracks).unwrap_or_else(|_| "[]".into());
 
+        let mut merged = item.clone();
+        if let Some(ref fp) = merged.file_path {
+            merged.file_path = Some(normalize_path(fp));
+        }
+
         // Preserve existing id, user stats & custom metadata if matching file_path already exists
-        let existing: Option<ExistingMediaPreserved> = if let Some(ref fp) = item.file_path {
-            conn.query_row(
-                "SELECT id, resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at, artwork_path, dominant_color, accent_color, lyrics_path FROM media_items WHERE file_path = ?1",
-                params![fp],
-                |r| {
-                    Ok(ExistingMediaPreserved {
-                        id: r.get(0)?,
-                        resume_position_ms: r.get(1)?,
-                        completed: r.get::<_, i32>(2)? != 0,
-                        play_count: r.get(3)?,
-                        is_favorite: r.get::<_, i32>(4)? != 0,
-                        last_played_at: r.get(5)?,
-                        added_at: r.get(6)?,
-                        artwork_path: r.get(7)?,
-                        dominant_color: r.get(8)?,
-                        accent_color: r.get(9)?,
-                        lyrics_path: r.get(10)?,
-                    })
-                },
-            )
+        let existing: Option<ExistingMediaPreserved> = if let Some(ref fp) = merged.file_path {
+            #[cfg(target_os = "windows")]
+            let sql = "SELECT id, resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at, artwork_path, dominant_color, accent_color, lyrics_path FROM media_items WHERE LOWER(file_path) = LOWER(?1)";
+            #[cfg(not(target_os = "windows"))]
+            let sql = "SELECT id, resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at, artwork_path, dominant_color, accent_color, lyrics_path FROM media_items WHERE file_path = ?1";
+            conn.query_row(sql, params![fp], |r| {
+                Ok(ExistingMediaPreserved {
+                    id: r.get(0)?,
+                    resume_position_ms: r.get(1)?,
+                    completed: r.get::<_, i32>(2)? != 0,
+                    play_count: r.get(3)?,
+                    is_favorite: r.get::<_, i32>(4)? != 0,
+                    last_played_at: r.get(5)?,
+                    added_at: r.get(6)?,
+                    artwork_path: r.get(7)?,
+                    dominant_color: r.get(8)?,
+                    accent_color: r.get(9)?,
+                    lyrics_path: r.get(10)?,
+                })
+            })
             .optional()
             .map_err(|e| e.to_string())?
         } else {
             None
         };
 
-        let mut merged = item.clone();
         if let Some(ex) = existing {
             merged.id = ex.id;
             merged.resume_position_ms = ex.resume_position_ms;
@@ -305,8 +520,13 @@ impl Database {
             if merged.accent_color.is_none() {
                 merged.accent_color = ex.accent_color;
             }
+            // Only keep previous lyrics_path if the sidecar file still exists on disk
             if merged.lyrics_path.is_none() {
-                merged.lyrics_path = ex.lyrics_path;
+                if let Some(old_lrc) = ex.lyrics_path {
+                    if Path::new(&old_lrc).is_file() {
+                        merged.lyrics_path = Some(old_lrc);
+                    }
+                }
             }
         }
 
@@ -360,7 +580,7 @@ impl Database {
                 artwork_path = COALESCE(excluded.artwork_path, media_items.artwork_path),
                 dominant_color = COALESCE(excluded.dominant_color, media_items.dominant_color),
                 accent_color = COALESCE(excluded.accent_color, media_items.accent_color),
-                lyrics_path = COALESCE(excluded.lyrics_path, media_items.lyrics_path),
+                lyrics_path = excluded.lyrics_path,
                 file_mtime = excluded.file_mtime,
                 needs_transcode = excluded.needs_transcode
             "#,
@@ -409,11 +629,18 @@ impl Database {
         )
         .map_err(|e| format!("Failed to upsert media item: {e}"))?;
 
-        // Refresh FTS5 index
+        // Refresh FTS5 index (with Vietnamese accent-folded `search_norm` column)
+        let search_norm = build_search_norm(
+            &merged.title,
+            merged.artist.as_deref(),
+            merged.album.as_deref(),
+            merged.series_name.as_deref(),
+            merged.genre.as_deref(),
+        );
         conn.execute("DELETE FROM media_fts WHERE media_id = ?1", params![merged.id])
             .ok();
         conn.execute(
-            "INSERT INTO media_fts (media_id, title, artist, album, series_name, genre) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO media_fts (media_id, title, artist, album, series_name, genre, search_norm) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 merged.id,
                 merged.title,
@@ -421,6 +648,7 @@ impl Database {
                 merged.album.clone().unwrap_or_default(),
                 merged.series_name.clone().unwrap_or_default(),
                 merged.genre.clone().unwrap_or_default(),
+                search_norm,
             ],
         )
         .map_err(|e| format!("FTS insert error: {e}"))?;
@@ -428,15 +656,84 @@ impl Database {
         Ok(merged)
     }
 
+    /// Insert a batch of online streams atomically in a single SQLite transaction.
+    pub fn batch_insert_streams(&self, items: &[MediaItem]) -> Result<usize, String> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut added = 0usize;
+        for item in items {
+            let search_norm = build_search_norm(
+                &item.title,
+                item.artist.as_deref(),
+                item.album.as_deref(),
+                item.series_name.as_deref(),
+                item.genre.as_deref(),
+            );
+            tx.execute(
+                r#"
+                INSERT INTO media_items (
+                    id, file_path, stream_url, media_type, title, artist, album, album_artist,
+                    genre, year, track_number, disc_number, series_name, season_number, episode_number,
+                    duration_ms, file_size, bitrate, sample_rate, channels, video_width, video_height,
+                    video_codec, video_pix_fmt, audio_codec, container, audio_tracks_json, subtitle_tracks_json,
+                    artwork_path, dominant_color, accent_color, lyrics_path,
+                    resume_position_ms, completed, play_count, is_favorite, last_played_at, added_at,
+                    file_mtime, needs_transcode
+                ) VALUES (
+                    ?1, NULL, ?2, 'stream', ?3, ?4, ?5, NULL,
+                    ?6, NULL, NULL, NULL, NULL, NULL, NULL,
+                    0, 0, NULL, NULL, NULL, NULL, NULL,
+                    NULL, NULL, NULL, ?7, '[]', '[]',
+                    NULL, ?8, ?9, NULL,
+                    0, 0, 0, 0, NULL, ?10,
+                    NULL, 0
+                )
+                "#,
+                params![
+                    item.id,
+                    item.stream_url,
+                    item.title,
+                    item.artist,
+                    item.album,
+                    item.genre,
+                    item.container,
+                    item.dominant_color,
+                    item.accent_color,
+                    item.added_at,
+                ],
+            )
+            .map_err(|e| format!("Batch stream insert error: {e}"))?;
+            tx.execute(
+                "INSERT INTO media_fts (media_id, title, artist, album, series_name, genre, search_norm) VALUES (?1, ?2, ?3, ?4, '', ?5, ?6)",
+                params![
+                    item.id,
+                    item.title,
+                    item.artist.clone().unwrap_or_default(),
+                    item.album.clone().unwrap_or_default(),
+                    item.genre.clone().unwrap_or_default(),
+                    search_norm,
+                ],
+            )
+            .map_err(|e| format!("Batch stream FTS error: {e}"))?;
+            added += 1;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(added)
+    }
+
     pub fn get_media_id_by_path(&self, file_path: &str) -> Result<Option<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.query_row(
-            "SELECT id FROM media_items WHERE file_path = ?1",
-            params![file_path],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())
+        let norm = normalize_path(file_path);
+        #[cfg(target_os = "windows")]
+        let sql = "SELECT id FROM media_items WHERE LOWER(file_path) = LOWER(?1)";
+        #[cfg(not(target_os = "windows"))]
+        let sql = "SELECT id FROM media_items WHERE file_path = ?1";
+        conn.query_row(sql, params![norm], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())
     }
 
     pub fn get_file_mtime_map(&self) -> Result<HashMap<String, i64>, String> {
@@ -449,9 +746,45 @@ impl Database {
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
             .map_err(|e| e.to_string())?;
         for row in rows.flatten() {
-            map.insert(row.0, row.1);
+            map.insert(canonical_path_key(&row.0), row.1);
         }
         Ok(map)
+    }
+
+    pub fn get_scan_state_map(&self) -> Result<HashMap<String, ScanFileState>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT file_path, COALESCE(file_mtime, 0), video_codec FROM media_items WHERE file_path IS NOT NULL")
+            .map_err(|e| e.to_string())?;
+        let mut map = HashMap::new();
+        let rows = stmt
+            .query_map([], |r| {
+                let fp: String = r.get(0)?;
+                let mtime: i64 = r.get(1)?;
+                let vc: Option<String> = r.get(2)?;
+                let missing = vc.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true);
+                Ok((fp, ScanFileState { mtime, video_codec_missing: missing }))
+            })
+            .map_err(|e| e.to_string())?;
+        for (fp, st) in rows.flatten() {
+            map.insert(canonical_path_key(&fp), st);
+        }
+        Ok(map)
+    }
+
+    pub fn list_referenced_artwork_keys(&self) -> Result<HashSet<String>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT artwork_path FROM media_items WHERE artwork_path IS NOT NULL")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let mut set = HashSet::new();
+        for p in rows.flatten() {
+            set.insert(canonical_path_key(&p));
+        }
+        Ok(set)
     }
 
     pub fn get_all_media(&self, media_type: Option<&str>) -> Result<Vec<MediaItem>, String> {
@@ -515,12 +848,13 @@ impl Database {
         file_path: &str,
     ) -> Result<Option<(String, Option<String>)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let norm = normalize_path(file_path);
+        #[cfg(target_os = "windows")]
+        let sql = "SELECT id, artwork_path FROM media_items WHERE LOWER(file_path) = LOWER(?1)";
+        #[cfg(not(target_os = "windows"))]
+        let sql = "SELECT id, artwork_path FROM media_items WHERE file_path = ?1";
         let found: Option<(String, Option<String>)> = conn
-            .query_row(
-                "SELECT id, artwork_path FROM media_items WHERE file_path = ?1",
-                params![file_path],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row(sql, params![norm], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()
             .map_err(|e| e.to_string())?;
         if let Some((ref id, _)) = found {
@@ -537,18 +871,21 @@ impl Database {
         folder_path: &str,
     ) -> Result<Vec<(String, Option<String>)>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let (exact, win_prefix, unix_prefix) = folder_like_patterns(folder_path);
+        let norm_folder = normalize_path(folder_path);
         let mut stmt = conn
-            .prepare(
-                "SELECT id, file_path, artwork_path FROM media_items WHERE file_path IS NOT NULL AND (file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\' OR file_path LIKE ?3 ESCAPE '\\')",
-            )
+            .prepare("SELECT id, file_path, artwork_path FROM media_items WHERE file_path IS NOT NULL")
             .map_err(|e| e.to_string())?;
         let candidates: Vec<(String, String, Option<String>)> = stmt
-            .query_map(params![exact, win_prefix, unix_prefix], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
             })
             .map_err(|e| e.to_string())?
             .flatten()
+            .filter(|(_, fp, _)| is_path_in_folder(fp, &norm_folder))
             .collect();
 
         let mut removed = Vec::new();
@@ -586,9 +923,10 @@ impl Database {
             return Ok(Vec::new());
         }
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let normalized_q = normalize_vietnamese_search(trimmed);
 
-        // Build safe FTS5 prefix query: sanitize special characters
-        let fts_tokens: Vec<String> = trimmed
+        // Build safe FTS5 prefix query on Vietnamese-folded tokens
+        let fts_tokens: Vec<String> = normalized_q
             .split_whitespace()
             .map(|tok| {
                 let clean: String = tok
@@ -618,12 +956,13 @@ impl Database {
             }
         }
 
-        // Substring fallback if FTS returned nothing (handles symbols, partial middle strings)
-        if results.is_empty() {
-            let pattern = format!("%{}%", escape_sql_like(trimmed));
+        // Accent- & case-insensitive substring fallback over `media_fts.search_norm`
+        // (handles mid-word substrings and punctuation where prefix FTS returns nothing)
+        if results.is_empty() && !normalized_q.is_empty() {
+            let pattern = format!("%{}%", escape_sql_like(&normalized_q));
             let mut stmt = conn
                 .prepare(
-                    "SELECT * FROM media_items WHERE title LIKE ?1 ESCAPE '\\' OR artist LIKE ?1 ESCAPE '\\' OR album LIKE ?1 ESCAPE '\\' OR series_name LIKE ?1 ESCAPE '\\' OR genre LIKE ?1 ESCAPE '\\' ORDER BY play_count DESC, title ASC LIMIT ?2",
+                    "SELECT m.* FROM media_fts f JOIN media_items m ON m.id = f.media_id WHERE f.search_norm LIKE ?1 ESCAPE '\\' ORDER BY m.play_count DESC, m.title COLLATE NOCASE ASC LIMIT ?2",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -639,20 +978,21 @@ impl Database {
 
     pub fn add_folder(&self, path: &str, kind: &str) -> Result<LibraryFolder, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let norm_path = normalize_path(path);
+        #[cfg(target_os = "windows")]
+        let sql = "SELECT id, path, kind, watch_enabled, last_scanned_at FROM library_folders WHERE LOWER(path) = LOWER(?1)";
+        #[cfg(not(target_os = "windows"))]
+        let sql = "SELECT id, path, kind, watch_enabled, last_scanned_at FROM library_folders WHERE path = ?1";
         let existing: Option<LibraryFolder> = conn
-            .query_row(
-                "SELECT id, path, kind, watch_enabled, last_scanned_at FROM library_folders WHERE path = ?1",
-                params![path],
-                |r| {
-                    Ok(LibraryFolder {
-                        id: r.get(0)?,
-                        path: r.get(1)?,
-                        kind: r.get(2)?,
-                        watch_enabled: r.get::<_, i32>(3)? != 0,
-                        last_scanned_at: r.get(4)?,
-                    })
-                },
-            )
+            .query_row(sql, params![norm_path], |r| {
+                Ok(LibraryFolder {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    kind: r.get(2)?,
+                    watch_enabled: r.get::<_, i32>(3)? != 0,
+                    last_scanned_at: r.get(4)?,
+                })
+            })
             .optional()
             .map_err(|e| e.to_string())?;
 
@@ -662,7 +1002,7 @@ impl Database {
 
         let folder = LibraryFolder {
             id: Uuid::new_v4().to_string(),
-            path: path.to_string(),
+            path: norm_path,
             kind: kind.to_string(),
             watch_enabled: true,
             last_scanned_at: None,
@@ -710,31 +1050,33 @@ impl Database {
 
         let mut removed_items = Vec::new();
         if let Some(ref fp) = folder_path {
-            let (exact, win_prefix, unix_prefix) = folder_like_patterns(fp);
-            {
+            let norm_folder = normalize_path(fp);
+            let matching_ids: Vec<(String, Option<String>)> = {
                 let mut stmt = conn
-                    .prepare(
-                        "SELECT id, artwork_path FROM media_items WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\' OR file_path LIKE ?3 ESCAPE '\\'",
-                    )
+                    .prepare("SELECT id, file_path, artwork_path FROM media_items WHERE file_path IS NOT NULL")
                     .map_err(|e| e.to_string())?;
-                removed_items = stmt
-                    .query_map(params![exact, win_prefix, unix_prefix], |r| {
-                        Ok((r.get(0)?, r.get(1)?))
+                let items: Vec<(String, Option<String>)> = stmt
+                    .query_map([], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                        ))
                     })
                     .map_err(|e| e.to_string())?
                     .flatten()
+                    .filter(|(_, mpath, _)| is_path_in_folder(mpath, &norm_folder))
+                    .map(|(mid, _, art)| (mid, art))
                     .collect();
+                items
+            };
+            for (mid, art) in matching_ids {
+                conn.execute("DELETE FROM media_fts WHERE media_id = ?1", params![mid])
+                    .ok();
+                conn.execute("DELETE FROM media_items WHERE id = ?1", params![mid])
+                    .ok();
+                removed_items.push((mid, art));
             }
-            conn.execute(
-                "DELETE FROM media_fts WHERE media_id IN (SELECT id FROM media_items WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\' OR file_path LIKE ?3 ESCAPE '\\')",
-                params![exact, win_prefix, unix_prefix],
-            )
-            .ok();
-            conn.execute(
-                "DELETE FROM media_items WHERE file_path = ?1 OR file_path LIKE ?2 ESCAPE '\\' OR file_path LIKE ?3 ESCAPE '\\'",
-                params![exact, win_prefix, unix_prefix],
-            )
-            .ok();
         }
         Ok((folder_path, removed_items))
     }
@@ -742,11 +1084,13 @@ impl Database {
     pub fn touch_folder_scanned(&self, folder_path: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let now = Utc::now().timestamp_millis();
-        conn.execute(
-            "UPDATE library_folders SET last_scanned_at = ?1 WHERE path = ?2",
-            params![now, folder_path],
-        )
-        .map_err(|e| e.to_string())?;
+        let norm = normalize_path(folder_path);
+        #[cfg(target_os = "windows")]
+        let sql = "UPDATE library_folders SET last_scanned_at = ?1 WHERE LOWER(path) = LOWER(?2)";
+        #[cfg(not(target_os = "windows"))]
+        let sql = "UPDATE library_folders SET last_scanned_at = ?1 WHERE path = ?2";
+        conn.execute(sql, params![now, norm])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -990,6 +1334,21 @@ impl Database {
 
     pub fn add_item_to_playlist(&self, playlist_id: &str, media_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let is_smart: Option<i32> = conn
+            .query_row(
+                "SELECT is_smart FROM playlists WHERE id = ?1",
+                params![playlist_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match is_smart {
+            None => return Err("Playlist not found".into()),
+            Some(v) if v != 0 => {
+                return Err("Cannot manually add items to a Smart Playlist".into())
+            }
+            _ => {}
+        }
         let max_pos: i32 = conn
             .query_row(
                 "SELECT COALESCE(MAX(position), -1) FROM playlist_items WHERE playlist_id = ?1",
@@ -1085,7 +1444,7 @@ impl Database {
 
         let mut top_artists = Vec::new();
         if let Ok(mut stmt) = conn.prepare(
-            "SELECT COALESCE(artist, 'Unknown'), SUM(play_count) as p, SUM(play_count * duration_ms) FROM media_items WHERE media_type = 'audio' AND play_count > 0 GROUP BY COALESCE(artist, 'Unknown') ORDER BY p DESC LIMIT 8",
+            "SELECT COALESCE(NULLIF(TRIM(artist), ''), '') as a, SUM(play_count) as p, SUM(play_count * duration_ms) FROM media_items WHERE media_type = 'audio' AND play_count > 0 GROUP BY a ORDER BY p DESC LIMIT 8",
         ) {
             if let Ok(rows) = stmt.query_map([], |r| {
                 Ok(TopArtistStat {
@@ -1344,5 +1703,45 @@ mod tests {
         let found_smart = listed.iter().find(|p| p.id == smart.id).unwrap();
         assert!(found_smart.is_smart);
         assert_eq!(found_smart.smart_rule.as_ref(), Some(&updated_rule));
+
+        // Adding manual tracks to a Smart Playlist must be rejected
+        assert!(db.add_item_to_playlist(&smart.id, &m1.id).is_err());
+    }
+
+    #[test]
+    fn test_vietnamese_accent_and_case_insensitive_search() {
+        let db = Database::open_in_memory().unwrap();
+        let m1 = db
+            .upsert_media_item(&sample_audio("vn1", "Đường Đến Ngày Vinh Quang", "Bức Tường"))
+            .unwrap();
+        let m2 = db
+            .upsert_media_item(&sample_audio("vn2", "Ánh Sáng Cực Quang", "Sơn Tùng"))
+            .unwrap();
+
+        assert_eq!(db.search_media("duong", 10).unwrap()[0].id, m1.id);
+        assert_eq!(db.search_media("buc tuong", 10).unwrap()[0].id, m1.id);
+        assert_eq!(db.search_media("cuc quang", 10).unwrap()[0].id, m2.id);
+        assert_eq!(db.search_media("anh sang", 10).unwrap()[0].id, m2.id);
+        assert_eq!(db.search_media("SON TUNG", 10).unwrap()[0].id, m2.id);
+        // Substring fallback (mid-word)
+        assert_eq!(db.search_media("uong", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_windows_case_insensitive_path_dedup() {
+        let db = Database::open_in_memory().unwrap();
+        let f1 = db.add_folder(r"D:\Music\", "music").unwrap();
+        let f2 = db.add_folder(r"d:/music", "music").unwrap();
+        assert_eq!(f1.id, f2.id);
+
+        let mut a1 = sample_audio("ci1", "Case Track", "Artist");
+        a1.file_path = Some(r"D:\Music\Track.flac".into());
+        let saved1 = db.upsert_media_item(&a1).unwrap();
+
+        let mut a2 = sample_audio("ci2", "Case Track Updated", "Artist");
+        a2.file_path = Some(r"d:/music/track.flac".into());
+        let saved2 = db.upsert_media_item(&a2).unwrap();
+        assert_eq!(saved1.id, saved2.id);
+        assert_eq!(db.get_all_media(None).unwrap().len(), 1);
     }
 }
