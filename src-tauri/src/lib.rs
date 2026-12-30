@@ -536,4 +536,31 @@ mod tests {
         };
         assert!(validate_shortcut_uniqueness(&empty_ok, false).is_ok());
     }
+
+    #[test]
+    fn test_windows_app_manifest_includes_comctl32_v6_and_long_paths() {
+        // Custom Windows manifests replace tauri-build's default manifest; omitting
+        // Microsoft.Windows.Common-Controls v6 causes TaskDialogIndirect entry point crashes.
+        let manifest = include_str!("../app.manifest");
+        assert!(
+            manifest.contains("Microsoft.Windows.Common-Controls"),
+            "app.manifest must declare Microsoft.Windows.Common-Controls dependency"
+        );
+        assert!(
+            manifest.contains("version=\"6.0.0.0\""),
+            "app.manifest must request ComCtl32 v6.0.0.0 for TaskDialogIndirect"
+        );
+        assert!(
+            manifest.contains("publicKeyToken=\"6595b64144ccf1df\""),
+            "app.manifest must include Microsoft Common-Controls publicKeyToken"
+        );
+        assert!(
+            manifest.contains("level=\"asInvoker\""),
+            "app.manifest must specify asInvoker requestedExecutionLevel"
+        );
+        assert!(
+            manifest.contains("<longPathAware"),
+            "app.manifest must enable Windows longPathAware"
+        );
+    }
 }

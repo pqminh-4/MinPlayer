@@ -1,4 +1,6 @@
 fn main() {
+    println!("cargo:rerun-if-changed=app.manifest");
+
     #[cfg(target_os = "windows")]
     {
         let windows = tauri_build::WindowsAttributes::new()
