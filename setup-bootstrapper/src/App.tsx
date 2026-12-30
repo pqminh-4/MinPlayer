@@ -27,8 +27,8 @@ import {
 
 type WizardStep = 'welcome' | 'customize' | 'installing' | 'finish';
 
-function formatGb(bytes: number): string {
-  if (!bytes) return '—';
+function formatGb(bytes: number | null): string {
+  if (bytes === null || bytes <= 0) return '—';
   const gb = bytes / (1024 * 1024 * 1024);
   return `${gb.toFixed(1)} GB`;
 }
@@ -43,7 +43,9 @@ function applySetupTheme(themeId: ThemeChoice['id']) {
   const resolved = resolveSetupMode(themeId);
   root.setAttribute('data-mode', resolved);
   root.classList.toggle('dark', resolved === 'dark');
-  void setupApi.setThemeMode(resolved === 'dark');
+  void setupApi.setThemeMode(resolved === 'dark').then((acrylicOk) => {
+    root.setAttribute('data-acrylic', acrylicOk ? 'true' : 'false');
+  });
 }
 
 export default function App() {
@@ -52,7 +54,8 @@ export default function App() {
   );
   const [step, setStep] = useState<WizardStep>('welcome');
   const [ctx, setCtx] = useState<SetupContext | null>(null);
-  const [freeBytes, setFreeBytes] = useState(0);
+  const [freeBytes, setFreeBytes] = useState<number | null>(null);
+  const [checkingSpace, setCheckingSpace] = useState(false);
 
   const [installDir, setInstallDir] = useState('');
   const [desktopShortcut, setDesktopShortcut] = useState(true);
@@ -72,8 +75,11 @@ export default function App() {
   const autoLaunchTimerRef = useRef<number | null>(null);
 
   const t = SETUP_I18N[lang];
-  const insufficientSpace = Boolean(ctx && freeBytes > 0 && freeBytes < ctx.requiredBytes);
-  const canStartInstall = Boolean(ctx && installDir.trim().length > 0 && !insufficientSpace);
+  const invalidDrive = Boolean(ctx && installDir.trim().length > 0 && !checkingSpace && freeBytes === null);
+  const insufficientSpace = Boolean(ctx && freeBytes !== null && freeBytes < ctx.requiredBytes);
+  const canStartInstall = Boolean(
+    ctx && installDir.trim().length > 0 && !checkingSpace && !invalidDrive && !insufficientSpace,
+  );
   const selectedThemeMeta = SETUP_THEMES.find((x) => x.id === selectedTheme) ?? SETUP_THEMES[0];
 
   useEffect(() => {
@@ -98,13 +104,18 @@ export default function App() {
     if (!ctx) return;
     const trimmed = installDir.trim();
     if (!trimmed) {
-      setFreeBytes(0);
+      setFreeBytes(null);
+      setCheckingSpace(false);
       return;
     }
     let cancelled = false;
+    setCheckingSpace(true);
     const timer = window.setTimeout(() => {
       void setupApi.checkDiskSpace(trimmed).then((free) => {
-        if (!cancelled) setFreeBytes(free);
+        if (!cancelled) {
+          setFreeBytes(free);
+          setCheckingSpace(false);
+        }
       });
     }, 280);
     return () => {
@@ -157,6 +168,10 @@ export default function App() {
     const trimmedDir = installDir.trim();
     if (!trimmedDir) {
       setInstallError(t.emptyInstallDir);
+      return;
+    }
+    if (invalidDrive) {
+      setInstallError(t.invalidDrive);
       return;
     }
     if (insufficientSpace) {
@@ -225,7 +240,7 @@ export default function App() {
             MinPlayer Setup
           </span>
           <span className="font-mono-num rounded border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-            v{ctx?.version || '4.3.0'}
+            v{ctx?.version || '4.4.0'}
           </span>
         </div>
 
@@ -414,10 +429,10 @@ export default function App() {
                           {t.browse}
                         </button>
                       </div>
-                      {insufficientSpace && (
+                      {(invalidDrive || insufficientSpace) && (
                         <p className="mt-1.5 flex items-center gap-1 text-[11px] text-[var(--danger)]">
                           <AlertTriangle size={12} className="shrink-0" />
-                          {t.insufficientDisk}
+                          {invalidDrive ? t.invalidDrive : t.insufficientDisk}
                         </p>
                       )}
                     </div>
@@ -691,17 +706,17 @@ export default function App() {
                   <div className="col-span-2 flex flex-wrap gap-1.5 pt-1 text-[10px]">
                     {desktopShortcut && (
                       <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[var(--text-secondary)]">
-                        ✓ Desktop Shortcut
+                        ✓ {t.finishDesktopBadge}
                       </span>
                     )}
                     {startWithWindows && (
                       <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[var(--text-secondary)]">
-                        ✓ Start with Windows
+                        ✓ {t.finishStartupBadge}
                       </span>
                     )}
                     {registerOpenWith && (
                       <span className="rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2.5 py-0.5 font-medium text-[var(--accent)]">
-                        ✓ Windows Open With (.mp3/.flac/.mp4/.mkv)
+                        ✓ {t.finishOpenWithBadge}
                       </span>
                     )}
                   </div>

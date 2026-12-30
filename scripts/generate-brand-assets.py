@@ -3,7 +3,7 @@ Single-Source Brand Asset Pipeline for MinPlayer (MinLogo v2.0 + macOS Sequoia C
 Generates and verifies ALL desktop, tray, installer, uninstaller, NSIS bitmap,
 and web/WebView assets strictly from the official MinLogo v2.0 master artwork
 (`assets/brand/minplayer-master.png`, synced from MinLogo v2.0, with optional
-override via CLI arg e.g. `D:\\Antigravity\\MinDesign\\assets\\logos-v2\\minplayer.png`):
+override via CLI arg `<path-to-master.png>`):
 
 1. Main App Tauri Icons (`src-tauri/icons/`):
    - icon.png (512x512 RGBA), 128x128@2x.png (256x256), 128x128.png (128x128), 32x32.png (32x32)
@@ -32,7 +32,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BRAND_DIR = os.path.join(ROOT, "assets", "brand")
 MASTER_PNG = os.path.join(BRAND_DIR, "minplayer-master.png")
 MARK_SVG = os.path.join(BRAND_DIR, "minplayer-mark.svg")
-DEFAULT_MINLOGO_V2 = r"D:\Antigravity\MinDesign\assets\logos-v2\minplayer.png"
 
 MAIN_ICONS = os.path.join(ROOT, "src-tauri", "icons")
 BOOT_ICONS = os.path.join(ROOT, "setup-bootstrapper", "src-tauri", "icons")
@@ -366,36 +365,21 @@ def generate_all(source_override: str | None = None):
     else:
         if os.path.exists(MASTER_PNG):
             master = resize_icon(Image.open(MASTER_PNG).convert("RGBA"), 512)
-        elif os.path.exists(DEFAULT_MINLOGO_V2):
-            master = resize_icon(Image.open(DEFAULT_MINLOGO_V2).convert("RGBA"), 512)
-            master.save(MASTER_PNG, "PNG", optimize=True)
         else:
             raise FileNotFoundError(f"MinLogo v2.0 source not found: {MASTER_PNG}")
-
-    exact_128: Image.Image | None = None
-    if os.path.exists(DEFAULT_MINLOGO_V2):
-        ref = Image.open(DEFAULT_MINLOGO_V2).convert("RGBA")
-        if ref.size == (128, 128):
-            exact_128 = ref
 
     # 1. Main App Tauri Icons
     master.save(os.path.join(MAIN_ICONS, "icon.png"), "PNG", optimize=True)
     resize_icon(master, 256).save(os.path.join(MAIN_ICONS, "128x128@2x.png"), "PNG", optimize=True)
-    if exact_128 is not None and not source_override:
-        shutil.copyfile(DEFAULT_MINLOGO_V2, os.path.join(MAIN_ICONS, "128x128.png"))
-    else:
-        resize_icon(master, 128).save(os.path.join(MAIN_ICONS, "128x128.png"), "PNG", optimize=True)
+    resize_icon(master, 128).save(os.path.join(MAIN_ICONS, "128x128.png"), "PNG", optimize=True)
     resize_icon(master, 32).save(os.path.join(MAIN_ICONS, "32x32.png"), "PNG", optimize=True)
-    write_multi_dpi_ico(os.path.join(MAIN_ICONS, "icon.ico"), master, exact_128=exact_128)
+    write_multi_dpi_ico(os.path.join(MAIN_ICONS, "icon.ico"), master)
 
     # 2. Setup Bootstrapper & NSIS Installer Icon (MinLogo v2.0 + Emerald badge)
     setup_master = build_setup_badge_variant(master)
     write_multi_dpi_ico(os.path.join(MAIN_ICONS, "setup-icon.ico"), setup_master)
     resize_icon(master, 256).save(os.path.join(BOOT_ICONS, "128x128@2x.png"), "PNG", optimize=True)
-    if exact_128 is not None and not source_override:
-        shutil.copyfile(DEFAULT_MINLOGO_V2, os.path.join(BOOT_ICONS, "128x128.png"))
-    else:
-        resize_icon(master, 128).save(os.path.join(BOOT_ICONS, "128x128.png"), "PNG", optimize=True)
+    resize_icon(master, 128).save(os.path.join(BOOT_ICONS, "128x128.png"), "PNG", optimize=True)
     resize_icon(master, 32).save(os.path.join(BOOT_ICONS, "32x32.png"), "PNG", optimize=True)
     write_multi_dpi_ico(os.path.join(BOOT_ICONS, "icon.ico"), setup_master)
 

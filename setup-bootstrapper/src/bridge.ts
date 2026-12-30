@@ -12,7 +12,7 @@ export interface SetupContext {
   existingVersion?: string | null;
   existingInstallDir?: string | null;
   hasEmbeddedPayload: boolean;
-  freeDiskBytes: number;
+  freeDiskBytes: number | null;
   requiredBytes: number;
 }
 
@@ -41,7 +41,7 @@ export const setupApi = {
   async getContext(): Promise<SetupContext> {
     if (!isTauriEnv()) {
       return {
-        version: '4.3.0',
+        version: '4.4.0',
         author: 'Phan Quốc Minh',
         repoUrl: 'https://github.com/pqminh-4/MinPlayer',
         defaultInstallDir: 'C:\\Users\\User\\AppData\\Local\\MinPlayer',
@@ -55,9 +55,9 @@ export const setupApi = {
     return invoke<SetupContext>('get_setup_context');
   },
 
-  async checkDiskSpace(path: string): Promise<number> {
+  async checkDiskSpace(path: string): Promise<number | null> {
     if (!isTauriEnv()) return 128 * 1024 * 1024 * 1024;
-    return invoke<number>('check_disk_space', { path });
+    return invoke<number | null>('check_disk_space', { path });
   },
 
   async pickFolder(): Promise<string | null> {
@@ -92,9 +92,9 @@ export const setupApi = {
     return invoke<void>('launch_minplayer', { installDir });
   },
 
-  async setThemeMode(isDark: boolean): Promise<void> {
-    if (!isTauriEnv()) return;
-    await invoke<void>('set_setup_theme_mode', { isDark }).catch(() => {});
+  async setThemeMode(isDark: boolean): Promise<boolean> {
+    if (!isTauriEnv()) return false;
+    return invoke<boolean>('set_setup_theme_mode', { isDark }).catch(() => false);
   },
 
   async openExternal(url: string): Promise<void> {
