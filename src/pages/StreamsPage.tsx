@@ -7,6 +7,7 @@ import {
   Play,
   Plus,
   Radio,
+  Search,
   Trash2,
   Tv,
   X,
@@ -14,6 +15,7 @@ import {
 import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUIStore } from '@/store/useUIStore';
+import { matchesVietnameseQuery } from '@/lib/textNormalize';
 import { tauriApi, type ParsedM3uEntry } from '@/lib/tauri';
 import { getTranslations } from '@/i18n/translations';
 
@@ -48,14 +50,45 @@ export function StreamsPage() {
 
   const [title, setTitle] = useState('');
   const [url, setUrl] = useState('');
-  const [genre, setGenre] = useState('Radio / HLS');
+  const [genre, setGenre] = useState('');
   const [importing, setImporting] = useState(false);
+
+  const [streamQuery, setStreamQuery] = useState('');
+  const [selectedGroup, setSelectedGroup] = useState<string>('__all__');
+  const [visibleLimit, setVisibleLimit] = useState(120);
 
   const [pasteOpen, setPasteOpen] = useState(false);
   const [m3uText, setM3uText] = useState('');
   const [parsedEntries, setParsedEntries] = useState<ParsedM3uEntry[]>([]);
 
   const streams = useMemo(() => items.filter((i) => i.mediaType === 'stream'), [items]);
+
+  const streamGroups = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of streams) {
+      if (s.genre && s.genre.trim()) set.add(s.genre.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [streams]);
+
+  const filteredStreams = useMemo(() => {
+    const q = streamQuery.trim();
+    return streams.filter((s) => {
+      if (selectedGroup !== '__all__' && (s.genre || '').trim() !== selectedGroup) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        matchesVietnameseQuery(s.title, q) ||
+        matchesVietnameseQuery(s.genre || '', q) ||
+        matchesVietnameseQuery(s.streamUrl || '', q)
+      );
+    });
+  }, [streams, streamQuery, selectedGroup]);
+
+  useEffect(() => {
+    setVisibleLimit(120);
+  }, [streamQuery, selectedGroup]);
 
   useEffect(() => {
     if (!pasteOpen) return;
@@ -97,7 +130,11 @@ export function StreamsPage() {
     e.preventDefault();
     if (!url.trim()) return;
     try {
-      const saved = await addStream(title.trim() || 'Live Stream', url.trim(), genre.trim());
+      const saved = await addStream(
+        title.trim() || t.player.onlineStream,
+        url.trim(),
+        genre.trim() || t.streams.defaultCategory,
+      );
       setTitle('');
       setUrl('');
       await playMedia(saved, [saved, ...streams]);
@@ -113,7 +150,7 @@ export function StreamsPage() {
     setImporting(true);
     try {
       const entries = await tauriApi.parseM3uFile(file);
-      const batch = entries.slice(0, 200).map((e) => ({
+      const batch = entries.map((e) => ({
         title: e.title,
         url: e.url,
         genre: e.group || 'IPTV / M3U',
@@ -134,7 +171,7 @@ export function StreamsPage() {
     if (parsedEntries.length === 0) return;
     setImporting(true);
     try {
-      const batch = parsedEntries.slice(0, 200).map((e) => ({
+      const batch = parsedEntries.map((e) => ({
         title: e.title,
         url: e.url,
         genre: e.group || 'IPTV / M3U',
@@ -232,48 +269,114 @@ export function StreamsPage() {
       {/* Saved Streams */}
       {streams.length > 0 && (
         <section className="space-y-3">
-          <h2 className="text-xs font-medium text-[var(--text-muted)]">
-            {t.streams.savedStreams} (<span className="font-mono-num">{streams.length}</span>)
-          </h2>
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
-            {streams.map((s) => {
-              const isHls = (s.streamUrl || '').toLowerCase().includes('.m3u8');
-              const isActive = currentItem?.id === s.id;
-              return (
-                <div
-                  key={s.id}
-                  className={`studio-card studio-card-interactive group flex items-center gap-3 rounded-xl p-3 ${
-                    isActive ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]' : ''
-                  }`}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <h2 className="text-xs font-medium text-[var(--text-muted)]">
+              {t.streams.savedStreams} (
+              <span className="font-mono-num">
+                {filteredStreams.length === streams.length
+                  ? streams.length
+                  : `${filteredStreams.length}/${streams.length}`}
+              </span>
+              )
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="studio-input flex h-8 items-center gap-2 rounded-lg px-2.5">
+                <Search size={13} className="text-[var(--text-muted)]" />
+                <input
+                  value={streamQuery}
+                  onChange={(e) => setStreamQuery(e.target.value)}
+                  placeholder={t.streams.searchPlaceholder}
+                  className="w-44 bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
+                />
+              </div>
+              {streamGroups.length > 1 && (
+                <select
+                  value={selectedGroup}
+                  onChange={(e) => setSelectedGroup(e.target.value)}
+                  aria-label={t.streams.allGroups}
+                  className="studio-input h-8 max-w-[180px] rounded-lg px-2.5 text-xs"
                 >
-                  <button
-                    onClick={() => void playMedia(s, streams)}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--accent)]"
-                  >
-                    {isHls ? <Tv size={17} /> : <Radio size={17} />}
-                  </button>
-                  <button
-                    onClick={() => void playMedia(s, streams)}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                      {s.title}
+                  <option value="__all__">{t.streams.allGroups}</option>
+                  {streamGroups.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          </div>
+
+          {filteredStreams.length === 0 ? (
+            <div className="studio-card flex flex-col items-center justify-center rounded-xl p-8 text-center">
+              <p className="text-xs text-[var(--text-secondary)]">{t.streams.noMatchingStreams}</p>
+              <button
+                onClick={() => {
+                  setStreamQuery('');
+                  setSelectedGroup('__all__');
+                }}
+                className="studio-btn-secondary mt-3 h-7.5 rounded-lg px-3 text-xs"
+              >
+                {t.common.resetFilter}
+              </button>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
+                {filteredStreams.slice(0, visibleLimit).map((s) => {
+                  const isHls = (s.streamUrl || '').toLowerCase().includes('.m3u8');
+                  const isActive = currentItem?.id === s.id;
+                  return (
+                    <div
+                      key={s.id}
+                      className={`studio-card studio-card-interactive group flex items-center gap-3 rounded-xl p-3 ${
+                        isActive ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]' : ''
+                      }`}
+                    >
+                      <button
+                        onClick={() => void playMedia(s, filteredStreams)}
+                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--accent)]"
+                      >
+                        {isHls ? <Tv size={17} /> : <Radio size={17} />}
+                      </button>
+                      <button
+                        onClick={() => void playMedia(s, filteredStreams)}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                          {s.title}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--text-muted)]">
+                          {s.genre || t.streams.onlineFallback} · {s.streamUrl}
+                        </div>
+                      </button>
+                      <button
+                        onClick={() => void deleteMediaItem(s.id)}
+                        title={t.streams.delete}
+                        className="rounded-md p-1.5 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--danger)]"
+                      >
+                        <Trash2 size={13} />
+                      </button>
                     </div>
-                    <div className="truncate text-[11px] text-[var(--text-muted)]">
-                      {s.genre || 'Online'} · {s.streamUrl}
-                    </div>
-                  </button>
+                  );
+                })}
+              </div>
+              {filteredStreams.length > visibleLimit && (
+                <div className="flex justify-center pt-1">
                   <button
-                    onClick={() => void deleteMediaItem(s.id)}
-                    title={t.streams.delete}
-                    className="rounded-md p-1.5 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--danger)]"
+                    onClick={() => setVisibleLimit((n) => n + 120)}
+                    className="studio-btn-secondary h-8 rounded-lg px-4 text-xs"
                   >
-                    <Trash2 size={13} />
+                    {t.streams.showMore} (
+                    <span className="font-mono-num">
+                      {Math.min(visibleLimit, filteredStreams.length)}/{filteredStreams.length}
+                    </span>
+                    )
                   </button>
                 </div>
-              );
-            })}
-          </div>
+              )}
+            </>
+          )}
         </section>
       )}
 

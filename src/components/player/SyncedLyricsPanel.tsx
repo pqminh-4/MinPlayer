@@ -35,10 +35,9 @@ export function SyncedLyricsPanel() {
   }, [activeIdx]);
 
   const handleLoadLrcFile = async () => {
-    const file = await tauriApi.pickLyricsFile();
-    if (!file) return;
     try {
-      const content = await tauriApi.readTextFile(file);
+      const content = await tauriApi.pickAndReadLyricsFile();
+      if (content === null) return;
       loadCustomLrcText(content);
       showToast(t.player.lrcLoadedToast, 'success');
     } catch (e) {
@@ -93,7 +92,7 @@ export function SyncedLyricsPanel() {
 
           {currentItem && (
             <button
-              onClick={() => void loadLyricsForItem(currentItem)}
+              onClick={() => void loadLyricsForItem(currentItem, true)}
               className="studio-btn-secondary flex h-7 w-7 items-center justify-center rounded-md"
               title={t.player.refetchLyrics}
             >

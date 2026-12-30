@@ -29,10 +29,23 @@ export default defineConfig({
     },
   },
   build: {
+    // hls.js (~599 kB) is isolated in its own dynamically-imported async chunk loaded only for .m3u8 streams.
+    chunkSizeWarningLimit: 650,
     rollupOptions: {
       input: {
         main: resolve(__dirname, 'index.html'),
         mini: resolve(__dirname, 'mini.html'),
+      },
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('hls.js')) return 'hls';
+          if (id.includes('framer-motion')) return 'motion';
+          if (id.includes('lucide-react')) return 'icons';
+          if (id.includes('react-dom') || id.includes('react/') || id.includes('scheduler')) {
+            return 'react-vendor';
+          }
+        },
       },
     },
   },

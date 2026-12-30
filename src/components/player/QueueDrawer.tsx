@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { AnimatePresence, motion } from 'framer-motion';
 import { BookmarkPlus, Check, GripVertical, ListMusic, Play, Trash2, X } from 'lucide-react';
 import { useUIStore } from '@/store/useUIStore';
@@ -20,6 +21,14 @@ export function QueueDrawer() {
   const [savingOpen, setSavingOpen] = useState(false);
   const [playlistName, setPlaylistName] = useState('');
   const [saving, setSaving] = useState(false);
+  const listScrollRef = useRef<HTMLDivElement>(null);
+
+  const rowVirtualizer = useVirtualizer({
+    count: queue.length,
+    getScrollElement: () => listScrollRef.current,
+    estimateSize: () => 56,
+    overscan: 8,
+  });
 
   const openSaveForm = () => {
     const now = new Date();
@@ -136,15 +145,21 @@ export function QueueDrawer() {
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto p-2.5">
+          <div ref={listScrollRef} className="flex-1 overflow-y-auto p-2.5">
             {queue.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center text-center text-xs text-[var(--text-muted)]">
                 <ListMusic size={24} className="mb-2 opacity-40" />
                 {t.player.queueEmpty}
               </div>
             ) : (
-              <div className="space-y-0.5">
-                {queue.map((item, idx) => {
+              <div
+                className="relative w-full"
+                style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+              >
+                {rowVirtualizer.getVirtualItems().map((vRow) => {
+                  const idx = vRow.index;
+                  const item = queue[idx];
+                  if (!item) return null;
                   const isCurrent = idx === queueIndex || item.id === currentItem?.id;
                   const isDragging = dragIdx === idx;
                   const isDropTarget = overIdx === idx && dragIdx !== null && dragIdx !== idx;
@@ -173,7 +188,15 @@ export function QueueDrawer() {
                         setDragIdx(null);
                         setOverIdx(null);
                       }}
-                      className={`group flex items-center gap-2 rounded-lg p-2 transition-[border-color,opacity] ${
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        height: `${vRow.size}px`,
+                        transform: `translateY(${vRow.start}px)`,
+                      }}
+                      className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 transition-[border-color,opacity] ${
                         isCurrent ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--bg-subtle)]'
                       } ${isDragging ? 'opacity-45' : ''} ${
                         isDropTarget
@@ -230,7 +253,7 @@ export function QueueDrawer() {
                       {!isCurrent && (
                         <button
                           onClick={() => removeFromQueue(idx)}
-                          className="rounded-md p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--danger)]"
+                          className="rounded-md p-1 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--danger)]"
                           title={t.player.removeFromQueue}
                         >
                           <Trash2 size={12} />

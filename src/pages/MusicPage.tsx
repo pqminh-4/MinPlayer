@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  ArrowUpDown,
   Disc3,
   FolderPlus,
   Heart,
@@ -17,11 +18,21 @@ import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUIStore } from '@/store/useUIStore';
 import { ArtworkThumb } from '@/components/common/ArtworkThumb';
 import { formatMs, isLosslessTrack } from '@/lib/format';
+import { matchesVietnameseQuery } from '@/lib/textNormalize';
 import { tauriApi } from '@/lib/tauri';
 import { getTranslations } from '@/i18n/translations';
 import type { MediaItem } from '@/types/media';
 
 type MusicTab = 'tracks' | 'albums' | 'artists' | 'genres';
+type MusicSort = 'default' | 'added' | 'title' | 'artist' | 'duration' | 'plays';
+
+function compareAlbumOrder(a: MediaItem, b: MediaItem): number {
+  const discDiff = (a.discNumber ?? 1) - (b.discNumber ?? 1);
+  if (discDiff !== 0) return discDiff;
+  const trackDiff = (a.trackNumber ?? 9999) - (b.trackNumber ?? 9999);
+  if (trackDiff !== 0) return trackDiff;
+  return a.title.localeCompare(b.title);
+}
 
 export function MusicPage() {
   const { items, playlists, addFolder, toggleFavorite, addToPlaylist } = useLibraryStore();
@@ -30,11 +41,13 @@ export function MusicPage() {
   const t = getTranslations(language);
 
   const [tab, setTab] = useState<MusicTab>('tracks');
+  const [sortBy, setSortBy] = useState<MusicSort>('default');
   const [query, setQuery] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [playlistMenuFor, setPlaylistMenuFor] = useState<string | null>(null);
 
   const listParentRef = useRef<HTMLDivElement>(null);
+  const staticPlaylists = useMemo(() => playlists.filter((p) => !p.isSmart), [playlists]);
 
   useEffect(() => {
     if (!playlistMenuFor) return;
@@ -53,8 +66,8 @@ export function MusicPage() {
   const audioItems = useMemo(() => items.filter((i) => i.mediaType === 'audio'), [items]);
 
   const filteredTracks = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return audioItems.filter((item) => {
+    const q = query.trim();
+    const matched = audioItems.filter((item) => {
       if (selectedGroup) {
         if (tab === 'albums' && (item.album || t.music.unknownAlbum) !== selectedGroup) return false;
         if (tab === 'artists' && (item.artist || t.music.unknownArtist) !== selectedGroup) return false;
@@ -62,13 +75,35 @@ export function MusicPage() {
       }
       if (!q) return true;
       return (
-        item.title.toLowerCase().includes(q) ||
-        (item.artist || '').toLowerCase().includes(q) ||
-        (item.album || '').toLowerCase().includes(q) ||
-        (item.genre || '').toLowerCase().includes(q)
+        matchesVietnameseQuery(item.title, q) ||
+        matchesVietnameseQuery(item.artist || '', q) ||
+        matchesVietnameseQuery(item.album || '', q) ||
+        matchesVietnameseQuery(item.genre || '', q)
       );
     });
-  }, [audioItems, query, selectedGroup, tab, t.music.unknownAlbum, t.music.unknownArtist, t.common.other]);
+
+    const sorted = [...matched];
+    if (sortBy === 'default') {
+      if (tab === 'albums' && selectedGroup !== null) {
+        sorted.sort(compareAlbumOrder);
+      } else {
+        sorted.sort((a, b) => b.addedAt - a.addedAt);
+      }
+    } else if (sortBy === 'added') {
+      sorted.sort((a, b) => b.addedAt - a.addedAt);
+    } else if (sortBy === 'title') {
+      sorted.sort((a, b) => a.title.localeCompare(b.title));
+    } else if (sortBy === 'artist') {
+      sorted.sort(
+        (a, b) => (a.artist || '').localeCompare(b.artist || '') || a.title.localeCompare(b.title),
+      );
+    } else if (sortBy === 'duration') {
+      sorted.sort((a, b) => b.durationMs - a.durationMs);
+    } else if (sortBy === 'plays') {
+      sorted.sort((a, b) => b.playCount - a.playCount || b.addedAt - a.addedAt);
+    }
+    return sorted;
+  }, [audioItems, query, selectedGroup, tab, sortBy, t.music.unknownAlbum, t.music.unknownArtist, t.common.other]);
 
   const groupedCollections = useMemo(() => {
     const map = new Map<string, { name: string; subtitle: string; tracks: MediaItem[]; sample: MediaItem }>();
@@ -94,9 +129,14 @@ export function MusicPage() {
         });
       }
     }
-    const q = query.trim().toLowerCase();
+    if (tab === 'albums') {
+      for (const col of map.values()) {
+        col.tracks.sort(compareAlbumOrder);
+      }
+    }
+    const q = query.trim();
     return Array.from(map.values())
-      .filter((g) => !q || g.name.toLowerCase().includes(q) || g.subtitle.toLowerCase().includes(q))
+      .filter((g) => !q || matchesVietnameseQuery(g.name, q) || matchesVietnameseQuery(g.subtitle, q))
       .sort((a, b) => b.tracks.length - a.tracks.length);
   }, [audioItems, tab, query, t.music.unknownAlbum, t.music.unknownArtist, t.common.other]);
 
@@ -164,9 +204,32 @@ export function MusicPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t.music.filterPlaceholder}
-              className="w-44 bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none sm:w-52"
+              className="w-40 bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none sm:w-48"
             />
           </div>
+
+          {showTrackTable && (
+            <label className="studio-input flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs text-[var(--text-secondary)]">
+              <ArrowUpDown size={12} className="shrink-0 text-[var(--text-muted)]" />
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as MusicSort)}
+                aria-label={t.music.sortLabel}
+                className="bg-transparent text-xs text-[var(--text-primary)] outline-none"
+              >
+                <option value="default">
+                  {tab === 'albums' && selectedGroup ? t.music.sortTrackOrder : t.music.sortAdded}
+                </option>
+                {tab === 'albums' && selectedGroup && (
+                  <option value="added">{t.music.sortAdded}</option>
+                )}
+                <option value="title">{t.music.sortTitle}</option>
+                <option value="artist">{t.music.sortArtist}</option>
+                <option value="duration">{t.music.sortDuration}</option>
+                <option value="plays">{t.music.sortPlays}</option>
+              </select>
+            </label>
+          )}
 
           <button
             onClick={() => handlePlayAll(false)}
@@ -240,9 +303,26 @@ export function MusicPage() {
           </button>
         </div>
       ) : showTrackTable ? (
+        filteredTracks.length === 0 ? (
+          <div className="studio-card flex flex-1 flex-col items-center justify-center rounded-2xl p-10 text-center">
+            <Music2 size={24} className="mb-3 text-[var(--text-muted)] opacity-60" />
+            <p className="text-xs text-[var(--text-secondary)]">{t.music.noMatchingTracks}</p>
+            {(query.trim() || selectedGroup) && (
+              <button
+                onClick={() => {
+                  setQuery('');
+                  setSelectedGroup(null);
+                }}
+                className="studio-btn-secondary mt-3 h-8 rounded-lg px-3.5 text-xs"
+              >
+                {t.common.resetFilter}
+              </button>
+            )}
+          </div>
+        ) : (
         <div className="studio-card flex flex-1 flex-col overflow-hidden rounded-xl">
           {/* Table Header */}
-          <div className="grid grid-cols-[40px_1fr_24%_110px_68px_92px] items-center gap-3 border-b border-[var(--border-subtle)] px-3.5 py-2 text-[11px] font-medium text-[var(--text-muted)]">
+          <div className="grid grid-cols-[36px_1fr_62px_88px] items-center gap-3 border-b border-[var(--border-subtle)] px-3.5 py-2 text-[11px] font-medium text-[var(--text-muted)] sm:grid-cols-[36px_1fr_104px_62px_88px] md:grid-cols-[40px_1fr_24%_110px_68px_92px]">
             <span className="text-center">#</span>
             <span>{t.music.colTrack}</span>
             <span className="hidden md:block">{t.music.colAlbum}</span>
@@ -280,7 +360,7 @@ export function MusicPage() {
                     className="py-0.5"
                   >
                     <div
-                      className={`group grid h-full grid-cols-[40px_1fr_24%_110px_68px_92px] items-center gap-3 rounded-lg px-2 transition ${
+                      className={`group grid h-full grid-cols-[36px_1fr_62px_88px] items-center gap-3 rounded-lg px-2 transition sm:grid-cols-[36px_1fr_104px_62px_88px] md:grid-cols-[40px_1fr_24%_110px_68px_92px] ${
                         isActive
                           ? 'bg-[var(--accent-soft)]'
                           : 'hover:bg-[var(--bg-subtle)]'
@@ -365,7 +445,7 @@ export function MusicPage() {
                         >
                           <ListPlus size={13} />
                         </button>
-                        {playlists.length > 0 && (
+                        {staticPlaylists.length > 0 && (
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
@@ -388,7 +468,7 @@ export function MusicPage() {
                             <div className="px-2 py-1 text-[10px] font-medium text-[var(--text-muted)]">
                               {t.music.addToPlaylist}
                             </div>
-                            {playlists.map((pl) => (
+                            {staticPlaylists.map((pl) => (
                               <button
                                 key={pl.id}
                                 onClick={() => {
@@ -411,12 +491,34 @@ export function MusicPage() {
             </div>
           </div>
         </div>
+        )
+      ) : groupedCollections.length === 0 ? (
+        <div className="studio-card flex flex-1 flex-col items-center justify-center rounded-2xl p-10 text-center">
+          <Disc3 size={24} className="mb-3 text-[var(--text-muted)] opacity-60" />
+          <p className="text-xs text-[var(--text-secondary)]">{t.music.noMatchingCollections}</p>
+          {query.trim() && (
+            <button
+              onClick={() => setQuery('')}
+              className="studio-btn-secondary mt-3 h-8 rounded-lg px-3.5 text-xs"
+            >
+              {t.common.resetFilter}
+            </button>
+          )}
+        </div>
       ) : (
         <div className="grid flex-1 grid-cols-2 gap-4 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5">
           {groupedCollections.map((col) => (
             <div
               key={col.name}
+              role="button"
+              tabIndex={0}
               onClick={() => setSelectedGroup(col.name)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setSelectedGroup(col.name);
+                }
+              }}
               className="studio-card studio-card-interactive group flex cursor-pointer flex-col rounded-xl p-2.5"
             >
               <div className="relative aspect-square w-full overflow-hidden rounded-lg">
@@ -431,7 +533,8 @@ export function MusicPage() {
                     e.stopPropagation();
                     void playMedia(col.tracks[0], col.tracks);
                   }}
-                  className="studio-btn-primary absolute right-2 bottom-2 flex h-9 w-9 translate-y-1 items-center justify-center rounded-full opacity-0 transition group-hover:translate-y-0 group-hover:opacity-100"
+                  aria-label={`${t.music.playAll} ${col.name}`}
+                  className="studio-btn-primary absolute right-2 bottom-2 flex h-9 w-9 translate-y-1 items-center justify-center rounded-full opacity-0 transition group-hover:translate-y-0 group-hover:opacity-100 focus-visible:translate-y-0 focus-visible:opacity-100"
                 >
                   <Play size={14} fill="currentColor" className="ml-0.5" />
                 </button>

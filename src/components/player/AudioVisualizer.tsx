@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { audioEngine } from '@/lib/audioEngine';
 import { useUIStore } from '@/store/useUIStore';
+import { resolveEffectiveMode } from '@/styles/themes';
 import { VisualizerAnalyzer } from '@/lib/visualizer/audioAnalyzer';
 import {
   resolveVisualizerPalette,
@@ -78,13 +79,26 @@ export function AudioVisualizer({
 
   // Cache CSS theme & palette variables only when theme/adaptive/colorScheme change
   useEffect(() => {
-    const themeTriplets: [string, string, string] = [
-      readCssRgb('--aurora-1', '45 212 191'),
-      readCssRgb('--aurora-2', '56 189 248'),
-      readCssRgb('--aurora-3', '129 140 248'),
-    ];
-    paletteRef.current = resolveVisualizerPalette(colorScheme, themeTriplets, adaptiveColors);
-    wakeRef.current?.();
+    const syncPalette = () => {
+      const isLightMode = resolveEffectiveMode(theme) === 'light';
+      const themeTriplets: [string, string, string] = [
+        readCssRgb('--aurora-1', isLightMode ? '20 108 71' : '34 160 107'),
+        readCssRgb('--aurora-2', '26 127 142'),
+        readCssRgb('--aurora-3', isLightMode ? '43 108 176' : '91 147 214'),
+      ];
+      paletteRef.current = resolveVisualizerPalette(
+        colorScheme,
+        themeTriplets,
+        adaptiveColors,
+        isLightMode,
+      );
+      wakeRef.current?.();
+    };
+    syncPalette();
+    if (theme !== 'system' || typeof window === 'undefined' || !window.matchMedia) return;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    media.addEventListener('change', syncPalette);
+    return () => media.removeEventListener('change', syncPalette);
   }, [theme, adaptiveColors, colorScheme]);
 
   // Wake up loop immediately when playback state or tuning changes
@@ -138,8 +152,9 @@ export function AudioVisualizer({
 
       const w = cssWidth;
       const h = cssHeight;
-      if (w <= 0 || h <= 0) {
-        return false;
+      // Stop the rAF loop cleanly when hidden (e.g. minimized to tray) or 0x0 — ResizeObserver / visibilitychange wakes it
+      if (w <= 0 || h <= 0 || (typeof document !== 'undefined' && document.hidden)) {
+        return true;
       }
 
       const freqData = audioEngine.getFrequencyData();
@@ -169,6 +184,7 @@ export function AudioVisualizer({
         isPlaying: p.isPlaying,
         innerDiscRatio: p.innerDiscRatio,
         reducedMotion,
+        isLightMode: paletteRef.current.isLightMode,
       });
 
       p.onEnergyFrame?.(frame.bass, frame.beatImpulse);
@@ -204,13 +220,20 @@ export function AudioVisualizer({
     resize();
     const ro = new ResizeObserver(() => {
       resize();
-      if (!running) {
-        drawStep(performance.now());
+      if (cssWidth > 0 && cssHeight > 0 && !running) {
+        startLoop();
       }
     });
     ro.observe(canvas);
 
-    // Kick off initial render (will settle & stop automatically if paused)
+    const onVisibility = () => {
+      if (!document.hidden && cssWidth > 0 && cssHeight > 0) {
+        startLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    // Kick off initial render (will settle & stop automatically if paused or 0x0)
     startLoop();
 
     return () => {
@@ -218,6 +241,7 @@ export function AudioVisualizer({
       running = false;
       if (rafId) cancelAnimationFrame(rafId);
       ro.disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
       renderer.reset?.();
       paramsRef.current.onEnergyFrame?.(0, 0);
     };

@@ -54,6 +54,9 @@ export function NowPlayingOverlay() {
   const { items, toggleFavorite } = useLibraryStore();
 
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [scrubSec, setScrubSec] = useState<number | null>(null);
+  const isScrubbingRef = useRef(false);
+  const scrubValRef = useRef(0);
   const pickerBtnRef = useRef<HTMLButtonElement>(null);
   const artworkPulseRef = useRef<HTMLDivElement>(null);
 
@@ -115,13 +118,29 @@ export function NowPlayingOverlay() {
     [lowSpec],
   );
 
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const displayTime = scrubSec ?? currentTime;
+  const progressPct = duration > 0 ? Math.min(100, (displayTime / duration) * 100) : 0;
+
+  const startScrub = () => {
+    isScrubbingRef.current = true;
+    scrubValRef.current = currentTime;
+    const commit = () => {
+      if (!isScrubbingRef.current) return;
+      isScrubbingRef.current = false;
+      seek(scrubValRef.current);
+      setScrubSec(null);
+      window.removeEventListener('pointerup', commit);
+      window.removeEventListener('pointercancel', commit);
+    };
+    window.addEventListener('pointerup', commit, { once: true });
+    window.addEventListener('pointercancel', commit, { once: true });
+  };
 
   const renderTransport = (compactWidth = false) => (
     <div className={`w-full space-y-3 ${compactWidth ? 'max-w-md' : 'max-w-2xl'}`}>
       <div className="flex items-center gap-3">
         <span className="font-mono-num w-11 text-right text-xs text-[var(--text-muted)]">
-          {formatTime(currentTime)}
+          {formatTime(displayTime)}
         </span>
         <div className="relative flex flex-1 items-center">
           <div className="pointer-events-none absolute inset-x-0 h-[4px] overflow-hidden rounded-full bg-[var(--border-strong)]">
@@ -135,8 +154,17 @@ export function NowPlayingOverlay() {
             min={0}
             max={duration || 1}
             step={0.1}
-            value={Math.min(duration || 1, currentTime)}
-            onChange={(e) => seek(parseFloat(e.target.value))}
+            value={Math.min(duration || 1, displayTime)}
+            onPointerDown={startScrub}
+            onChange={(e) => {
+              const val = parseFloat(e.target.value);
+              if (isScrubbingRef.current) {
+                scrubValRef.current = val;
+                setScrubSec(val);
+              } else {
+                seek(val);
+              }
+            }}
             className="studio-slider relative z-10 w-full"
           />
         </div>
@@ -325,7 +353,7 @@ export function NowPlayingOverlay() {
 
           {/* Main Stage */}
           {isStage ? (
-            <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-between px-6 py-6 sm:px-12">
+            <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-between overflow-y-auto px-5 py-5 sm:px-10 sm:py-6">
               {isRadial ? (
                 <>
                   <div className="flex min-h-0 flex-1 flex-col items-center justify-center">
@@ -468,10 +496,10 @@ export function NowPlayingOverlay() {
               )}
             </div>
           ) : (
-            <div className="relative z-10 grid min-h-0 flex-1 grid-cols-1 gap-8 overflow-hidden px-8 py-6 lg:grid-cols-2 lg:px-10">
+            <div className="relative z-10 grid min-h-0 flex-1 grid-cols-1 gap-6 overflow-y-auto px-6 py-5 md:grid-cols-2 md:overflow-hidden lg:gap-8 lg:px-10 lg:py-6">
               <div className="flex min-h-0 flex-col items-center justify-center">
                 {isRadial ? (
-                  <div className="relative flex h-[330px] w-[330px] shrink-0 items-center justify-center sm:h-[370px] sm:w-[370px]">
+                  <div className="relative flex h-[280px] w-[280px] shrink-0 items-center justify-center lg:h-[360px] lg:w-[360px]">
                     <AudioVisualizer
                       mode={visualizerMode}
                       isPlaying={isPlaying}
@@ -485,7 +513,7 @@ export function NowPlayingOverlay() {
                     />
                     <div
                       ref={artworkPulseRef}
-                      className="relative z-10 h-[170px] w-[170px] will-change-transform sm:h-[190px] sm:w-[190px]"
+                      className="relative z-10 h-[145px] w-[145px] will-change-transform lg:h-[188px] lg:w-[188px]"
                     >
                       <div
                         className="vinyl-disc-spin relative h-full w-full overflow-hidden rounded-full border border-[var(--border-strong)] shadow-[var(--shadow-lg)]"
@@ -498,7 +526,7 @@ export function NowPlayingOverlay() {
                 ) : (
                   <div
                     ref={artworkPulseRef}
-                    className="relative z-10 h-56 w-56 overflow-hidden rounded-2xl shadow-[var(--shadow-lg)] will-change-transform sm:h-64 sm:w-64"
+                    className="relative z-10 h-44 w-44 overflow-hidden rounded-2xl shadow-[var(--shadow-lg)] will-change-transform lg:h-60 lg:w-60"
                   >
                     <ArtworkThumb item={liveItem} className="h-full w-full" iconSize={52} rounded="rounded-2xl" />
                   </div>

@@ -44,7 +44,7 @@ export function createAuroraSilkRenderer(): VisualizerRenderer {
 
   return {
     render(rc: VisualizerRenderContext) {
-      const { ctx, width: w, height: h, time, frame, palette, variant, reducedMotion } = rc;
+      const { ctx, width: w, height: h, time, frame, palette, variant, reducedMotion, isLightMode } = rc;
       const isCompact = variant === 'compact';
       const layers = isCompact ? 2 : 4;
       const nodeCount = isCompact ? 24 : variant === 'stage' ? 44 : 34;
@@ -53,7 +53,7 @@ export function createAuroraSilkRenderer(): VisualizerRenderer {
       const hueShift = time * 10;
 
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalCompositeOperation = isLightMode ? 'source-over' : 'lighter';
 
       for (let layer = layers - 1; layer >= 0; layer--) {
         const layerNorm = layers > 1 ? layer / (layers - 1) : 0;
@@ -127,7 +127,9 @@ export function createAuroraSilkRenderer(): VisualizerRenderer {
           for (let i = 3; i < nodeCount - 3; i += 4) {
             if (ys[i] < ys[i - 1] && ys[i] < ys[i + 1]) {
               const sparkle = Math.min(1, frame.treble * 1.35);
-              ctx.fillStyle = `rgba(255, 255, 255, ${(0.35 * sparkle).toFixed(3)})`;
+              ctx.fillStyle = isLightMode
+                ? `rgba(17, 24, 21, ${(0.3 * sparkle).toFixed(3)})`
+                : `rgba(255, 255, 255, ${(0.35 * sparkle).toFixed(3)})`;
               ctx.beginPath();
               ctx.arc(xs[i], ys[i], 1.6 + sparkle * 1.4, 0, Math.PI * 2);
               ctx.fill();
@@ -153,7 +155,7 @@ export function createLiquidWaveRenderer(): VisualizerRenderer {
 
   return {
     render(rc: VisualizerRenderContext) {
-      const { ctx, width: w, height: h, time, frame, palette, variant, isPlaying } = rc;
+      const { ctx, width: w, height: h, time, frame, palette, variant, isPlaying, isLightMode } = rc;
       const isCompact = variant === 'compact';
       const wave = frame.waveform;
       const count = Math.min(maxPts, isCompact ? 64 : wave.length);
@@ -163,7 +165,7 @@ export function createLiquidWaveRenderer(): VisualizerRenderer {
 
       // Subtle frosted studio graticule / baseline
       if (!isCompact) {
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+        ctx.strokeStyle = isLightMode ? 'rgba(17, 24, 21, 0.14)' : 'rgba(255, 255, 255, 0.08)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(0, midY);
@@ -171,7 +173,7 @@ export function createLiquidWaveRenderer(): VisualizerRenderer {
         ctx.stroke();
 
         if (variant === 'stage') {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+          ctx.fillStyle = isLightMode ? 'rgba(17, 24, 21, 0.2)' : 'rgba(255, 255, 255, 0.12)';
           const ticks = 16;
           for (let i = 1; i < ticks; i++) {
             const tx = (i / ticks) * w;
@@ -195,7 +197,7 @@ export function createLiquidWaveRenderer(): VisualizerRenderer {
       }
 
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalCompositeOperation = isLightMode ? 'source-over' : 'lighter';
 
       // Chromatic separation layers (back -> front)
       const threads = isCompact
@@ -246,7 +248,14 @@ export function createLiquidWaveRenderer(): VisualizerRenderer {
         const lineGrad = ctx.createLinearGradient(0, 0, w, 0);
         lineGrad.addColorStop(0, samplePaletteColor(palette, 0, 0.08, hueShift));
         lineGrad.addColorStop(0.18, samplePaletteColor(palette, th.colorT, th.alpha, hueShift));
-        lineGrad.addColorStop(0.5, tIdx === threads.length - 1 ? 'rgba(255,255,255,0.92)' : samplePaletteColor(palette, (th.colorT + 0.35) % 1, th.alpha, hueShift));
+        lineGrad.addColorStop(
+          0.5,
+          tIdx === threads.length - 1
+            ? isLightMode
+              ? samplePaletteColor(palette, 0.48, 0.96, hueShift)
+              : 'rgba(255,255,255,0.92)'
+            : samplePaletteColor(palette, (th.colorT + 0.35) % 1, th.alpha, hueShift),
+        );
         lineGrad.addColorStop(0.82, samplePaletteColor(palette, 1 - th.colorT * 0.4, th.alpha, hueShift));
         lineGrad.addColorStop(1, samplePaletteColor(palette, 1, 0.08, hueShift));
 

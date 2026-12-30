@@ -57,7 +57,7 @@ export function Titlebar() {
     }
     const update = () => {
       if (sleepTimer.mode === 'end_of_track') {
-        setSleepRemaining('1 Track');
+        setSleepRemaining(t.sleep.oneTrackBadge);
       } else if (sleepTimer.endsAtMs) {
         const sec = Math.max(0, Math.ceil((sleepTimer.endsAtMs - Date.now()) / 1000));
         setSleepRemaining(formatTime(sec));
@@ -66,7 +66,7 @@ export function Titlebar() {
     update();
     const id = setInterval(update, 1000);
     return () => clearInterval(id);
-  }, [sleepTimer]);
+  }, [sleepTimer, t.sleep.oneTrackBadge]);
 
   const cycleTheme = () => {
     const idx = STUDIO_THEMES.findIndex((x) => x.id === theme);

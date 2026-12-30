@@ -36,6 +36,7 @@ export interface ResolvedVisualizerPalette {
   rgb3: [number, number, number];
   isRainbow: boolean;
   isMono: boolean;
+  isLightMode: boolean;
 }
 
 export const DEFAULT_VISUALIZER_SETTINGS: VisualizerSettings = {
@@ -236,13 +237,29 @@ export function parseRgbTriplet(triplet: string, fallback: [number, number, numb
   ];
 }
 
+function deepenForLightCanvas(rgb: [number, number, number]): [number, number, number] {
+  // Keep vivid hue while lowering excessive brightness so bars/waves stay crisp on #F6F7F5
+  const luma = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+  if (luma <= 0.56) return rgb;
+  const factor = 0.52 / Math.max(0.56, luma);
+  return [
+    Math.round(rgb[0] * factor),
+    Math.round(rgb[1] * factor),
+    Math.round(rgb[2] * factor),
+  ];
+}
+
 export function resolveVisualizerPalette(
   scheme: VisualizerColorScheme,
   themeColors: [string, string, string],
   adaptiveColors: [string, string, string] | null,
+  isLightMode = false,
 ): ResolvedVisualizerPalette {
   let triplets: [string, string, string];
-  if (scheme === 'adaptive' && adaptiveColors) {
+  if (scheme === 'mono' && isLightMode) {
+    // High-contrast ink slate palette for Crystal Mono on Warm Porcelain Light canvas
+    triplets = ['30 41 59', '51 65 85', '100 116 139'];
+  } else if (scheme === 'adaptive' && adaptiveColors) {
     triplets = adaptiveColors;
   } else if (scheme === 'theme' || scheme === 'adaptive') {
     triplets = themeColors;
@@ -251,9 +268,15 @@ export function resolveVisualizerPalette(
     triplets = def?.fixedColors ?? themeColors;
   }
 
-  const rgb1 = parseRgbTriplet(triplets[0], [45, 212, 191]);
-  const rgb2 = parseRgbTriplet(triplets[1], [56, 189, 248]);
-  const rgb3 = parseRgbTriplet(triplets[2], [129, 140, 248]);
+  let rgb1 = parseRgbTriplet(triplets[0], [45, 212, 191]);
+  let rgb2 = parseRgbTriplet(triplets[1], [56, 189, 248]);
+  let rgb3 = parseRgbTriplet(triplets[2], [129, 140, 248]);
+
+  if (isLightMode && scheme !== 'mono') {
+    rgb1 = deepenForLightCanvas(rgb1);
+    rgb2 = deepenForLightCanvas(rgb2);
+    rgb3 = deepenForLightCanvas(rgb3);
+  }
 
   return {
     scheme,
@@ -265,12 +288,13 @@ export function resolveVisualizerPalette(
     rgb3,
     isRainbow: scheme === 'rainbow',
     isMono: scheme === 'mono',
+    isLightMode,
   };
 }
 
 /**
  * Computes an interpolated RGB string (`rgb(r g b / alpha)`) along the active palette
- * for normalized position `t` in [0, 1]. Supports Rainbow HSL mode seamlessly.
+ * for normalized position `t` in [0, 1]. Supports Rainbow HSL mode seamlessly in Dark & Light modes.
  */
 export function samplePaletteColor(
   palette: ResolvedVisualizerPalette,
@@ -281,7 +305,9 @@ export function samplePaletteColor(
   const clamped = Math.max(0, Math.min(1, t));
   if (palette.isRainbow) {
     const hue = (185 + clamped * 235 + hueShift) % 360;
-    return `hsla(${hue.toFixed(1)}, 92%, 64%, ${alpha.toFixed(3)})`;
+    const sat = palette.isLightMode ? 78 : 92;
+    const lit = palette.isLightMode ? 42 : 64;
+    return `hsla(${hue.toFixed(1)}, ${sat}%, ${lit}%, ${alpha.toFixed(3)})`;
   }
   const [a, b, localT] =
     clamped < 0.5

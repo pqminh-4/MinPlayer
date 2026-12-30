@@ -19,7 +19,7 @@ function sampleBand(bands: Float32Array, normPos: number): number {
 export function createPrismBarsRenderer(): VisualizerRenderer {
   return {
     render(rc: VisualizerRenderContext) {
-      const { ctx, width: w, height: h, frame, palette, variant, time } = rc;
+      const { ctx, width: w, height: h, frame, palette, variant, time, isLightMode } = rc;
       const isCompact = variant === 'compact';
       const barCount = isCompact ? 34 : variant === 'stage' ? 64 : 48;
       const gap = isCompact ? 2.5 : variant === 'stage' ? 4.5 : 3.5;
@@ -48,7 +48,7 @@ export function createPrismBarsRenderer(): VisualizerRenderer {
 
       // Pass 1: Soft additive bloom behind energetic bars
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalCompositeOperation = isLightMode ? 'source-over' : 'lighter';
       for (let i = 0; i < barCount; i++) {
         const ratio = barCount > 1 ? i / (barCount - 1) : 0;
         const val = sampleBand(frame.bands, ratio);
@@ -88,7 +88,9 @@ export function createPrismBarsRenderer(): VisualizerRenderer {
 
         // Frosted glass specular glint on top of active bars
         if (!isCompact && barH > 10) {
-          ctx.fillStyle = `rgba(255, 255, 255, ${(0.22 + val * 0.45).toFixed(3)})`;
+          ctx.fillStyle = isLightMode
+            ? `rgba(17, 24, 21, ${(0.12 + val * 0.22).toFixed(3)})`
+            : `rgba(255, 255, 255, ${(0.22 + val * 0.45).toFixed(3)})`;
           ctx.beginPath();
           ctx.roundRect(x + 0.5, y + 0.5, Math.max(1, barW - 1), Math.min(3, barH * 0.16), radius);
           ctx.fill();
@@ -98,7 +100,9 @@ export function createPrismBarsRenderer(): VisualizerRenderer {
         if (!isCompact && peakVal > 0.04) {
           const peakY = Math.max(2, horizonY - peakVal * maxBarH - 4.5);
           ctx.fillStyle = palette.isMono
-            ? `rgba(255, 255, 255, ${(0.55 + peakVal * 0.42).toFixed(3)})`
+            ? isLightMode
+              ? `rgba(17, 24, 21, ${(0.65 + peakVal * 0.35).toFixed(3)})`
+              : `rgba(255, 255, 255, ${(0.55 + peakVal * 0.42).toFixed(3)})`
             : samplePaletteColor(palette, ratio, 0.65 + peakVal * 0.35, hueShift);
           ctx.beginPath();
           ctx.roundRect(x, peakY, barW, 2.4, 2);
@@ -157,7 +161,7 @@ export function createMirrorPulseRenderer(): VisualizerRenderer {
       for (const s of sparks) s.active = false;
     },
     render(rc: VisualizerRenderContext) {
-      const { ctx, width: w, height: h, dt, time, frame, palette, variant, isPlaying, reducedMotion } = rc;
+      const { ctx, width: w, height: h, dt, time, frame, palette, variant, isPlaying, reducedMotion, isLightMode } = rc;
       const isCompact = variant === 'compact';
       const halfCount = isCompact ? 18 : variant === 'stage' ? 36 : 26;
       const totalBars = halfCount * 2;
@@ -211,7 +215,7 @@ export function createMirrorPulseRenderer(): VisualizerRenderer {
 
       // Draw symmetric pairs from center outward
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalCompositeOperation = isLightMode ? 'source-over' : 'lighter';
       for (let i = 0; i < halfCount; i++) {
         const normDist = halfCount > 1 ? i / (halfCount - 1) : 0;
         // Center = bass (0), outer = treble (0.92), slightly contoured by envelope
@@ -237,7 +241,14 @@ export function createMirrorPulseRenderer(): VisualizerRenderer {
           // Crisp symmetric capsule gradient (bright center -> vivid tips)
           const capGrad = ctx.createLinearGradient(0, y, 0, y + fullH);
           capGrad.addColorStop(0, samplePaletteColor(palette, normDist, 0.95, hueShift));
-          capGrad.addColorStop(0.5, palette.isMono ? 'rgba(255,255,255,0.92)' : samplePaletteColor(palette, normDist * 0.5, 0.88, hueShift));
+          capGrad.addColorStop(
+            0.5,
+            palette.isMono
+              ? isLightMode
+                ? 'rgba(17,24,21,0.9)'
+                : 'rgba(255,255,255,0.92)'
+              : samplePaletteColor(palette, normDist * 0.5, 0.88, hueShift),
+          );
           capGrad.addColorStop(1, samplePaletteColor(palette, normDist, 0.95, hueShift));
 
           ctx.fillStyle = capGrad;
@@ -282,7 +293,7 @@ export function createMirrorPulseRenderer(): VisualizerRenderer {
 export function createLedMatrixRenderer(): VisualizerRenderer {
   return {
     render(rc: VisualizerRenderContext) {
-      const { ctx, width: w, height: h, frame, palette, variant, time } = rc;
+      const { ctx, width: w, height: h, frame, palette, variant, time, isLightMode } = rc;
       const isCompact = variant === 'compact';
       const cols = isCompact ? 26 : variant === 'stage' ? 44 : 32;
       const rows = isCompact ? 7 : variant === 'stage' ? 16 : 12;
@@ -321,7 +332,9 @@ export function createLedMatrixRenderer(): VisualizerRenderer {
               ctx.fillStyle =
                 r === 0
                   ? samplePaletteColor(palette, palette.isRainbow ? colRatio : 1, 0.22, hueShift)
-                  : 'rgba(255, 255, 255, 0.036)';
+                  : isLightMode
+                    ? 'rgba(17, 24, 21, 0.065)'
+                    : 'rgba(255, 255, 255, 0.036)';
               ctx.beginPath();
               ctx.roundRect(x, y, cellW, cellH, 1.8);
               ctx.fill();
@@ -335,13 +348,15 @@ export function createLedMatrixRenderer(): VisualizerRenderer {
 
           if (isPeak) {
             ctx.fillStyle = palette.isMono
-              ? 'rgba(255, 255, 255, 0.96)'
+              ? isLightMode
+                ? 'rgba(17, 24, 21, 0.92)'
+                : 'rgba(255, 255, 255, 0.96)'
               : samplePaletteColor(palette, colorPos, 0.98, hueShift);
             ctx.beginPath();
             ctx.roundRect(x, y, cellW, cellH, 2);
             ctx.fill();
-            // Subtle white filament across peak brick
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+            // Subtle highlight filament across peak brick
+            ctx.fillStyle = isLightMode ? 'rgba(255, 255, 255, 0.42)' : 'rgba(255, 255, 255, 0.55)';
             ctx.fillRect(x + 1, y + 0.5, Math.max(1, cellW - 2), Math.max(1, cellH * 0.35));
           } else {
             const alpha = 0.62 + rowRatio * 0.36;
@@ -351,7 +366,7 @@ export function createLedMatrixRenderer(): VisualizerRenderer {
             ctx.fill();
 
             if (!isCompact && isHotTop) {
-              ctx.fillStyle = 'rgba(255, 255, 255, 0.34)';
+              ctx.fillStyle = isLightMode ? 'rgba(17, 24, 21, 0.14)' : 'rgba(255, 255, 255, 0.34)';
               ctx.beginPath();
               ctx.roundRect(x, y, cellW, cellH, 1.8);
               ctx.fill();

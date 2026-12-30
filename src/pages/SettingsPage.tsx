@@ -4,10 +4,13 @@ import {
   CheckCircle2,
   Cpu,
   FlaskConical,
+  FolderOpen,
   FolderPlus,
   Globe,
+  HardDrive,
   Keyboard,
   Loader2,
+  Mic2,
   Palette,
   RefreshCw,
   RotateCcw,
@@ -21,10 +24,12 @@ import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUpdaterStore } from '@/store/useUpdaterStore';
 import { STUDIO_THEMES } from '@/styles/themes';
-import { DEFAULT_GLOBAL_SHORTCUTS, tauriApi } from '@/lib/tauri';
+import { DEFAULT_GLOBAL_SHORTCUTS, tauriApi, type CacheStats } from '@/lib/tauri';
+import { formatFileSize } from '@/lib/format';
 import { getTranslations } from '@/i18n/translations';
 import { GITHUB_REPO_SLUG, normalizeVersion } from '@/lib/updaterUtils';
 import { BrandLogo } from '@/components/common/BrandLogo';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { VisualizerModeIcon } from '@/components/player/VisualizerPicker';
 import { VISUALIZER_PALETTES, VISUALIZER_STYLES } from '@/lib/visualizer/presets';
 import type { GlobalShortcutsConfig } from '@/types/media';
@@ -91,6 +96,8 @@ export function SettingsPage() {
     setLowSpec,
     minimizeToTray,
     setMinimizeToTray,
+    onlineLyricsEnabled,
+    setOnlineLyricsEnabled,
     tmdbApiKey,
     setTmdbApiKey,
     ffmpegPath,
@@ -133,7 +140,16 @@ export function SettingsPage() {
   });
   const [recordingField, setRecordingField] = useState<GlobalShortcutField | null>(null);
   const [savingShortcuts, setSavingShortcuts] = useState(false);
+  const [pendingRemoveFolderId, setPendingRemoveFolderId] = useState<string | null>(null);
+  const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
   const locale = language === 'vi' ? 'vi-VN' : 'en-US';
+
+  const formatFolderKind = (kind: string) => {
+    if (kind === 'music') return t.common.folderKindMusic;
+    if (kind === 'video') return t.common.folderKindVideo;
+    return t.common.folderKindMixed;
+  };
 
   const shortcutsDirty =
     globalShortcuts.playPause !== savedShortcuts.playPause ||
@@ -156,6 +172,12 @@ export function SettingsPage() {
       setGlobalShortcuts(cfg);
       setSavedShortcuts(cfg);
     });
+    void tauriApi
+      .getCacheStats()
+      .then((stats) => {
+        if (active) setCacheStats(stats);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -225,8 +247,14 @@ export function SettingsPage() {
     }
   };
 
-  const handleRemoveFolder = async (id: string) => {
-    if (!window.confirm(t.common.confirmRemoveFolder)) return;
+  const handleRemoveFolder = (id: string) => {
+    setPendingRemoveFolderId(id);
+  };
+
+  const confirmRemoveFolder = async () => {
+    if (!pendingRemoveFolderId) return;
+    const id = pendingRemoveFolderId;
+    setPendingRemoveFolderId(null);
     try {
       await removeFolder(id);
       showToast(t.common.folderRemoved, 'info');
@@ -235,17 +263,52 @@ export function SettingsPage() {
     }
   };
 
-  const handleSaveFfmpeg = async () => {
+  const handleSaveFfmpeg = async (overridePath?: string) => {
+    const nextPath = overridePath !== undefined ? overridePath : localFfmpeg;
+    const wasAvailable = Boolean(serverInfo?.ffmpegAvailable);
     try {
-      const updated = await tauriApi.updateFfmpegPath(localFfmpeg);
+      const updated = await tauriApi.updateFfmpegPath(nextPath);
       setServerInfo(updated);
-      setFfmpegPath(localFfmpeg);
-      showToast(
-        updated.ffmpegAvailable ? t.settings.ffmpegConnected : t.settings.ffmpegNotFoundAtPath,
-        updated.ffmpegAvailable ? 'success' : 'error',
-      );
+      setFfmpegPath(nextPath);
+      if (updated.ffmpegAvailable && !wasAvailable && folders.length > 0) {
+        showToast(t.settings.ffmpegRescanPrompt, 'success');
+        void rescanAll(true).catch(() => {});
+      } else {
+        showToast(
+          updated.ffmpegAvailable ? t.settings.ffmpegConnected : t.settings.ffmpegNotFoundAtPath,
+          updated.ffmpegAvailable ? 'success' : 'error',
+        );
+      }
     } catch (e) {
       showToast(String(e), 'error');
+    }
+  };
+
+  const handleBrowseFfmpeg = async () => {
+    const picked = await tauriApi.pickFfmpegExe();
+    if (!picked) return;
+    setLocalFfmpeg(picked);
+    await handleSaveFfmpeg(picked);
+  };
+
+  const handleClearCache = async () => {
+    setClearingCache(true);
+    try {
+      const freedBytes = await tauriApi.clearMediaCache();
+      const fresh = await tauriApi.getCacheStats();
+      setCacheStats(fresh);
+      if (freedBytes <= 0) {
+        showToast(t.settings.cacheEmpty, 'info');
+      } else {
+        showToast(
+          `${t.settings.cacheClearedToast} (${formatFileSize(freedBytes)})`,
+          'success',
+        );
+      }
+    } catch (e) {
+      showToast(String(e), 'error');
+    } finally {
+      setClearingCache(false);
     }
   };
 
@@ -497,10 +560,12 @@ export function SettingsPage() {
               >
                 <div className="min-w-0">
                   <div className="truncate font-medium text-[var(--text-primary)]">{f.path}</div>
-                  <div className="text-[10px] text-[var(--text-muted)] uppercase">{f.kind}</div>
+                  <div className="text-[10px] text-[var(--text-muted)]">
+                    {formatFolderKind(f.kind)}
+                  </div>
                 </div>
                 <button
-                  onClick={() => void handleRemoveFolder(f.id)}
+                  onClick={() => handleRemoveFolder(f.id)}
                   className="rounded-md p-1.5 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                   title={t.settings.removeFolder}
                 >
@@ -534,7 +599,8 @@ export function SettingsPage() {
                 : t.settings.ffmpegNotFound}
             </div>
             <div className="text-[11px] text-[var(--text-muted)]">
-              {t.settings.hwAccel}: {serverInfo?.hwEncoder || t.settings.swFallback} · Local Engine:{' '}
+              {t.settings.hwAccel}: {serverInfo?.hwEncoder || t.settings.swFallback} ·{' '}
+              {t.settings.localEngineLabel}:{' '}
               <span className="font-mono-num text-[var(--text-secondary)]">
                 {serverInfo?.baseUrl || 'Preview'}
               </span>
@@ -547,13 +613,22 @@ export function SettingsPage() {
             <label className="mb-1.5 block text-xs text-[var(--text-secondary)]">
               {t.settings.ffmpegCustomPathLabel}
             </label>
-            <div className="flex gap-2">
+            <div className="flex gap-1.5">
               <input
                 value={localFfmpeg}
                 onChange={(e) => setLocalFfmpeg(e.target.value)}
                 placeholder="C:\ffmpeg\bin\ffmpeg.exe"
                 className="studio-input h-8 min-w-0 flex-1 rounded-lg px-2.5 text-xs"
               />
+              <button
+                type="button"
+                onClick={() => void handleBrowseFfmpeg()}
+                title={t.settings.ffmpegBrowse}
+                className="studio-btn-secondary flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs"
+              >
+                <FolderOpen size={13} />
+                <span className="hidden sm:inline">{t.settings.ffmpegBrowse}</span>
+              </button>
               <button
                 onClick={() => void handleSaveFfmpeg()}
                 className="studio-btn-secondary h-8 rounded-lg px-3 text-xs"
@@ -601,6 +676,50 @@ export function SettingsPage() {
             onChange={(e) => setCrossfadeSeconds(parseInt(e.target.value, 10))}
             className="studio-slider w-full max-w-md"
           />
+        </div>
+
+        {/* Online LRCLIB Toggle & Media Cache */}
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+          <label className="flex cursor-pointer items-start justify-between gap-3 px-4 py-3 text-xs">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                <Mic2 size={13} className="shrink-0 text-[var(--accent)]" />
+                <span>{t.settings.onlineLyricsToggle}</span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                {t.settings.onlineLyricsHint}
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={onlineLyricsEnabled}
+              onChange={(e) => setOnlineLyricsEnabled(e.target.checked)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--accent-solid)]"
+            />
+          </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                <HardDrive size={13} className="shrink-0 text-[var(--text-muted)]" />
+                <span>{t.settings.cacheSection}</span>
+              </div>
+              <div className="font-mono-num mt-0.5 text-[11px] text-[var(--text-muted)]">
+                {cacheStats
+                  ? `${cacheStats.fileCount} ${t.settings.cacheFilesCount} · ${formatFileSize(cacheStats.totalBytes)}`
+                  : '—'}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={clearingCache}
+              onClick={() => void handleClearCache()}
+              className="studio-btn-secondary flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs disabled:opacity-45"
+            >
+              {clearingCache ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}
+              {t.settings.cacheClearBtn}
+            </button>
+          </div>
         </div>
       </section>
 
@@ -783,6 +902,7 @@ export function SettingsPage() {
               ['Space', t.settings.shortcuts.playPause],
               ['Ctrl + K', t.settings.shortcuts.commandPalette],
               ['← / →', t.settings.shortcuts.seek],
+              ['↑ / ↓', t.settings.shortcuts.volumeCinema],
               ['M', t.settings.shortcuts.mute],
               ['F', t.settings.shortcuts.fullscreen],
               ['A', t.settings.shortcuts.audioTrack],
@@ -805,6 +925,17 @@ export function SettingsPage() {
           </div>
         </div>
       </section>
+
+      <ConfirmDialog
+        open={Boolean(pendingRemoveFolderId)}
+        title={t.common.removeFolderTitle}
+        message={t.common.confirmRemoveFolder}
+        confirmLabel={t.common.confirm}
+        cancelLabel={t.cinema.cancel}
+        danger
+        onConfirm={() => void confirmRemoveFolder()}
+        onCancel={() => setPendingRemoveFolderId(null)}
+      />
     </div>
   );
 }

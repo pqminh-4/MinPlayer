@@ -60,7 +60,7 @@ export function createNebulaParticlesRenderer(): VisualizerRenderer {
       for (const p of pool) respawnParticle(p, true);
     },
     render(rc: VisualizerRenderContext) {
-      const { ctx, width: w, height: h, dt, time, frame, palette, variant, isPlaying, reducedMotion } = rc;
+      const { ctx, width: w, height: h, dt, time, frame, palette, variant, isPlaying, reducedMotion, isLightMode } = rc;
       const isCompact = variant === 'compact';
       const activeCount = isCompact ? 46 : variant === 'stage' ? MAX_PARTICLES : 86;
       const cx = w * 0.5;
@@ -94,7 +94,7 @@ export function createNebulaParticlesRenderer(): VisualizerRenderer {
       const sinS = Math.sin(swirl);
 
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalCompositeOperation = isLightMode ? 'source-over' : 'lighter';
       ctx.lineCap = 'round';
 
       let visibleBrightCount = 0;
@@ -158,7 +158,9 @@ export function createNebulaParticlesRenderer(): VisualizerRenderer {
         // Crisp star core
         ctx.fillStyle =
           depthFactor > 0.72 && frame.treble > 0.28
-            ? `rgba(255, 255, 255, ${alpha.toFixed(3)})`
+            ? isLightMode
+              ? `rgba(20, 25, 23, ${alpha.toFixed(3)})`
+              : `rgba(255, 255, 255, ${alpha.toFixed(3)})`
             : samplePaletteColor(palette, p.colorT, alpha, hueShift);
         ctx.beginPath();
         ctx.arc(sx, sy, r, 0, Math.PI * 2);
@@ -167,7 +169,9 @@ export function createNebulaParticlesRenderer(): VisualizerRenderer {
         // Treble 4-point star glint on closest bright stars
         if (!isCompact && depthFactor > 0.78 && frame.treble > 0.3 && i % 4 === 0) {
           const flare = r * (2.4 + frame.treble * 2.6);
-          ctx.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.45).toFixed(3)})`;
+          ctx.strokeStyle = isLightMode
+            ? `rgba(20, 25, 23, ${(alpha * 0.42).toFixed(3)})`
+            : `rgba(255, 255, 255, ${(alpha * 0.45).toFixed(3)})`;
           ctx.lineWidth = 0.8;
           ctx.beginPath();
           ctx.moveTo(sx - flare, sy);

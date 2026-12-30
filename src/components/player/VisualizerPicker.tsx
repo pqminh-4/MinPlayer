@@ -271,7 +271,7 @@ export function VisualizerPicker({
                     <VisualizerModeIcon mode={style.id} className="h-4 w-6" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-[11px] font-medium leading-tight">
+                    <div className="truncate text-[11px] font-medium leading-snug">
                       {language === 'vi' ? style.nameVi : style.nameEn}
                     </div>
                     <div className="mt-0.5 truncate text-[10px] text-[var(--text-muted)]">

@@ -19,6 +19,7 @@ export interface VisualizerRenderContext {
    */
   innerDiscRatio?: number;
   reducedMotion?: boolean;
+  isLightMode?: boolean;
 }
 
 export interface VisualizerRenderer {

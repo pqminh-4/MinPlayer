@@ -29,6 +29,9 @@ import { getTranslations } from '@/i18n/translations';
 
 export function FloatingDock() {
   const [visPickerOpen, setVisPickerOpen] = useState(false);
+  const [scrubSec, setScrubSec] = useState<number | null>(null);
+  const isScrubbingRef = useRef(false);
+  const scrubValRef = useRef(0);
   const visBtnRef = useRef<HTMLButtonElement>(null);
 
   const {
@@ -73,7 +76,23 @@ export function FloatingDock() {
     ? items.find((i) => i.id === currentItem.id) ?? currentItem
     : null;
   const isVideo = liveItem ? isVideoLikeItem(liveItem) : false;
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const displayTime = scrubSec ?? currentTime;
+  const progressPct = duration > 0 ? Math.min(100, (displayTime / duration) * 100) : 0;
+
+  const startScrub = () => {
+    isScrubbingRef.current = true;
+    scrubValRef.current = currentTime;
+    const commit = () => {
+      if (!isScrubbingRef.current) return;
+      isScrubbingRef.current = false;
+      seek(scrubValRef.current);
+      setScrubSec(null);
+      window.removeEventListener('pointerup', commit);
+      window.removeEventListener('pointercancel', commit);
+    };
+    window.addEventListener('pointerup', commit, { once: true });
+    window.addEventListener('pointercancel', commit, { once: true });
+  };
 
   const activeStyleMeta = getVisualizerStyleMeta(visualizerMode);
   const activeStyleLabel = activeStyleMeta
@@ -90,7 +109,7 @@ export function FloatingDock() {
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 px-3.5 pb-3">
-      <div className="studio-floating pointer-events-auto relative mx-auto flex h-[70px] max-w-[1440px] items-center justify-between gap-4 rounded-xl px-3.5">
+      <div className="studio-floating pointer-events-auto relative mx-auto flex h-[70px] max-w-[1440px] items-center justify-between gap-2.5 rounded-xl px-3 lg:gap-4 lg:px-3.5">
         {/* Whisper-subtle compact visualizer strip when playing */}
         {liveItem && visualizerMode !== 'off' && !lowSpec && (
           <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-xl">
@@ -110,7 +129,7 @@ export function FloatingDock() {
         )}
 
         {/* Left: Track Artwork & Metadata */}
-        <div className="relative z-10 flex w-[28%] min-w-[200px] items-center gap-3">
+        <div className="relative z-10 flex w-[26%] min-w-[165px] items-center gap-2.5 lg:w-[28%] lg:min-w-[200px] lg:gap-3">
           {liveItem ? (
             <>
               <button
@@ -140,7 +159,7 @@ export function FloatingDock() {
                 <p className="truncate text-xs text-[var(--text-secondary)]">
                   {liveItem.artist ||
                     liveItem.seriesName ||
-                    (liveItem.mediaType === 'stream' ? 'Online Stream' : 'MinPlayer')}
+                    (liveItem.mediaType === 'stream' ? t.player.onlineStream : 'MinPlayer')}
                 </p>
               </div>
               <button
@@ -225,7 +244,7 @@ export function FloatingDock() {
 
           <div className="flex w-full max-w-xl items-center gap-2.5">
             <span className="font-mono-num w-10 text-right text-[11px] text-[var(--text-muted)]">
-              {formatTime(currentTime)}
+              {formatTime(displayTime)}
             </span>
             <div className="relative flex flex-1 items-center">
               <div className="pointer-events-none absolute inset-x-0 h-[4px] overflow-hidden rounded-full bg-[var(--border-strong)]">
@@ -251,9 +270,18 @@ export function FloatingDock() {
                 min={0}
                 max={duration || 1}
                 step={0.1}
-                value={Math.min(duration || 1, currentTime)}
+                value={Math.min(duration || 1, displayTime)}
                 disabled={!liveItem || duration <= 0}
-                onChange={(e) => seek(parseFloat(e.target.value))}
+                onPointerDown={startScrub}
+                onChange={(e) => {
+                  const val = parseFloat(e.target.value);
+                  if (isScrubbingRef.current) {
+                    scrubValRef.current = val;
+                    setScrubSec(val);
+                  } else {
+                    seek(val);
+                  }
+                }}
                 className="studio-slider relative z-10 w-full"
               />
             </div>
@@ -264,7 +292,7 @@ export function FloatingDock() {
         </div>
 
         {/* Right: Lyrics, Visualizer, EQ, Queue & Volume (up to 200%) */}
-        <div className="relative z-10 flex w-[28%] min-w-[210px] items-center justify-end gap-1">
+        <div className="relative z-10 flex w-auto min-w-[175px] items-center justify-end gap-0.5 lg:w-[28%] lg:min-w-[210px] lg:gap-1">
           {liveItem && !isVideo && (
             <button
               onClick={() => setNowPlayingOpen(!nowPlayingOpen)}
@@ -336,11 +364,11 @@ export function FloatingDock() {
               step={0.02}
               value={muted ? 0 : volume}
               onChange={(e) => setVolume(parseFloat(e.target.value))}
-              className="studio-slider w-20"
+              className="studio-slider w-16 lg:w-20"
               title={`${t.player.volumeTooltip}: ${Math.round((muted ? 0 : volume) * 100)}%`}
             />
             <span
-              className={`font-mono-num w-8 text-right text-[10px] ${
+              className={`font-mono-num hidden w-8 text-right text-[10px] xl:inline ${
                 volume > 1.05 ? 'font-semibold text-[var(--warning)]' : 'text-[var(--text-muted)]'
               }`}
             >

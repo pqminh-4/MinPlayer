@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Clock,
@@ -18,6 +19,7 @@ import { useLibraryStore } from '@/store/useLibraryStore';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUIStore } from '@/store/useUIStore';
 import { ArtworkThumb } from '@/components/common/ArtworkThumb';
+import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { formatMs, isLosslessTrack } from '@/lib/format';
 import {
   DEFAULT_SMART_RULE,
@@ -57,9 +59,18 @@ export function PlaylistsPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [smartName, setSmartName] = useState('');
   const [draftRule, setDraftRule] = useState<SmartPlaylistRule>({ ...DEFAULT_SMART_RULE });
+  const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<Playlist | null>(null);
+  const trackScrollRef = useRef<HTMLDivElement>(null);
 
   const selectedId = selectedPlaylistId;
   const setSelectedId = setSelectedPlaylistId;
+
+  const formatMediaType = (mt: MediaType) =>
+    mt === 'audio'
+      ? t.common.mediaTypeAudio
+      : mt === 'video'
+        ? t.common.mediaTypeVideo
+        : t.common.mediaTypeStream;
 
   useEffect(() => {
     if (!builderOpen) return;
@@ -163,6 +174,13 @@ export function PlaylistsPage() {
     return { title: smartCollections[0].name, isSmart: true, tracks: smartCollections[0].items };
   }, [selectedId, smartCollections, customSmartPlaylists, staticPlaylists, itemMap]);
 
+  const trackVirtualizer = useVirtualizer({
+    count: activeSelection.tracks.length,
+    getScrollElement: () => trackScrollRef.current,
+    estimateSize: () => 56,
+    overscan: 8,
+  });
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newName.trim()) return;
@@ -212,17 +230,23 @@ export function PlaylistsPage() {
   };
 
   const handleDeletePlaylist = (pl: Playlist) => {
-    if (!window.confirm(t.common.confirmDeletePlaylist)) return;
-    void deletePlaylist(pl.id)
+    setPendingDeletePlaylist(pl);
+  };
+
+  const confirmDeletePlaylist = () => {
+    if (!pendingDeletePlaylist) return;
+    const target = pendingDeletePlaylist;
+    setPendingDeletePlaylist(null);
+    void deletePlaylist(target.id)
       .then(() => {
-        if (selectedId === pl.id) setSelectedId('smart:favorites');
+        if (selectedId === target.id) setSelectedId('smart:favorites');
         showToast(t.common.playlistDeleted, 'info');
       })
       .catch((e) => showToast(String(e), 'error'));
   };
 
   return (
-    <div className="grid h-full grid-cols-1 gap-5 overflow-hidden px-7 pt-6 pb-28 lg:grid-cols-[282px_1fr]">
+    <div className="grid h-full grid-cols-1 gap-5 overflow-hidden px-7 pt-6 pb-28 md:grid-cols-[252px_1fr] lg:grid-cols-[282px_1fr]">
       {/* Left: Smart & Custom Playlist List */}
       <div className="studio-card flex flex-col gap-4 overflow-y-auto rounded-xl p-3.5">
         <form onSubmit={(e) => void handleCreate(e)} className="flex gap-1.5">
@@ -305,13 +329,14 @@ export function PlaylistsPage() {
                   <button
                     onClick={() => openEditSmartBuilder(pl)}
                     title={t.playlists.editSmartRules}
-                    className="rounded p-1 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--accent)]"
+                    className="rounded p-1 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--accent)]"
                   >
                     <SlidersHorizontal size={11} />
                   </button>
                   <button
                     onClick={() => handleDeletePlaylist(pl)}
-                    className="rounded p-1 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--danger)]"
+                    aria-label={t.common.delete}
+                    className="rounded p-1 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--danger)]"
                   >
                     <Trash2 size={12} />
                   </button>
@@ -347,7 +372,8 @@ export function PlaylistsPage() {
                 </span>
                 <button
                   onClick={() => handleDeletePlaylist(pl)}
-                  className="rounded p-1 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:text-[var(--danger)]"
+                  aria-label={t.common.delete}
+                  className="rounded p-1 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-[var(--danger)]"
                 >
                   <Trash2 size={12} />
                 </button>
@@ -407,53 +433,70 @@ export function PlaylistsPage() {
           </div>
         </div>
 
-        <div className="mt-3 flex-1 overflow-y-auto">
+        <div ref={trackScrollRef} className="mt-3 flex-1 overflow-y-auto">
           {activeSelection.tracks.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center text-xs text-[var(--text-muted)]">
               {t.playlists.empty}
             </div>
           ) : (
-            <div className="space-y-0.5">
-              {activeSelection.tracks.map((item, idx) => (
-                <div
-                  key={item.id}
-                  className="group flex items-center gap-3 rounded-lg px-2.5 py-2 hover:bg-[var(--bg-subtle)]"
-                >
-                  <span className="font-mono-num w-6 text-center text-xs text-[var(--text-muted)]">
-                    {idx + 1}
-                  </span>
-                  <button
-                    onClick={() => void playMedia(item, activeSelection.tracks)}
-                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
+            <div
+              className="relative w-full"
+              style={{ height: `${trackVirtualizer.getTotalSize()}px` }}
+            >
+              {trackVirtualizer.getVirtualItems().map((vRow) => {
+                const idx = vRow.index;
+                const item = activeSelection.tracks[idx];
+                if (!item) return null;
+                return (
+                  <div
+                    key={`${item.id}-${idx}`}
+                    style={{
+                      position: 'absolute',
+                      top: 0,
+                      left: 0,
+                      width: '100%',
+                      height: `${vRow.size}px`,
+                      transform: `translateY(${vRow.start}px)`,
+                    }}
+                    className="group flex items-center gap-3 rounded-lg px-2.5 py-1.5 hover:bg-[var(--bg-subtle)]"
                   >
-                    <ArtworkThumb
-                      item={item}
-                      className="h-9 w-9 shrink-0"
-                      iconSize={15}
-                      rounded="rounded-md"
-                    />
-                    <div className="min-w-0">
-                      <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
-                        {item.title}
-                      </div>
-                      <div className="truncate text-xs text-[var(--text-secondary)]">
-                        {item.artist || item.seriesName || item.mediaType}
-                      </div>
-                    </div>
-                  </button>
-                  <span className="font-mono-num text-xs text-[var(--text-muted)]">
-                    {formatMs(item.durationMs)}
-                  </span>
-                  {!activeSelection.isSmart && activeSelection.playlistId && (
+                    <span className="font-mono-num w-6 text-center text-xs text-[var(--text-muted)]">
+                      {idx + 1}
+                    </span>
                     <button
-                      onClick={() => void removeFromPlaylist(activeSelection.playlistId!, item.id)}
-                      className="rounded-md p-1.5 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--danger)]"
+                      onClick={() => void playMedia(item, activeSelection.tracks)}
+                      className="flex min-w-0 flex-1 items-center gap-3 text-left"
                     >
-                      <Trash2 size={13} />
+                      <ArtworkThumb
+                        item={item}
+                        className="h-9 w-9 shrink-0"
+                        iconSize={15}
+                        rounded="rounded-md"
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                          {item.title}
+                        </div>
+                        <div className="truncate text-xs text-[var(--text-secondary)]">
+                          {item.artist || item.seriesName || formatMediaType(item.mediaType)}
+                        </div>
+                      </div>
                     </button>
-                  )}
-                </div>
-              ))}
+                    <span className="font-mono-num text-xs text-[var(--text-muted)]">
+                      {formatMs(item.durationMs)}
+                    </span>
+                    {!activeSelection.isSmart && activeSelection.playlistId && (
+                      <button
+                        onClick={() => void removeFromPlaylist(activeSelection.playlistId!, item.id)}
+                        aria-label={t.common.delete}
+                        className="rounded-md p-1.5 text-[var(--text-muted)] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-[var(--bg-subtle-hover)] hover:text-[var(--danger)]"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -729,6 +772,20 @@ export function PlaylistsPage() {
           </motion.div>
         )}
       </AnimatePresence>
+      <ConfirmDialog
+        open={Boolean(pendingDeletePlaylist)}
+        title={t.common.deletePlaylistTitle}
+        message={
+          pendingDeletePlaylist
+            ? `${t.common.confirmDeletePlaylist} (${pendingDeletePlaylist.name})`
+            : t.common.confirmDeletePlaylist
+        }
+        confirmLabel={t.common.delete}
+        cancelLabel={t.cinema.cancel}
+        danger
+        onConfirm={confirmDeletePlaylist}
+        onCancel={() => setPendingDeletePlaylist(null)}
+      />
     </div>
   );
 }

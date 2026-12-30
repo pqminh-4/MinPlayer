@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import {
   BarChart3,
   Film,
@@ -23,9 +24,28 @@ export function Sidebar() {
   const { items, playlists, scanProgress } = useLibraryStore();
   const t = getTranslations(language);
 
-  const audioCount = items.filter((i) => i.mediaType === 'audio').length;
-  const videoCount = items.filter((i) => i.mediaType === 'video').length;
-  const streamCount = items.filter((i) => i.mediaType === 'stream').length;
+  const { audioCount, videoCount, streamCount } = useMemo(() => {
+    let audio = 0;
+    let video = 0;
+    let stream = 0;
+    for (const item of items) {
+      if (item.mediaType === 'audio') audio += 1;
+      else if (item.mediaType === 'video') video += 1;
+      else if (item.mediaType === 'stream') stream += 1;
+    }
+    return { audioCount: audio, videoCount: video, streamCount: stream };
+  }, [items]);
+
+  const sidebarPlaylists = useMemo(
+    () =>
+      playlists.slice(0, 10).map((pl) => ({
+        pl,
+        count: pl.isSmart
+          ? evaluateSmartPlaylist(pl.smartRule, items).length
+          : pl.itemIds.length,
+      })),
+    [playlists, items],
+  );
 
   const libraryNav: {
     id: NavSection;
@@ -141,28 +161,23 @@ export function Sidebar() {
             {t.playlists.userSection}
           </div>
           <div className="flex flex-col gap-0.5">
-            {playlists.slice(0, 10).map((pl) => {
-              const count = pl.isSmart
-                ? evaluateSmartPlaylist(pl.smartRule, items).length
-                : pl.itemIds.length;
-              return (
-                <button
-                  key={pl.id}
-                  onClick={() => openPlaylistInPage(pl.id)}
-                  className="flex h-7 items-center justify-between rounded-md px-2.5 text-left text-xs text-[var(--text-secondary)] transition-[color] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5 truncate">
-                    {pl.isSmart && (
-                      <Sparkles size={11} className="shrink-0 text-[var(--tone-teal)]" />
-                    )}
-                    <span className="truncate">{pl.name}</span>
-                  </span>
-                  <span className="font-mono-num ml-2 text-[10px] text-[var(--text-muted)]">
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
+            {sidebarPlaylists.map(({ pl, count }) => (
+              <button
+                key={pl.id}
+                onClick={() => openPlaylistInPage(pl.id)}
+                className="flex h-7 items-center justify-between rounded-md px-2.5 text-left text-xs text-[var(--text-secondary)] transition-[color] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              >
+                <span className="flex min-w-0 items-center gap-1.5 truncate">
+                  {pl.isSmart && (
+                    <Sparkles size={11} className="shrink-0 text-[var(--tone-teal)]" />
+                  )}
+                  <span className="truncate">{pl.name}</span>
+                </span>
+                <span className="font-mono-num ml-2 text-[10px] text-[var(--text-muted)]">
+                  {count}
+                </span>
+              </button>
+            ))}
           </div>
         </div>
       )}

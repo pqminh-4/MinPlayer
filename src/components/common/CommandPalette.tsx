@@ -15,13 +15,14 @@ import {
 } from 'lucide-react';
 import { useUIStore } from '@/store/useUIStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
-import { usePlayerStore } from '@/store/usePlayerStore';
+import { usePlayerStore, isVideoLikeItem } from '@/store/usePlayerStore';
 import { useUpdaterStore } from '@/store/useUpdaterStore';
 import { ArtworkThumb } from './ArtworkThumb';
 import { tauriApi } from '@/lib/tauri';
 import { STUDIO_THEMES } from '@/styles/themes';
 import { VISUALIZER_STYLES } from '@/lib/visualizer/presets';
 import { formatMs } from '@/lib/format';
+import { matchesVietnameseQuery } from '@/lib/textNormalize';
 import { getTranslations } from '@/i18n/translations';
 import type { MediaItem } from '@/types/media';
 
@@ -88,14 +89,13 @@ export function CommandPalette() {
       if (hits.length > 0) {
         setFtsResults(hits);
       } else {
-        const low = trimmed.toLowerCase();
         setFtsResults(
           items
             .filter(
               (i) =>
-                i.title.toLowerCase().includes(low) ||
-                (i.artist || '').toLowerCase().includes(low) ||
-                (i.album || '').toLowerCase().includes(low),
+                matchesVietnameseQuery(i.title, trimmed) ||
+                matchesVietnameseQuery(i.artist || '', trimmed) ||
+                matchesVietnameseQuery(i.album || '', trimmed),
             )
             .slice(0, 12),
         );
@@ -180,7 +180,7 @@ export function CommandPalette() {
           const p = usePlayerStore.getState();
           const next = p.visualizerSettings.stageLayout === 'stage' ? 'split' : 'stage';
           updateVisualizerSettings({ stageLayout: next });
-          if (p.currentItem) {
+          if (p.currentItem && !isVideoLikeItem(p.currentItem)) {
             useUIStore.getState().setNowPlayingOpen(true);
           }
         },
@@ -213,10 +213,10 @@ export function CommandPalette() {
       }),
     ];
 
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
     if (!q) return base.slice(0, 6);
     return base.filter(
-      (c) => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q),
+      (c) => matchesVietnameseQuery(c.label, q) || matchesVietnameseQuery(c.hint, q),
     );
   }, [
     query,

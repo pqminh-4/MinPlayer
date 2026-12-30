@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Upload } from 'lucide-react';
@@ -7,10 +7,6 @@ import { AuroraBackdrop } from '@/components/aurora/AuroraBackdrop';
 import { Titlebar } from '@/components/layout/Titlebar';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { FloatingDock } from '@/components/player/FloatingDock';
-import { EqualizerDrawer } from '@/components/player/EqualizerDrawer';
-import { QueueDrawer } from '@/components/player/QueueDrawer';
-import { NowPlayingOverlay } from '@/components/player/NowPlayingOverlay';
-import { CinemaStage } from '@/components/cinema/CinemaStage';
 import { CommandPalette } from '@/components/common/CommandPalette';
 import { SleepTimerModal } from '@/components/common/SleepTimerModal';
 import { ToastBanner } from '@/components/common/ToastBanner';
@@ -18,12 +14,37 @@ import { UpdateBanner } from '@/components/updater/UpdateBanner';
 import { UpdateModal } from '@/components/updater/UpdateModal';
 
 import { HomePage } from '@/pages/HomePage';
-import { MusicPage } from '@/pages/MusicPage';
-import { CinemaPage } from '@/pages/CinemaPage';
-import { StreamsPage } from '@/pages/StreamsPage';
-import { PlaylistsPage } from '@/pages/PlaylistsPage';
-import { InsightsPage } from '@/pages/InsightsPage';
-import { SettingsPage } from '@/pages/SettingsPage';
+
+const EqualizerDrawer = lazy(() =>
+  import('@/components/player/EqualizerDrawer').then((m) => ({ default: m.EqualizerDrawer })),
+);
+const QueueDrawer = lazy(() =>
+  import('@/components/player/QueueDrawer').then((m) => ({ default: m.QueueDrawer })),
+);
+const NowPlayingOverlay = lazy(() =>
+  import('@/components/player/NowPlayingOverlay').then((m) => ({ default: m.NowPlayingOverlay })),
+);
+const CinemaStage = lazy(() =>
+  import('@/components/cinema/CinemaStage').then((m) => ({ default: m.CinemaStage })),
+);
+const MusicPage = lazy(() =>
+  import('@/pages/MusicPage').then((m) => ({ default: m.MusicPage })),
+);
+const CinemaPage = lazy(() =>
+  import('@/pages/CinemaPage').then((m) => ({ default: m.CinemaPage })),
+);
+const StreamsPage = lazy(() =>
+  import('@/pages/StreamsPage').then((m) => ({ default: m.StreamsPage })),
+);
+const PlaylistsPage = lazy(() =>
+  import('@/pages/PlaylistsPage').then((m) => ({ default: m.PlaylistsPage })),
+);
+const InsightsPage = lazy(() =>
+  import('@/pages/InsightsPage').then((m) => ({ default: m.InsightsPage })),
+);
+const SettingsPage = lazy(() =>
+  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
 
 import { useUIStore } from '@/store/useUIStore';
 import { useLibraryStore } from '@/store/useLibraryStore';
@@ -75,6 +96,7 @@ export default function App() {
       hydrateSettings(rawSettings);
       hydratePlayerSettings(rawSettings);
       hydrateUpdaterSettings(rawSettings);
+      void tauriApi.revealMainWindow();
 
       const seed = await tauriApi.consumeSetupSeed();
       if (cancelled) return;
@@ -87,7 +109,10 @@ export default function App() {
           ui.setLanguage(seed.language, true);
         }
         if (seed.initialFolder) {
-          void useLibraryStore.getState().addFolder(seed.initialFolder, 'mixed');
+          void useLibraryStore
+            .getState()
+            .addFolder(seed.initialFolder, 'mixed')
+            .catch((e) => ui.showToast(String(e), 'error'));
         }
         const tr = getTranslations(useUIStore.getState().language);
         ui.showToast(tr.player.welcomeSeedApplied, 'success');
@@ -96,6 +121,8 @@ export default function App() {
       const cliFiles = await tauriApi.takeStartupFiles();
       if (!cancelled && cliFiles.length > 0) {
         await handleOpenPaths(cliFiles);
+      } else if (!cancelled) {
+        usePlayerStore.getState().restorePlaybackSession(useLibraryStore.getState().items);
       }
 
       if (!cancelled && useUpdaterStore.getState().autoCheckEnabled) {
@@ -124,6 +151,7 @@ export default function App() {
       onCrossfadeTrigger: () => {
         void usePlayerStore.getState().playNext(true);
       },
+      shouldTriggerCrossfade: () => usePlayerStore.getState().canCrossfadeToNext(),
     });
 
     // Wire Windows SMTC MediaSession hardware keys
@@ -179,6 +207,9 @@ export default function App() {
             setScanProgress(null);
           }, 2500);
         }
+      }),
+      tauriApi.onServerInfoUpdated((info) => {
+        useLibraryStore.getState().setServerInfo(info);
       }),
       tauriApi.onLibraryUpdated(() => {
         // Debounce bursty watcher / batch updates into a single SQLite fetch
@@ -326,7 +357,27 @@ export default function App() {
       }
       if (useUIStore.getState().commandPaletteOpen) return;
 
+      if (e.key === 'Escape') {
+        const ui = useUIStore.getState();
+        if (ui.cinemaOpen) return;
+        if (ui.sleepTimerOpen) {
+          e.preventDefault();
+          ui.setSleepTimerOpen(false);
+        } else if (ui.eqOpen) {
+          e.preventDefault();
+          ui.setEqOpen(false);
+        } else if (ui.queueOpen) {
+          e.preventDefault();
+          ui.setQueueOpen(false);
+        } else if (ui.nowPlayingOpen) {
+          e.preventDefault();
+          ui.setNowPlayingOpen(false);
+        }
+        return;
+      }
+
       if (e.code === 'Space') {
+        if (target?.closest('button, a, [role="button"], summary')) return;
         e.preventDefault();
         void usePlayerStore.getState().togglePlay();
       } else if (e.key === 'm' || e.key === 'M') {
@@ -373,27 +424,31 @@ export default function App() {
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
         <main className="relative min-w-0 flex-1 overflow-hidden">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={activeNav}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.14, ease: [0.2, 0, 0, 1] }}
-              className="h-full w-full"
-            >
-              {renderPage()}
-            </motion.div>
-          </AnimatePresence>
+          <Suspense fallback={null}>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeNav}
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.14, ease: [0.2, 0, 0, 1] }}
+                className="h-full w-full"
+              >
+                {renderPage()}
+              </motion.div>
+            </AnimatePresence>
+          </Suspense>
         </main>
       </div>
 
       {/* Floating Player Dock & Immersive Overlays */}
       <FloatingDock />
-      <NowPlayingOverlay />
-      <CinemaStage />
-      <EqualizerDrawer />
-      <QueueDrawer />
+      <Suspense fallback={null}>
+        <NowPlayingOverlay />
+        <CinemaStage />
+        <EqualizerDrawer />
+        <QueueDrawer />
+      </Suspense>
       <CommandPalette />
       <SleepTimerModal />
       <UpdateBanner />

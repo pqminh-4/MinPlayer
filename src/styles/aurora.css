@@ -39,18 +39,18 @@
   --border-strong: rgba(255, 255, 255, 0.16);
   --edge-top: rgba(255, 255, 255, 0.09);
 
-  /* Ink Hierarchy */
+  /* Ink Hierarchy (WCAG AA >= 4.5:1 across surface & hover) */
   --text-primary: #f3f5f4;
-  --text-secondary: #a8b2ae;
-  --text-muted: #788480;
+  --text-secondary: #adb7b3;
+  --text-muted: #8d9994;
 
-  /* Forest Emerald (#22A06B / #1B8759) + Deep Teal (#1A7F8E) */
+  /* Forest Emerald (#187E53 / #136643 satin >= 5.0:1 with #fff) + Deep Teal */
   --accent: #34c789;
   --accent-secondary: #2aa3b3;
-  --accent-solid: #22a06b;
-  --accent-solid-hover: #1b8759;
-  --accent-satin-top: #22a06b;
-  --accent-satin-bottom: #187a51;
+  --accent-solid: #187e53;
+  --accent-solid-hover: #146c47;
+  --accent-satin-top: #187e53;
+  --accent-satin-bottom: #136643;
   --accent-fg: #ffffff;
   --accent-soft: rgba(34, 160, 107, 0.14);
   --accent-border: rgba(34, 160, 107, 0.32);
@@ -109,21 +109,21 @@
   --border-strong: rgba(17, 24, 21, 0.16);
   --edge-top: rgba(255, 255, 255, 0.92);
 
-  /* Ink Hierarchy */
+  /* Ink Hierarchy (WCAG AA >= 4.5:1 on canvas, input, and surface) */
   --text-primary: #141917;
-  --text-secondary: #48544f;
-  --text-muted: #707d77;
+  --text-secondary: #434f4a;
+  --text-muted: #596660;
 
-  /* Forest Emerald (#1B8759) + Deep Teal (#1A7F8E) */
-  --accent: #1b8759;
-  --accent-secondary: #1a7f8e;
-  --accent-solid: #1b8759;
-  --accent-solid-hover: #156e48;
-  --accent-satin-top: #22a06b;
-  --accent-satin-bottom: #187a51;
+  /* Forest Emerald (#146C47 >= 5.6:1 on accent-soft & canvas) + Deep Teal */
+  --accent: #146c47;
+  --accent-secondary: #156d7a;
+  --accent-solid: #15734b;
+  --accent-solid-hover: #115e3d;
+  --accent-satin-top: #187e53;
+  --accent-satin-bottom: #136643;
   --accent-fg: #ffffff;
-  --accent-soft: rgba(27, 135, 89, 0.10);
-  --accent-border: rgba(27, 135, 89, 0.25);
+  --accent-soft: rgba(20, 108, 71, 0.10);
+  --accent-border: rgba(20, 108, 71, 0.28);
 
   /* macOS Settings Semantic Muted Icon Tones (Light) */
   --tone-emerald: #1b8759;
@@ -180,10 +180,47 @@ body,
    ========================================================= */
 
 .studio-window-frame {
-  background: var(--bg-canvas-wash);
+  isolation: isolate;
+  background: transparent;
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-lg);
+}
+
+.studio-backdrop-canvas {
+  background: var(--bg-canvas-wash);
+}
+
+:root[data-low-spec="true"] .studio-backdrop-canvas {
+  background: var(--bg-canvas);
+}
+
+:root[data-mica="true"][data-mode="dark"] .studio-backdrop-canvas {
+  background:
+    linear-gradient(
+      142deg,
+      rgba(34, 160, 107, 0.10) 0%,
+      rgba(26, 127, 142, 0.07) 48%,
+      rgba(17, 20, 20, 0.72) 100%
+    ),
+    rgba(17, 20, 20, 0.68);
+}
+
+:root[data-mica="true"][data-mode="light"] .studio-backdrop-canvas {
+  background:
+    linear-gradient(
+      142deg,
+      rgba(20, 108, 71, 0.07) 0%,
+      rgba(21, 109, 122, 0.05) 48%,
+      rgba(246, 247, 245, 0.78) 100%
+    ),
+    rgba(246, 247, 245, 0.72);
+}
+
+/* Global keyboard focus indicator */
+:is(button, a, input, select, textarea, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .studio-chrome {

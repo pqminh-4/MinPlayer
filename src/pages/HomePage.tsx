@@ -23,6 +23,13 @@ export function HomePage() {
   const { language, setActiveNav, showToast } = useUIStore();
   const t = getTranslations(language);
 
+  const formatMediaTypeLabel = (mt: 'audio' | 'video' | 'stream') =>
+    mt === 'audio'
+      ? t.common.mediaTypeAudio
+      : mt === 'video'
+        ? t.common.mediaTypeVideo
+        : t.common.mediaTypeStream;
+
   const stats = useMemo(() => {
     let audio = 0;
     let video = 0;
@@ -217,7 +224,15 @@ export function HomePage() {
               return (
                 <div
                   key={v.id}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => void playMedia(v, continueWatching)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void playMedia(v, continueWatching);
+                    }
+                  }}
                   className="studio-card studio-card-interactive group cursor-pointer overflow-hidden rounded-xl p-2"
                 >
                   <div className="relative aspect-video overflow-hidden rounded-lg">
@@ -256,7 +271,15 @@ export function HomePage() {
             {recentlyPlayed.map((item) => (
               <div
                 key={item.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => void playMedia(item, recentlyPlayed)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    void playMedia(item, recentlyPlayed);
+                  }
+                }}
                 className="studio-card studio-card-interactive group cursor-pointer rounded-xl p-2.5"
               >
                 <div className="relative aspect-square overflow-hidden rounded-lg">
@@ -269,7 +292,7 @@ export function HomePage() {
                   {item.title}
                 </div>
                 <div className="truncate text-xs text-[var(--text-secondary)]">
-                  {item.artist || item.seriesName || item.mediaType}
+                  {item.artist || item.seriesName || formatMediaTypeLabel(item.mediaType)}
                 </div>
               </div>
             ))}

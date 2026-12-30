@@ -10,7 +10,7 @@ function formatFreq(hz: number): string {
 }
 
 export function EqualizerDrawer() {
-  const { eqOpen, setEqOpen, language } = useUIStore();
+  const { eqOpen, setEqOpen, cinemaOpen, language } = useUIStore();
   const {
     eqPresetId,
     eqGains,
@@ -18,6 +18,8 @@ export function EqualizerDrawer() {
     stereoBalance,
     nightMode,
     crossfadeSeconds,
+    cinemaDspEnabled,
+    setCinemaDspEnabled,
     applyEqPreset,
     setEqBand,
     setBassBoost,
@@ -76,6 +78,21 @@ export function EqualizerDrawer() {
           </div>
 
           <div className="flex-1 space-y-4 overflow-y-auto p-4">
+            {cinemaOpen && cinemaDspEnabled && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2 text-[11px]">
+                <span className="font-medium text-[var(--text-primary)]">
+                  {t.player.cinemaDspActive}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCinemaDspEnabled(false)}
+                  className="studio-btn-secondary shrink-0 rounded-md px-2 py-1 text-[10.5px]"
+                >
+                  {t.player.cinemaDspReset}
+                </button>
+              </div>
+            )}
+
             {/* Presets */}
             <div className="flex flex-wrap gap-1.5">
               {EQ_PRESETS.map((p) => {
@@ -183,7 +200,7 @@ export function EqualizerDrawer() {
                   <span className="font-medium text-[var(--text-primary)]">{t.player.balance}</span>
                   <span className="font-mono-num text-[var(--text-secondary)]">
                     {stereoBalance === 0
-                      ? 'Center'
+                      ? t.player.balanceCenter
                       : stereoBalance < 0
                         ? `L ${Math.round(Math.abs(stereoBalance) * 100)}%`
                         : `R ${Math.round(stereoBalance * 100)}%`}

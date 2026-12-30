@@ -101,22 +101,25 @@ export function InsightsPage() {
           </div>
           {insights && insights.topArtists.length > 0 ? (
             <div className="space-y-3">
-              {insights.topArtists.map((art) => (
-                <div key={art.name} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="truncate font-medium text-[var(--text-primary)]">{art.name}</span>
-                    <span className="font-mono-num text-[var(--text-muted)]">
-                      {art.plays} {t.common.plays}
-                    </span>
+              {insights.topArtists.map((art) => {
+                const artistLabel = art.name || t.music.unknownArtist;
+                return (
+                  <div key={artistLabel} className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="truncate font-medium text-[var(--text-primary)]">{artistLabel}</span>
+                      <span className="font-mono-num text-[var(--text-muted)]">
+                        {art.plays} {t.common.plays}
+                      </span>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--accent-solid)]"
+                        style={{ width: `${(art.plays / maxArtistPlays) * 100}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="h-1.5 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                    <div
-                      className="h-full rounded-full bg-[var(--accent-solid)]"
-                      style={{ width: `${(art.plays / maxArtistPlays) * 100}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div className="flex h-36 items-center justify-center text-xs text-[var(--text-muted)]">

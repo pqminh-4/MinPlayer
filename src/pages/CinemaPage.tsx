@@ -14,6 +14,7 @@ import { usePlayerStore } from '@/store/usePlayerStore';
 import { useUIStore } from '@/store/useUIStore';
 import { ArtworkThumb } from '@/components/common/ArtworkThumb';
 import { formatMs, formatResolution } from '@/lib/format';
+import { matchesVietnameseQuery } from '@/lib/textNormalize';
 import { tauriApi } from '@/lib/tauri';
 import { getTranslations } from '@/i18n/translations';
 import type { MediaItem } from '@/types/media';
@@ -34,28 +35,28 @@ export function CinemaPage() {
   const videoItems = useMemo(() => items.filter((i) => i.mediaType === 'video'), [items]);
 
   const filteredVideos = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
     return videoItems.filter((v) => {
       if (tab === 'continue' && !(v.resumePositionMs > 3000 && !v.completed)) return false;
       if (selectedSeries && (v.seriesName || '') !== selectedSeries) return false;
       if (!q) return true;
       return (
-        v.title.toLowerCase().includes(q) ||
-        (v.seriesName || '').toLowerCase().includes(q) ||
-        (v.genre || '').toLowerCase().includes(q)
+        matchesVietnameseQuery(v.title, q) ||
+        matchesVietnameseQuery(v.seriesName || '', q) ||
+        matchesVietnameseQuery(v.genre || '', q)
       );
     });
   }, [videoItems, tab, query, selectedSeries]);
 
   const seriesGroups = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = query.trim();
     const map = new Map<string, MediaItem[]>();
     for (const v of videoItems) {
       if (!v.seriesName) continue;
       if (
         q &&
-        !v.seriesName.toLowerCase().includes(q) &&
-        !v.title.toLowerCase().includes(q)
+        !matchesVietnameseQuery(v.seriesName, q) &&
+        !matchesVietnameseQuery(v.title, q)
       ) {
         continue;
       }
@@ -188,30 +189,76 @@ export function CinemaPage() {
           </button>
         </div>
       ) : tab === 'series' && !selectedSeries ? (
-        <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {seriesGroups.map((sg) => (
-            <div
-              key={sg.name}
-              onClick={() => setSelectedSeries(sg.name)}
-              className="studio-card studio-card-interactive group cursor-pointer overflow-hidden rounded-xl p-2"
-            >
-              <div className="relative aspect-video overflow-hidden rounded-lg">
-                <ArtworkThumb item={sg.cover} className="h-full w-full" iconSize={30} rounded="rounded-lg" />
-                <div className="absolute top-2 left-2 flex items-center gap-1 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
-                  <Tv size={11} />
-                  {sg.episodes.length} {t.cinema.episodes}
+        seriesGroups.length === 0 ? (
+          <div className="studio-card flex flex-1 flex-col items-center justify-center rounded-2xl p-10 text-center">
+            <Tv size={26} className="mb-3 text-[var(--text-muted)] opacity-60" />
+            <p className="max-w-md text-xs text-[var(--text-secondary)]">
+              {query.trim() ? t.cinema.noMatchingMovies : t.cinema.noSeriesYet}
+            </p>
+            {query.trim() && (
+              <button
+                onClick={() => setQuery('')}
+                className="studio-btn-secondary mt-3 h-8 rounded-lg px-3.5 text-xs"
+              >
+                {t.common.resetFilter}
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {seriesGroups.map((sg) => (
+              <div
+                key={sg.name}
+                role="button"
+                tabIndex={0}
+                onClick={() => setSelectedSeries(sg.name)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedSeries(sg.name);
+                  }
+                }}
+                className="studio-card studio-card-interactive group cursor-pointer overflow-hidden rounded-xl p-2"
+              >
+                <div className="relative aspect-video overflow-hidden rounded-lg">
+                  <ArtworkThumb item={sg.cover} className="h-full w-full" iconSize={30} rounded="rounded-lg" />
+                  <div className="absolute top-2 left-2 flex items-center gap-1 rounded-md bg-black/70 px-2 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
+                    <Tv size={11} />
+                    {sg.episodes.length} {t.cinema.episodes}
+                  </div>
+                </div>
+                <div className="px-1 pt-2.5 pb-1">
+                  <h3 className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                    {sg.name}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    {sg.episodes[0].seasonNumber
+                      ? `${t.cinema.season} ${sg.episodes[0].seasonNumber}`
+                      : t.cinema.seriesFallback}
+                  </p>
                 </div>
               </div>
-              <div className="px-1 pt-2.5 pb-1">
-                <h3 className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
-                  {sg.name}
-                </h3>
-                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                  {sg.episodes[0].seasonNumber ? `${t.cinema.season} ${sg.episodes[0].seasonNumber}` : 'Series'}
-                </p>
-              </div>
-            </div>
-          ))}
+            ))}
+          </div>
+        )
+      ) : filteredVideos.length === 0 ? (
+        <div className="studio-card flex flex-1 flex-col items-center justify-center rounded-2xl p-10 text-center">
+          <Film size={26} className="mb-3 text-[var(--text-muted)] opacity-60" />
+          <p className="max-w-md text-xs text-[var(--text-secondary)]">
+            {query.trim()
+              ? t.cinema.noMatchingMovies
+              : tab === 'continue'
+                ? t.cinema.noContinueYet
+                : t.cinema.noMovies}
+          </p>
+          {query.trim() && (
+            <button
+              onClick={() => setQuery('')}
+              className="studio-btn-secondary mt-3 h-8 rounded-lg px-3.5 text-xs"
+            >
+              {t.common.resetFilter}
+            </button>
+          )}
         </div>
       ) : (
         <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
@@ -225,7 +272,15 @@ export function CinemaPage() {
             return (
               <div
                 key={movie.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => void playMedia(movie, filteredVideos)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    void playMedia(movie, filteredVideos);
+                  }
+                }}
                 className="studio-card studio-card-interactive group flex cursor-pointer flex-col overflow-hidden rounded-xl p-2"
               >
                 <div className="relative aspect-video w-full overflow-hidden rounded-lg bg-zinc-950">
@@ -242,9 +297,9 @@ export function CinemaPage() {
                         {res}
                       </span>
                     )}
-                    {movie.needsTranscode && (
-                      <span className="rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
-                        MKV
+                    {movie.needsTranscode && movie.container && (
+                      <span className="rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 uppercase">
+                        {movie.container}
                       </span>
                     )}
                   </div>
@@ -257,7 +312,7 @@ export function CinemaPage() {
                           void handleEnrichPoster(movie);
                         }}
                         title={t.cinema.enrichPoster}
-                        className="rounded-md bg-black/65 p-1.5 text-white opacity-0 transition group-hover:opacity-100 hover:bg-black/85"
+                        className="rounded-md bg-black/65 p-1.5 text-white opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/85"
                       >
                         <Sparkles size={12} className={enrichingId === movie.id ? 'animate-spin' : ''} />
                       </button>
@@ -270,7 +325,7 @@ export function CinemaPage() {
                       className={`rounded-md bg-black/65 p-1.5 transition hover:bg-black/85 ${
                         movie.isFavorite
                           ? 'text-rose-400'
-                          : 'text-white/80 opacity-0 group-hover:opacity-100'
+                          : 'text-white/80 opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
                       }`}
                     >
                       <Heart size={12} fill={movie.isFavorite ? 'currentColor' : 'none'} />

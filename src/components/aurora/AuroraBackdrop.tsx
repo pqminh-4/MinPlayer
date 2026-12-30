@@ -2,9 +2,8 @@ import { useUIStore } from '@/store/useUIStore';
 
 /**
  * macOS Sequoia / Arc calm 2-tone ambient wash backdrop.
- * Zero neon blobs — renders a whisper-smooth diagonal Emerald + Deep Teal wash,
- * and subtly blends the current album artwork dominant color (~10%) along the top
- * edge when playing music (automatically disabled in Cinema or Low-Spec mode).
+ * Renders the Mica-aware canvas layer inside `.studio-window-frame` (`isolation: isolate`),
+ * and softly blends the current album artwork dominant color along the top edge when enabled.
  */
 export function AuroraBackdrop() {
   const albumTintEnabled = useUIStore((s) => s.audioReactiveAurora);
@@ -17,16 +16,13 @@ export function AuroraBackdrop() {
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none fixed inset-0 -z-10 overflow-hidden"
-      style={{
-        background: lowSpec ? 'var(--bg-canvas)' : 'var(--bg-canvas-wash)',
-      }}
+      className="studio-backdrop-canvas pointer-events-none absolute inset-0 -z-10 overflow-hidden rounded-xl"
     >
       {showAlbumWash && adaptiveColors && (
         <div
-          className="absolute inset-x-0 top-0 h-[44vh] transition-opacity duration-500"
+          className="absolute inset-x-0 top-0 h-[48vh] transition-opacity duration-500"
           style={{
-            background: `linear-gradient(142deg, rgb(${adaptiveColors[0]} / 0.10) 0%, rgb(${adaptiveColors[1]} / 0.045) 52%, transparent 100%)`,
+            background: `linear-gradient(142deg, rgb(${adaptiveColors[0]} / 0.16) 0%, rgb(${adaptiveColors[1]} / 0.085) 52%, transparent 100%)`,
           }}
         />
       )}

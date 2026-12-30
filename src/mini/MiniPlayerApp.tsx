@@ -99,13 +99,20 @@ export function MiniPlayerApp() {
       });
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInteractive = Boolean(
+        target instanceof HTMLInputElement ||
+          target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLSelectElement ||
+          target?.closest('button, a, [role="button"]'),
+      );
       if (e.key === 'Escape') {
         e.preventDefault();
         void handleClose();
-      } else if (e.code === 'Space') {
+      } else if (e.code === 'Space' && !isInteractive) {
         e.preventDefault();
         void tauriApi.emitEvent('mini-control', { action: 'toggle' });
-      } else if (e.key === 'm' || e.key === 'M') {
+      } else if ((e.key === 'm' || e.key === 'M') && !(target instanceof HTMLInputElement)) {
         e.preventDefault();
         setState((prev) => ({ ...prev, muted: !prev.muted }));
         void tauriApi.emitEvent('mini-control', { action: 'toggle_mute' });
@@ -167,7 +174,7 @@ export function MiniPlayerApp() {
   return (
     <div
       data-tauri-drag-region
-      className="studio-window-frame relative flex h-screen w-screen flex-col justify-between overflow-hidden rounded-xl px-3 py-2.5"
+      className="studio-window-frame studio-backdrop-canvas relative flex h-screen w-screen flex-col justify-between overflow-hidden rounded-xl px-3 py-2.5"
     >
       {/* Compact Brand Header */}
       <div className="flex items-center justify-between gap-2" data-tauri-drag-region>

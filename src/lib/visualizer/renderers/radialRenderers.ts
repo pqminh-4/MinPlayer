@@ -41,7 +41,7 @@ export function createSolarHaloRenderer(): VisualizerRenderer {
       shockCooldown = 0;
     },
     render(rc: VisualizerRenderContext) {
-      const { ctx, width: w, height: h, dt, time, frame, palette, variant, isPlaying, innerDiscRatio, reducedMotion } = rc;
+      const { ctx, width: w, height: h, dt, time, frame, palette, variant, isPlaying, innerDiscRatio, reducedMotion, isLightMode } = rc;
       const hueShift = time * 14;
 
       // Compact Dock variant: radiant half-halo rising from bottom center
@@ -59,7 +59,7 @@ export function createSolarHaloRenderer(): VisualizerRenderer {
         ctx.fillRect(0, 0, w, h);
 
         ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalCompositeOperation = isLightMode ? 'source-over' : 'lighter';
         ctx.lineCap = 'round';
         for (let i = 0; i < rays; i++) {
           const ratio = i / (rays - 1);
@@ -108,7 +108,7 @@ export function createSolarHaloRenderer(): VisualizerRenderer {
       ctx.fillRect(0, 0, w, h);
 
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalCompositeOperation = isLightMode ? 'source-over' : 'lighter';
 
       // 2. Beat-triggered expanding shockwave rings
       shockCooldown = Math.max(0, shockCooldown - dt);
@@ -220,7 +220,7 @@ export function createOrbitalRingsRenderer(): VisualizerRenderer {
 
   return {
     render(rc: VisualizerRenderContext) {
-      const { ctx, width: w, height: h, time, frame, palette, variant, innerDiscRatio, reducedMotion } = rc;
+      const { ctx, width: w, height: h, time, frame, palette, variant, innerDiscRatio, reducedMotion, isLightMode } = rc;
       const hueShift = time * 18;
       const motionMul = reducedMotion ? 0.3 : 1;
 
@@ -228,7 +228,7 @@ export function createOrbitalRingsRenderer(): VisualizerRenderer {
       if (variant === 'compact') {
         const midY = h * 0.52;
         ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalCompositeOperation = isLightMode ? 'source-over' : 'lighter';
         for (let r = 0; r < 3; r++) {
           ctx.beginPath();
           const pts = 52;
@@ -268,7 +268,7 @@ export function createOrbitalRingsRenderer(): VisualizerRenderer {
       ctx.fillRect(0, 0, w, h);
 
       ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalCompositeOperation = isLightMode ? 'source-over' : 'lighter';
 
       const rings = [
         { lobesA: 3, lobesB: 5, speed: 0.9, radiusOffset: 4, energy: frame.bass, colorT: 0.05, width: 2.6, alpha: 0.85 },
@@ -326,7 +326,9 @@ export function createOrbitalRingsRenderer(): VisualizerRenderer {
         traceClosed();
         ctx.strokeStyle =
           rIdx === 3
-            ? `rgba(255, 255, 255, ${(0.5 + frame.overall * 0.42).toFixed(3)})`
+            ? isLightMode
+              ? `rgba(20, 25, 23, ${(0.45 + frame.overall * 0.42).toFixed(3)})`
+              : `rgba(255, 255, 255, ${(0.5 + frame.overall * 0.42).toFixed(3)})`
             : samplePaletteColor(palette, ring.colorT, ring.alpha, hueShift);
         ctx.lineWidth = ring.width;
         ctx.stroke();
@@ -334,7 +336,7 @@ export function createOrbitalRingsRenderer(): VisualizerRenderer {
         // Orbiting bright plasma node on rings 0..2
         if (rIdx < 3) {
           const nodeIdx = Math.floor(((time * (12 + rIdx * 5) * (rIdx % 2 === 0 ? 1 : -1)) % segs + segs) % segs);
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+          ctx.fillStyle = isLightMode ? 'rgba(20, 25, 23, 0.78)' : 'rgba(255, 255, 255, 0.85)';
           ctx.beginPath();
           ctx.arc(xs[nodeIdx], ys[nodeIdx], 2.2 + frame.beatImpulse * 1.8, 0, Math.PI * 2);
           ctx.fill();
