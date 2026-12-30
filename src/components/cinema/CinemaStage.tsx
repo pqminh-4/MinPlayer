@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowLeft,
@@ -40,17 +41,17 @@ import {
   formatTime,
 } from '@/lib/format';
 import { getActiveSubtitleCues, parseSubtitleAuto } from '@/lib/subtitleParser';
-import { tauriApi } from '@/lib/tauri';
+import { isTauriEnv, tauriApi } from '@/lib/tauri';
 import { getTranslations } from '@/i18n/translations';
 import type { AspectRatioMode, StoryboardInfo, SubtitleCue } from '@/types/media';
 
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
-const ASPECTS: { id: AspectRatioMode; label: string }[] = [
-  { id: 'contain', label: 'Fit' },
-  { id: 'cover', label: 'Fill' },
-  { id: '16:9', label: '16:9' },
-  { id: '21:9', label: '21:9' },
-  { id: '4:3', label: '4:3' },
+const ASPECTS: { id: AspectRatioMode; labelKey?: 'aspectFit' | 'aspectFill'; fixed?: string }[] = [
+  { id: 'contain', labelKey: 'aspectFit' },
+  { id: 'cover', labelKey: 'aspectFill' },
+  { id: '16:9', fixed: '16:9' },
+  { id: '21:9', fixed: '21:9' },
+  { id: '4:3', fixed: '4:3' },
 ];
 
 export function CinemaStage() {
@@ -88,6 +89,7 @@ export function CinemaStage() {
     setCinemaDspEnabled,
     setNightMode,
     updateCurrentItem,
+    syncItemResume,
     setActiveSubtitleTrack,
     setCustomSubtitles,
     updateSubtitleStyle,
@@ -118,6 +120,7 @@ export function CinemaStage() {
   const switchingSourceRef = useRef(false);
   const directFallbackTriedRef = useRef(false);
   const forceTranscodeRef = useRef(false);
+  const refreshedTrackIdsRef = useRef<Set<string>>(new Set());
 
   const [hudVisible, setHudVisible] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -254,31 +257,41 @@ export function CinemaStage() {
         }
         vid.playbackRate = pState.playbackRate;
 
-        if (isHls && Hls.isSupported()) {
-          const hls = new Hls({ enableWorker: true, lowLatencyMode: true });
-          hls.loadSource(resolvedUrl);
-          hls.attachMedia(vid);
-          hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (isHls) {
+          void import('hls.js').then(({ default: HlsCtor }) => {
             if (loadSeqRef.current !== mySeq) return;
-            switchingSourceRef.current = false;
-            if (usePlayerStore.getState().isPlaying) {
-              void vid.play().catch(() => {});
+            const targetVid = videoRef.current;
+            if (!targetVid) return;
+            if (HlsCtor.isSupported()) {
+              const hls = new HlsCtor({ enableWorker: true, lowLatencyMode: true });
+              hls.loadSource(resolvedUrl);
+              hls.attachMedia(targetVid);
+              hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
+                if (loadSeqRef.current !== mySeq) return;
+                switchingSourceRef.current = false;
+                if (usePlayerStore.getState().isPlaying) {
+                  void targetVid.play().catch(() => {});
+                }
+              });
+              hls.on(HlsCtor.Events.ERROR, (_ev, data) => {
+                if (data.fatal && loadSeqRef.current === mySeq) {
+                  if (data.type === HlsCtor.ErrorTypes.NETWORK_ERROR) {
+                    hls.startLoad();
+                  } else if (data.type === HlsCtor.ErrorTypes.MEDIA_ERROR) {
+                    hls.recoverMediaError();
+                  } else {
+                    const tr = getTranslations(useUIStore.getState().language);
+                    showToast(tr.cinema.videoLoadError, 'error');
+                    setIsPlayingExternal(false);
+                  }
+                }
+              });
+              hlsRef.current = hls;
+            } else {
+              targetVid.src = resolvedUrl;
+              targetVid.load();
             }
           });
-          hls.on(Hls.Events.ERROR, (_ev, data) => {
-            if (data.fatal && loadSeqRef.current === mySeq) {
-              if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-                hls.startLoad();
-              } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-                hls.recoverMediaError();
-              } else {
-                const tr = getTranslations(useUIStore.getState().language);
-                showToast(tr.cinema.videoLoadError, 'error');
-                setIsPlayingExternal(false);
-              }
-            }
-          });
-          hlsRef.current = hls;
         } else {
           vid.src = resolvedUrl;
           vid.load();
@@ -427,13 +440,24 @@ export function CinemaStage() {
     forceTranscodeRef.current = false;
     transcodeOffsetRef.current = 0;
 
-    const resumeSec =
-      !currentItem.completed && currentItem.resumePositionMs > 3000
-        ? currentItem.resumePositionMs / 1000
-        : 0;
-    loadVideoSource(resumeSec, usePlayerStore.getState().activeAudioTrack);
+    const liveItem =
+      useLibraryStore.getState().items.find((i) => i.id === currentItem.id) ?? currentItem;
+    const pState = usePlayerStore.getState();
+    const liveResumeMs = Math.max(
+      liveItem.resumePositionMs || 0,
+      pState.currentItem?.id === currentItem.id ? Math.floor(pState.currentTime * 1000) : 0,
+    );
+    const resumeSec = !liveItem.completed && liveResumeMs > 3000 ? liveResumeMs / 1000 : 0;
+    loadVideoSource(resumeSec, pState.activeAudioTrack);
 
-    if (currentItem.mediaType === 'video' && currentItem.filePath && currentItem.audioTracks.length === 0) {
+    if (
+      currentItem.mediaType === 'video' &&
+      currentItem.filePath &&
+      currentItem.audioTracks.length === 0 &&
+      serverInfo?.ffmpegAvailable &&
+      !refreshedTrackIdsRef.current.has(currentItem.id)
+    ) {
+      refreshedTrackIdsRef.current.add(currentItem.id);
       void handleRefreshTracks(true);
     }
 
@@ -623,6 +647,7 @@ export function CinemaStage() {
         const completed = s.duration > 0 && s.currentTime / s.duration >= 0.94;
         void tauriApi.updateResumeProgress(currentItem.id, posMs, completed);
         updateItemResumeLocally(currentItem.id, posMs, completed);
+        syncItemResume(currentItem.id, posMs, completed);
       }
     };
     const id = window.setInterval(persistNow, 5000);
@@ -630,7 +655,23 @@ export function CinemaStage() {
       window.clearInterval(id);
       persistNow();
     };
-  }, [active, currentItem, updateItemResumeLocally]);
+  }, [active, currentItem, updateItemResumeLocally, syncItemResume]);
+
+  // Keep React `isFullscreen` in sync when OS/window exits fullscreen externally
+  useEffect(() => {
+    if (!active || !isTauriEnv()) return;
+    let cancelled = false;
+    const win = getCurrentWindow();
+    const unlistenPromise = win.onResized(() => {
+      void win.isFullscreen().then((fs) => {
+        if (!cancelled) setIsFullscreen(fs);
+      });
+    });
+    return () => {
+      cancelled = true;
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [active]);
 
   const toggleFullscreen = useCallback(() => {
     setIsFullscreen((prev) => {
@@ -699,8 +740,22 @@ export function CinemaStage() {
         e.preventDefault();
         toggleFullscreen();
       } else if (e.key === 'Escape') {
-        if (isFullscreen) toggleFullscreen();
-        else handleCloseCinema();
+        e.preventDefault();
+        if (openMenuRef.current !== 'none') {
+          setOpenMenu('none');
+        } else if (isFullscreen) {
+          toggleFullscreen();
+        } else {
+          handleCloseCinema();
+        }
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const step = e.key === 'ArrowUp' ? 0.05 : -0.05;
+        const base = p.muted ? 0 : p.volume;
+        const nextVol = Math.round(Math.max(0, Math.min(2, base + step)) * 100) / 100;
+        setVolume(nextVol);
+        wakeHud();
+        showToast(`${tr.player.volumeTooltip}: ${Math.round(nextVol * 100)}%`, 'info');
       } else if (e.key === 'g' || e.key === 'G') {
         const nextDelay = p.subtitleStyle.delayMs - 100;
         updateSubtitleStyle({ delayMs: nextDelay });
@@ -752,6 +807,8 @@ export function CinemaStage() {
     handleSwitchAudioTrack,
     handleCaptureScreenshot,
     setIsPlayingExternal,
+    setVolume,
+    wakeHud,
     performVideoSeek,
     showToast,
   ]);
@@ -809,6 +866,13 @@ export function CinemaStage() {
 
   const handleVideoEnded = () => {
     const p = usePlayerStore.getState();
+    // Explicitly mark finished episode/movie completed BEFORE advancing to next episode/queue item
+    if (currentItem && currentItem.mediaType === 'video') {
+      const doneMs = Math.max(currentItem.durationMs || 0, Math.floor(p.duration * 1000));
+      void tauriApi.updateResumeProgress(currentItem.id, doneMs, true);
+      updateItemResumeLocally(currentItem.id, doneMs, true);
+      syncItemResume(currentItem.id, doneMs, true);
+    }
     if (p.sleepTimer.active && p.sleepTimer.mode === 'end_of_track') {
       void playNext(false);
       return;
@@ -886,6 +950,15 @@ export function CinemaStage() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onMouseMove={wakeHud}
+          onWheel={(e) => {
+            if (openMenuRef.current !== 'none') return;
+            const step = e.deltaY < 0 ? 0.05 : -0.05;
+            const p = usePlayerStore.getState();
+            const base = p.muted ? 0 : p.volume;
+            const nextVol = Math.round(Math.max(0, Math.min(2, base + step)) * 100) / 100;
+            setVolume(nextVol);
+            wakeHud();
+          }}
           className={`fixed inset-x-0 bottom-0 z-40 flex flex-col items-center justify-center overflow-hidden bg-[#09090b] ${
             isFullscreen ? 'top-0' : 'top-11'
           } ${hudVisible ? 'cursor-default' : 'cursor-none'}`}
@@ -931,12 +1004,13 @@ export function CinemaStage() {
                 // Ignore empty-src reset errors during cleanup
                 if (!videoRef.current?.getAttribute('src')) return;
                 // Seamless one-shot fallback: if native Direct Play fails on an exotic container/profile,
-                // transparently retry once using Keyframe-Exact FFmpeg Smart Remux/Transcode.
+                // transparently retry once using Keyframe-Exact FFmpeg Smart Remux/Transcode when available.
                 if (
                   !isTranscoded &&
                   !directFallbackTriedRef.current &&
                   currentItem.mediaType === 'video' &&
-                  currentItem.filePath
+                  currentItem.filePath &&
+                  serverInfo?.ffmpegAvailable
                 ) {
                   directFallbackTriedRef.current = true;
                   forceTranscodeRef.current = true;
@@ -945,7 +1019,11 @@ export function CinemaStage() {
                   return;
                 }
                 switchingSourceRef.current = false;
-                showToast(t.cinema.videoLoadError, 'error');
+                const msg =
+                  !serverInfo?.ffmpegAvailable && currentItem.mediaType === 'video'
+                    ? t.cinema.ffmpegNeededForCodec
+                    : t.cinema.videoLoadError;
+                showToast(msg, 'error');
                 setIsPlayingExternal(false);
               }}
               onEnded={handleVideoEnded}
@@ -1068,7 +1146,7 @@ export function CinemaStage() {
                 }`}
               >
                 <Sparkles size={14} />
-                <span className="hidden md:inline">Ambient Glow</span>
+                <span className="hidden md:inline">{t.cinema.ambilightShort}</span>
               </button>
               <button
                 onClick={() => void handleCaptureScreenshot()}
@@ -1136,7 +1214,7 @@ export function CinemaStage() {
                       <div className="rounded-lg bg-black" style={hoverThumbStyle} />
                     ) : (
                       <div className="flex h-[56px] w-[110px] items-center justify-center rounded-lg bg-slate-900/90 text-xs text-slate-400">
-                        Preview
+                        {t.cinema.preview}
                       </div>
                     )}
                     <div className="font-mono-num mt-1 text-[11px] font-semibold text-white">
@@ -1380,7 +1458,7 @@ export function CinemaStage() {
                               : 'text-slate-300 hover:bg-white/10'
                           }`}
                         >
-                          {a.label}
+                          {a.labelKey ? t.cinema[a.labelKey] : a.fixed}
                         </button>
                       ))}
                     </div>
@@ -1566,7 +1644,9 @@ export function CinemaStage() {
                             }`}
                           >
                             <span className="truncate">
-                              {sub.title || sub.language?.toUpperCase() || `Subtitle #${sub.index + 1}`}
+                              {sub.title ||
+                                sub.language?.toUpperCase() ||
+                                `${t.cinema.subtitleTrackFallback} #${sub.index + 1}`}
                             </span>
                             <span className="font-mono-num text-[10px] text-slate-400 uppercase">
                               {sub.codec}
@@ -1626,6 +1706,49 @@ export function CinemaStage() {
                           }
                           className="studio-slider w-full"
                         />
+
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-300">{t.cinema.subPos}</span>
+                          <span className="font-mono-num text-emerald-200">
+                            {subtitleStyle.bottomOffset}px
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={20}
+                          max={220}
+                          step={4}
+                          value={subtitleStyle.bottomOffset}
+                          onChange={(e) =>
+                            updateSubtitleStyle({ bottomOffset: parseInt(e.target.value, 10) })
+                          }
+                          className="studio-slider w-full"
+                        />
+
+                        <div className="flex items-center justify-between pt-0.5 text-[11px]">
+                          <span className="text-slate-300">{t.cinema.subEdge}</span>
+                          <div className="flex items-center gap-1">
+                            {(
+                              [
+                                ['shadow', t.cinema.subEdgeShadow],
+                                ['outline', t.cinema.subEdgeOutline],
+                                ['none', t.cinema.subEdgeNone],
+                              ] as const
+                            ).map(([edge, label]) => (
+                              <button
+                                key={edge}
+                                onClick={() => updateSubtitleStyle({ edgeStyle: edge })}
+                                className={`rounded-md px-2 py-0.5 text-[10px] ${
+                                  subtitleStyle.edgeStyle === edge
+                                    ? 'cinema-active text-white'
+                                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
 
                         <div className="flex items-center justify-between pt-1">
                           <span className="text-[11px] text-slate-300">{t.cinema.subColor}</span>

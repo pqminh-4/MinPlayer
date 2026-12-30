@@ -74,6 +74,14 @@ export interface ParsedM3uEntry {
   logo?: string | null;
 }
 
+export interface CacheStats {
+  artworkBytes: number;
+  storyboardBytes: number;
+  subtitleBytes: number;
+  totalBytes: number;
+  fileCount: number;
+}
+
 export const tauriApi = {
   async getServerInfo(): Promise<MediaServerInfo> {
     if (!isTauriEnv()) {
@@ -120,9 +128,9 @@ export const tauriApi = {
     return invoke('remove_folder', { id });
   },
 
-  async rescanAllFolders(): Promise<number> {
+  async rescanAllFolders(force = true): Promise<number> {
     if (!isTauriEnv()) return 0;
-    return invoke<number>('rescan_all_folders');
+    return invoke<number>('rescan_all_folders', { force });
   },
 
   async importLocalFiles(paths: string[]): Promise<MediaItem[]> {
@@ -338,9 +346,14 @@ export const tauriApi = {
     return invoke<string>('read_text_file', { path });
   },
 
-  async lookupLyrics(mediaId: string): Promise<LyricsLookupResponse> {
+  async pickAndReadLyricsFile(): Promise<string | null> {
+    if (!isTauriEnv()) return null;
+    return invoke<string | null>('pick_and_read_lyrics_file');
+  },
+
+  async lookupLyrics(mediaId: string, allowOnline = true): Promise<LyricsLookupResponse> {
     if (!isTauriEnv()) return { source: 'none' };
-    return invoke<LyricsLookupResponse>('lookup_media_lyrics', { mediaId });
+    return invoke<LyricsLookupResponse>('lookup_media_lyrics', { mediaId, allowOnline });
   },
 
   async enrichTmdbPoster(
@@ -359,14 +372,33 @@ export const tauriApi = {
     return invoke<string>('save_video_screenshot', { dataUrl, title });
   },
 
-  async setWindowVibrancy(enabled: boolean, isDark?: boolean | null): Promise<void> {
-    if (!isTauriEnv()) return;
-    return invoke('set_window_vibrancy', { enabled, isDark: isDark ?? null });
+  async getCacheStats(): Promise<CacheStats> {
+    if (!isTauriEnv()) {
+      return { artworkBytes: 0, storyboardBytes: 0, subtitleBytes: 0, totalBytes: 0, fileCount: 0 };
+    }
+    return invoke<CacheStats>('get_cache_stats');
   },
 
-  async setWindowThemeMode(isDark: boolean | null): Promise<void> {
+  async clearMediaCache(): Promise<number> {
+    if (!isTauriEnv()) return 0;
+    return invoke<number>('clear_media_cache');
+  },
+
+  async setWindowVibrancy(enabled: boolean, isDark?: boolean | null): Promise<boolean> {
+    if (!isTauriEnv()) return false;
+    return invoke<boolean>('set_window_vibrancy', { enabled, isDark: isDark ?? null }).catch(
+      () => false,
+    );
+  },
+
+  async setWindowThemeMode(isDark: boolean | null): Promise<boolean> {
+    if (!isTauriEnv()) return false;
+    return invoke<boolean>('set_window_theme_mode', { isDark }).catch(() => false);
+  },
+
+  async revealMainWindow(): Promise<void> {
     if (!isTauriEnv()) return;
-    await invoke('set_window_theme_mode', { isDark }).catch(() => {});
+    await invoke('reveal_main_window').catch(() => {});
   },
 
   async setMinimizeToTray(enabled: boolean): Promise<void> {
@@ -394,11 +426,11 @@ export const tauriApi = {
   },
 
   async getAppVersion(): Promise<string> {
-    if (!isTauriEnv()) return '4.3.0';
+    if (!isTauriEnv()) return '4.4.0';
     try {
       return await getVersion();
     } catch {
-      return '4.3.0';
+      return '4.4.0';
     }
   },
 
@@ -488,6 +520,15 @@ export const tauriApi = {
     return typeof res === 'string' ? res : null;
   },
 
+  async pickFfmpegExe(): Promise<string | null> {
+    if (!isTauriEnv()) return null;
+    const res = await open({
+      multiple: false,
+      filters: [{ name: 'FFmpeg Executable', extensions: ['exe'] }],
+    });
+    return typeof res === 'string' ? res : null;
+  },
+
   async pickM3uFile(): Promise<string | null> {
     if (!isTauriEnv()) return null;
     const res = await open({
@@ -511,6 +552,11 @@ export const tauriApi = {
   onScanProgress(cb: (ev: ScanProgressEvent) => void): Promise<UnlistenFn> {
     if (!isTauriEnv()) return Promise.resolve(() => {});
     return listen<ScanProgressEvent>('scan-progress', (e) => cb(e.payload));
+  },
+
+  onServerInfoUpdated(cb: (info: MediaServerInfo) => void): Promise<UnlistenFn> {
+    if (!isTauriEnv()) return Promise.resolve(() => {});
+    return listen<MediaServerInfo>('server-info-updated', (e) => cb(e.payload));
   },
 
   onLibraryUpdated(cb: () => void): Promise<UnlistenFn> {

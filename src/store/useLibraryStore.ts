@@ -31,7 +31,7 @@ interface LibraryState {
 
   addFolder: (path: string, kind: 'music' | 'video' | 'mixed') => Promise<void>;
   removeFolder: (id: string) => Promise<void>;
-  rescanAll: () => Promise<number>;
+  rescanAll: (force?: boolean) => Promise<number>;
   importFiles: (paths: string[]) => Promise<MediaItem[]>;
   addStream: (title: string, url: string, genre?: string) => Promise<MediaItem>;
   batchAddStreams: (
@@ -131,8 +131,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     await Promise.all([get().refreshFolders(), get().refreshLibrary()]);
   },
 
-  rescanAll: async () => {
-    const count = await tauriApi.rescanAllFolders();
+  rescanAll: async (force = true) => {
+    const count = await tauriApi.rescanAllFolders(force);
     await Promise.all([get().refreshFolders(), get().refreshLibrary()]);
     return count;
   },

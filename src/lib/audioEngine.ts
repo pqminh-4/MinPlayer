@@ -61,6 +61,7 @@ class AuroraAudioEngine {
   private onTimeUpdateCb: TimeCallback | null = null;
   private onEndedCb: VoidCallback | null = null;
   private onCrossfadeTriggerCb: VoidCallback | null = null;
+  private shouldTriggerCrossfadeCb: (() => boolean) | null = null;
   private crossfadeSeconds = 0;
   private crossfadeTriggeredForDeck = false;
   private crossfadeTimerId: number | null = null;
@@ -99,8 +100,13 @@ class AuroraAudioEngine {
         dur - cur <= this.crossfadeSeconds &&
         !this.crossfadeTriggeredForDeck
       ) {
-        this.crossfadeTriggeredForDeck = true;
-        this.onCrossfadeTriggerCb?.();
+        const allowCrossfade = this.shouldTriggerCrossfadeCb
+          ? this.shouldTriggerCrossfadeCb()
+          : true;
+        if (allowCrossfade) {
+          this.crossfadeTriggeredForDeck = true;
+          this.onCrossfadeTriggerCb?.();
+        }
       }
     });
 
@@ -252,10 +258,12 @@ class AuroraAudioEngine {
     onTimeUpdate?: TimeCallback;
     onEnded?: VoidCallback;
     onCrossfadeTrigger?: VoidCallback;
+    shouldTriggerCrossfade?: () => boolean;
   }) {
     if (opts.onTimeUpdate) this.onTimeUpdateCb = opts.onTimeUpdate;
     if (opts.onEnded) this.onEndedCb = opts.onEnded;
     if (opts.onCrossfadeTrigger) this.onCrossfadeTriggerCb = opts.onCrossfadeTrigger;
+    if (opts.shouldTriggerCrossfade) this.shouldTriggerCrossfadeCb = opts.shouldTriggerCrossfade;
   }
 
   public setCrossfadeSeconds(seconds: number) {
@@ -368,6 +376,10 @@ class AuroraAudioEngine {
   public pauseAudio() {
     this.decks[0].pause();
     this.decks[1].pause();
+  }
+
+  public hasActiveSource(): boolean {
+    return Boolean(this.decks[this.activeDeck].src);
   }
 
   public async resumeAudio() {

@@ -65,6 +65,46 @@ interface PlaySession {
 
 let activePlaySession: PlaySession | null = null;
 let sleepFadeStarted = false;
+let pendingSessionSnapshot: {
+  itemId: string;
+  currentTime: number;
+  queueIds: string[];
+} | null = null;
+let lastSessionSaveMs = 0;
+
+const debouncedSettingTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function saveSettingDebounced(key: string, value: unknown, delayMs = 260) {
+  const prev = debouncedSettingTimers.get(key);
+  if (prev !== undefined) clearTimeout(prev);
+  const timer = setTimeout(() => {
+    debouncedSettingTimers.delete(key);
+    void tauriApi.saveSetting(key, value);
+  }, delayMs);
+  debouncedSettingTimers.set(key, timer);
+}
+
+function persistPlaybackSessionSnapshot(
+  currentItem: MediaItem | null,
+  currentTime: number,
+  queue: MediaItem[],
+  forceImmediate = false,
+) {
+  if (!currentItem || currentItem.mediaType === 'stream') return;
+  const now = Date.now();
+  if (!forceImmediate && now - lastSessionSaveMs < 5000) return;
+  lastSessionSaveMs = now;
+  const payload = {
+    itemId: currentItem.id,
+    currentTime: Math.max(0, Math.floor(currentTime)),
+    queueIds: queue.slice(0, 200).map((q) => q.id),
+  };
+  if (forceImmediate) {
+    void tauriApi.saveSetting('playbackSession', payload);
+  } else {
+    saveSettingDebounced('playbackSession', payload, 400);
+  }
+}
 
 function flushActivePlaySession(minThresholdMs = 3000) {
   if (!activePlaySession || activePlaySession.recorded) return;
@@ -134,6 +174,8 @@ interface PlayerState {
   clearPendingVideoSeek: () => void;
   playNext: (fromCrossfade?: boolean) => Promise<void>;
   playPrev: () => Promise<void>;
+  canCrossfadeToNext: () => boolean;
+  restorePlaybackSession: (libraryItems: MediaItem[]) => void;
   stopPlaybackForDeletedItem: (mediaId: string) => void;
 
   addToQueue: (items: MediaItem[]) => void;
@@ -159,7 +201,7 @@ interface PlayerState {
   setStereoBalance: (pan: number) => void;
   setNightMode: (enabled: boolean) => void;
 
-  loadLyricsForItem: (item: MediaItem) => Promise<void>;
+  loadLyricsForItem: (item: MediaItem, forceOnline?: boolean) => Promise<void>;
   loadCustomLrcText: (raw: string) => void;
   setLyricOffsetMs: (ms: number) => void;
 
@@ -171,6 +213,7 @@ interface PlayerState {
   setCinemaDspEnabled: (enabled: boolean) => void;
   updateCurrentItem: (updated: MediaItem) => void;
   syncItemFavorite: (mediaId: string, isFavorite: boolean) => void;
+  syncItemResume: (mediaId: string, positionMs: number, completed: boolean) => void;
   setActiveSubtitleTrack: (idx: number | null) => void;
   setCustomSubtitles: (cues: SubtitleCue[], label: string) => void;
   updateSubtitleStyle: (patch: Partial<SubtitleStyle>, persist?: boolean) => void;
@@ -315,6 +358,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       }
     }
 
+    persistPlaybackSessionSnapshot(item, startSec, nextQueue, true);
     get().broadcastMiniSync();
   },
 
@@ -323,7 +367,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (!currentItem) return;
 
     if (isVideoLikeItem(currentItem)) {
-      set({ isPlaying: !isPlaying });
+      const nextPlaying = !isPlaying;
+      if (nextPlaying && !useUIStore.getState().cinemaOpen) {
+        useUIStore.getState().setCinemaOpen(true);
+      }
+      set({ isPlaying: nextPlaying });
       get().broadcastMiniSync();
       return;
     }
@@ -331,8 +379,13 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (isPlaying) {
       audioEngine.pauseAudio();
       set({ isPlaying: false });
+      persistPlaybackSessionSnapshot(currentItem, get().currentTime, get().queue, true);
     } else {
       try {
+        if (!audioEngine.hasActiveSource()) {
+          await get().playMedia(currentItem, get().queue, { startSec: get().currentTime });
+          return;
+        }
         await audioEngine.resumeAudio();
         set({ isPlaying: true });
       } catch {
@@ -368,6 +421,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({ currentTime, duration: duration > 0 ? duration : get().duration });
     if (currentItem) {
       updateMediaSessionPlaybackState(isPlaying, currentTime, duration || get().duration, playbackRate);
+      if (isPlaying) {
+        persistPlaybackSessionSnapshot(currentItem, currentTime, get().queue, false);
+      }
     }
   },
 
@@ -406,6 +462,51 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
   clearPendingVideoSeek: () => set({ pendingVideoSeek: null }),
 
+  canCrossfadeToNext: () => {
+    const { queue, queueIndex, repeat, shuffle, currentItem, sleepTimer } = get();
+    if (!currentItem || queue.length === 0) return false;
+    // Never truncate the final crossfadeSeconds when Sleep Timer "End of current track" is active
+    if (sleepTimer.active && sleepTimer.mode === 'end_of_track') return false;
+    if (repeat === 'one') return !isVideoLikeItem(currentItem);
+    if (shuffle && queue.length > 1) return true;
+    const nextIndex = queueIndex + 1;
+    if (nextIndex >= queue.length) {
+      if (repeat === 'all') {
+        return !isVideoLikeItem(queue[0]);
+      }
+      return false;
+    }
+    return !isVideoLikeItem(queue[nextIndex]);
+  },
+
+  restorePlaybackSession: (libraryItems) => {
+    if (!pendingSessionSnapshot || get().currentItem || libraryItems.length === 0) return;
+    const snap = pendingSessionSnapshot;
+    pendingSessionSnapshot = null;
+    const map = new Map(libraryItems.map((i) => [i.id, i]));
+    const restoredItem = map.get(snap.itemId);
+    if (!restoredItem) return;
+    const restoredQueue = snap.queueIds
+      .map((id) => map.get(id))
+      .filter((x): x is MediaItem => Boolean(x));
+    const finalQueue =
+      restoredQueue.length > 0 && restoredQueue.some((x) => x.id === restoredItem.id)
+        ? restoredQueue
+        : [restoredItem];
+    const idx = finalQueue.findIndex((x) => x.id === restoredItem.id);
+    const durSec = restoredItem.durationMs > 0 ? restoredItem.durationMs / 1000 : 0;
+    const clampedTime = durSec > 0 ? Math.min(durSec - 1, Math.max(0, snap.currentTime)) : 0;
+    set({
+      currentItem: restoredItem,
+      queue: finalQueue,
+      queueIndex: idx,
+      isPlaying: false,
+      currentTime: clampedTime,
+      duration: durSec,
+    });
+    useUIStore.getState().setAdaptiveFromHex(restoredItem.dominantColor, restoredItem.accentColor);
+  },
+
   playNext: async (fromCrossfade = false) => {
     const { queue, queueIndex, repeat, shuffle, currentItem, sleepTimer } = get();
 
@@ -414,6 +515,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
 
     // Respect Sleep Timer "End of current track"
     if (sleepTimer.active && sleepTimer.mode === 'end_of_track') {
+      if (fromCrossfade) return;
       audioEngine.pauseAudio();
       const t = getTranslations(useUIStore.getState().language);
       set({
@@ -447,13 +549,20 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (repeat === 'all') {
         nextIndex = 0;
       } else {
-        set({ isPlaying: false });
-        get().broadcastMiniSync();
+        if (!fromCrossfade) {
+          audioEngine.pauseAudio();
+          set({ isPlaying: false });
+          get().broadcastMiniSync();
+        }
         return;
       }
     }
 
-    await get().playMedia(queue[nextIndex], queue, { useCrossfade: fromCrossfade });
+    const nextItem = queue[nextIndex];
+    if (fromCrossfade && isVideoLikeItem(nextItem)) {
+      return;
+    }
+    await get().playMedia(nextItem, queue, { useCrossfade: fromCrossfade });
   },
 
   playPrev: async () => {
@@ -558,8 +667,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     audioEngine.setVolume(clamped);
     audioEngine.setMuted(muted);
     set({ volume: clamped, muted });
-    void tauriApi.saveSetting('volume', clamped);
-    void tauriApi.saveSetting('muted', muted);
+    saveSettingDebounced('volume', clamped);
+    saveSettingDebounced('muted', muted);
     get().broadcastMiniSync();
   },
 
@@ -608,7 +717,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   updateVisualizerSettings: (patch) => {
     const next = clampVisualizerSettings(patch, get().visualizerSettings);
     set({ visualizerSettings: next });
-    void tauriApi.saveSetting('visualizerSettings', next);
+    saveSettingDebounced('visualizerSettings', next);
   },
 
   resetVisualizerSettings: () => {
@@ -621,7 +730,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const clamped = Math.max(0, Math.min(12, sec));
     audioEngine.setCrossfadeSeconds(clamped);
     set({ crossfadeSeconds: clamped });
-    if (persist) void tauriApi.saveSetting('crossfadeSeconds', clamped);
+    if (persist) saveSettingDebounced('crossfadeSeconds', clamped);
   },
 
   applyEqPreset: (presetId) => {
@@ -630,33 +739,52 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     const bass = preset.bassBoost ?? 0;
     audioEngine.setAllEqBands(gains);
     audioEngine.setBassBoost(bass);
-    set({ eqPresetId: preset.id, eqGains: gains, bassBoost: bass });
-    void tauriApi.saveSetting('eqGains', gains);
-    void tauriApi.saveSetting('eqPresetId', preset.id);
-    void tauriApi.saveSetting('bassBoost', bass);
+    const shouldEngageCinemaDsp = useUIStore.getState().cinemaOpen && preset.id !== 'flat';
+    set((s) => ({
+      eqPresetId: preset.id,
+      eqGains: gains,
+      bassBoost: bass,
+      cinemaDspEnabled: shouldEngageCinemaDsp ? true : s.cinemaDspEnabled,
+    }));
+    saveSettingDebounced('eqGains', gains);
+    saveSettingDebounced('eqPresetId', preset.id);
+    saveSettingDebounced('bassBoost', bass);
   },
 
   setEqBand: (idx, db) => {
     const next = [...get().eqGains];
     next[idx] = Math.max(-12, Math.min(12, db));
     audioEngine.setEqBand(idx, next[idx]);
-    set({ eqGains: next, eqPresetId: 'custom' });
-    void tauriApi.saveSetting('eqGains', next);
-    void tauriApi.saveSetting('eqPresetId', 'custom');
+    const shouldEngageCinemaDsp = useUIStore.getState().cinemaOpen;
+    set((s) => ({
+      eqGains: next,
+      eqPresetId: 'custom',
+      cinemaDspEnabled: shouldEngageCinemaDsp ? true : s.cinemaDspEnabled,
+    }));
+    saveSettingDebounced('eqGains', next);
+    saveSettingDebounced('eqPresetId', 'custom');
   },
 
   setBassBoost: (db) => {
     const clamped = Math.max(0, Math.min(12, db));
     audioEngine.setBassBoost(clamped);
-    set({ bassBoost: clamped });
-    void tauriApi.saveSetting('bassBoost', clamped);
+    const shouldEngageCinemaDsp = useUIStore.getState().cinemaOpen && clamped > 0;
+    set((s) => ({
+      bassBoost: clamped,
+      cinemaDspEnabled: shouldEngageCinemaDsp ? true : s.cinemaDspEnabled,
+    }));
+    saveSettingDebounced('bassBoost', clamped);
   },
 
   setStereoBalance: (pan) => {
     const clamped = Math.max(-1, Math.min(1, pan));
     audioEngine.setBalance(clamped);
-    set({ stereoBalance: clamped });
-    void tauriApi.saveSetting('stereoBalance', clamped);
+    const shouldEngageCinemaDsp = useUIStore.getState().cinemaOpen && Math.abs(clamped) > 0.01;
+    set((s) => ({
+      stereoBalance: clamped,
+      cinemaDspEnabled: shouldEngageCinemaDsp ? true : s.cinemaDspEnabled,
+    }));
+    saveSettingDebounced('stereoBalance', clamped);
   },
 
   setNightMode: (enabled) => {
@@ -665,10 +793,11 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     void tauriApi.saveSetting('nightMode', enabled);
   },
 
-  loadLyricsForItem: async (item) => {
+  loadLyricsForItem: async (item, forceOnline = false) => {
     set({ lyricsLoading: true, lyrics: null });
     try {
-      const resp = await tauriApi.lookupLyrics(item.id);
+      const allowOnline = forceOnline || useUIStore.getState().onlineLyricsEnabled;
+      const resp = await tauriApi.lookupLyrics(item.id, allowOnline);
       if (get().currentItem?.id !== item.id) return;
       if (resp.syncedLyrics) {
         const lines = parseLrc(resp.syncedLyrics);
@@ -761,6 +890,17 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       queue: s.queue.map((q) => (q.id === mediaId ? { ...q, isFavorite } : q)),
     }));
   },
+  syncItemResume: (mediaId, positionMs, completed) => {
+    set((s) => ({
+      currentItem:
+        s.currentItem?.id === mediaId
+          ? { ...s.currentItem, resumePositionMs: positionMs, completed }
+          : s.currentItem,
+      queue: s.queue.map((q) =>
+        q.id === mediaId ? { ...q, resumePositionMs: positionMs, completed } : q,
+      ),
+    }));
+  },
   // Preserve loaded external customSubtitles so toggling subtitles Off or clicking the ★ custom track never deletes them!
   setActiveSubtitleTrack: (activeSubtitleTrack) => set({ activeSubtitleTrack }),
   setCustomSubtitles: (customSubtitles, customSubtitleLabel) =>
@@ -769,7 +909,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   updateSubtitleStyle: (patch, persist = true) => {
     const next = { ...get().subtitleStyle, ...patch };
     set({ subtitleStyle: next });
-    if (persist) void tauriApi.saveSetting('subtitleStyle', next);
+    if (persist) saveSettingDebounced('subtitleStyle', next);
   },
 
   setSleepTimerMinutes: (minutes) => {
@@ -878,6 +1018,18 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       ...DEFAULT_SUBTITLE_STYLE,
       ...parse<Partial<SubtitleStyle>>('subtitleStyle', {}),
     };
+    const session = parse<{
+      itemId?: string;
+      currentTime?: number;
+      queueIds?: string[];
+    } | null>('playbackSession', null);
+    if (session && typeof session.itemId === 'string' && session.itemId.length > 0) {
+      pendingSessionSnapshot = {
+        itemId: session.itemId,
+        currentTime: Number.isFinite(session.currentTime) ? Number(session.currentTime) : 0,
+        queueIds: Array.isArray(session.queueIds) ? session.queueIds : [],
+      };
+    }
 
     audioEngine.setAllEqBands(eqGains);
     audioEngine.setBassBoost(bassBoost);

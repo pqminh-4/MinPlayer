@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MediaItem } from '@/types/media';
 import { usePlayerStore } from '../usePlayerStore';
+import { useUIStore } from '../useUIStore';
 
-function makeTrack(id: string, title = id): MediaItem {
+function makeTrack(id: string, title = id, mediaType: MediaItem['mediaType'] = 'audio'): MediaItem {
   return {
     id,
-    mediaType: 'audio',
+    mediaType,
     title,
     durationMs: 180_000,
     fileSize: 4_000_000,
@@ -197,5 +198,94 @@ describe('usePlayerStore regressions', () => {
     // Out-of-bounds reorder is safely ignored
     usePlayerStore.getState().reorderQueue(-1, 2);
     expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual(['b', 'd', 'a', 'c']);
+  });
+
+  it('evaluates canCrossfadeToNext safely for last track, end_of_track sleep timer, and next video', () => {
+    const a = makeTrack('a', 'Track A', 'audio');
+    const b = makeTrack('b', 'Track B', 'audio');
+    const v = makeTrack('v', 'Movie V', 'video');
+
+    usePlayerStore.setState({
+      currentItem: a,
+      queue: [a, b],
+      queueIndex: 0,
+      crossfadeSeconds: 4,
+      repeat: 'off',
+      shuffle: false,
+      sleepTimer: { active: false, mode: 'minutes', endsAtMs: null, fadeOutSeconds: 10 },
+    });
+    expect(usePlayerStore.getState().canCrossfadeToNext()).toBe(true);
+
+    // Last track with repeat off -> must NOT crossfade
+    usePlayerStore.setState({ currentItem: b, queueIndex: 1 });
+    expect(usePlayerStore.getState().canCrossfadeToNext()).toBe(false);
+
+    // Last track with repeat all -> can crossfade back to track 0
+    usePlayerStore.setState({ repeat: 'all' });
+    expect(usePlayerStore.getState().canCrossfadeToNext()).toBe(true);
+
+    // Sleep timer set to end_of_track -> must NOT crossfade
+    usePlayerStore.setState({
+      currentItem: a,
+      queueIndex: 0,
+      repeat: 'off',
+      sleepTimer: { active: true, mode: 'end_of_track', endsAtMs: null, fadeOutSeconds: 10 },
+    });
+    expect(usePlayerStore.getState().canCrossfadeToNext()).toBe(false);
+
+    // Next item is video -> must NOT crossfade audio into video
+    usePlayerStore.setState({
+      currentItem: a,
+      queue: [a, v],
+      queueIndex: 0,
+      sleepTimer: { active: false, mode: 'minutes', endsAtMs: null, fadeOutSeconds: 10 },
+    });
+    expect(usePlayerStore.getState().canCrossfadeToNext()).toBe(false);
+  });
+
+  it('auto-opens Cinema on togglePlay for video items and auto-enables Cinema DSP on EQ edits', async () => {
+    const movie = makeTrack('m1', 'Dune', 'video');
+    useUIStore.setState({ cinemaOpen: false });
+    usePlayerStore.setState({
+      currentItem: movie,
+      queue: [movie],
+      queueIndex: 0,
+      isPlaying: false,
+      cinemaDspEnabled: false,
+    });
+
+    await usePlayerStore.getState().togglePlay();
+    expect(useUIStore.getState().cinemaOpen).toBe(true);
+    expect(usePlayerStore.getState().isPlaying).toBe(true);
+
+    // Adjusting EQ while Cinema is open automatically enables cinemaDspEnabled
+    usePlayerStore.getState().setBassBoost(4.5);
+    expect(usePlayerStore.getState().cinemaDspEnabled).toBe(true);
+  });
+
+  it('syncs resume position across currentItem & queue and restores last session', () => {
+    const a = makeTrack('a', 'Song A', 'audio');
+    const b = makeTrack('b', 'Song B', 'audio');
+    usePlayerStore.setState({ currentItem: a, queue: [a, b], queueIndex: 0 });
+
+    usePlayerStore.getState().syncItemResume('a', 45_000, false);
+    expect(usePlayerStore.getState().currentItem?.resumePositionMs).toBe(45_000);
+    expect(usePlayerStore.getState().queue[0].resumePositionMs).toBe(45_000);
+
+    // Hydrate a saved session and restore against library items
+    usePlayerStore.setState({ currentItem: null, queue: [], queueIndex: -1, currentTime: 0 });
+    usePlayerStore.getState().hydratePlayerSettings({
+      playbackSession: JSON.stringify({
+        itemId: 'b',
+        queueIds: ['a', 'b', 'missing'],
+        currentTime: 32,
+      }),
+    });
+    usePlayerStore.getState().restorePlaybackSession([a, b]);
+    const s = usePlayerStore.getState();
+    expect(s.currentItem?.id).toBe('b');
+    expect(s.queue.map((i) => i.id)).toEqual(['a', 'b']);
+    expect(s.queueIndex).toBe(1);
+    expect(s.currentTime).toBe(32);
   });
 });

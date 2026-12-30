@@ -65,4 +65,16 @@ I <3 music and x < 10 && y > 2
     expect(cues[0].startSec).toBeCloseTo(2.0);
     expect(cues[0].text).toBe('First cue');
   });
+
+  it('safely ignores out-of-range numeric HTML entities without throwing RangeError', () => {
+    const srt = `1
+00:00:01,000 --> 00:00:03,000
+Broken &#99999999; and &#xFFFFFFFF; plus valid &#65; &amp; &#x266A;
+`;
+    const cues = parseSubtitleAuto(srt, 'srt');
+    expect(cues).toHaveLength(1);
+    expect(cues[0].text).toContain('&#99999999;');
+    expect(cues[0].text).toContain('&#xFFFFFFFF;');
+    expect(cues[0].text).toContain('A & ♪');
+  });
 });

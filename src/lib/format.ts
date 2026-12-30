@@ -168,10 +168,14 @@ export function canNativeDirectPlayVideo(
 
   const vc = (item.videoCodec || '').trim().toLowerCase();
   const pixFmt = (item.videoPixFmt || '').trim().toLowerCase();
+  // Optimistic Direct Play when FFprobe was unavailable (`vc === ''`) so clean Windows machines
+  // without FFmpeg still play standard MP4/M4V/WebM/MKV directly via Edge WebView2 HTTP 206.
   const nativeVideo =
-    vc === 'h264'
-      ? pixFmt === '' || ['yuv420p', 'yuvj420p', 'nv12'].includes(pixFmt)
-      : ['vp8', 'vp9', 'av1'].includes(vc);
+    vc === ''
+      ? true
+      : vc === 'h264'
+        ? pixFmt === '' || ['yuv420p', 'yuvj420p', 'nv12'].includes(pixFmt)
+        : ['vp8', 'vp9', 'av1'].includes(vc);
   if (!nativeVideo) return false;
 
   const selectedAudio =
@@ -246,12 +250,16 @@ export function buildPlaybackUrl(
   const canDirectPlay =
     !options?.forceTranscode && canNativeDirectPlayVideo(item, options?.audioTrackIndex);
 
-  const useTranscode = Boolean(
+  const wantsTranscode = Boolean(
     options?.forceTranscode ||
       (!canDirectPlay && item.needsTranscode) ||
       selectedAudioNeedsTranscode ||
       (options?.audioTrackIndex !== undefined && options.audioTrackIndex > 0),
   );
+
+  // Never route to `/api/media/transcode/` (HTTP 503) when FFmpeg is unavailable on the host;
+  // fall back optimistically to Direct Play so WebView2 attempts native decoding first.
+  const useTranscode = Boolean(server.ffmpegAvailable && wantsTranscode);
 
   if (useTranscode) {
     const params = new URLSearchParams({ token: server.token });

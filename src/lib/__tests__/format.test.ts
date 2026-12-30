@@ -92,7 +92,7 @@ describe('format & playback URL helpers', () => {
     expect(dubMkv.url).toContain('kf=1');
     expect(dubMkv.url).toContain('audio=1');
 
-    // AC3 / Hi10P MKV still routes through FFmpeg transcode
+    // AC3 / Hi10P MKV still routes through FFmpeg transcode when FFmpeg is available
     const ac3Mkv = buildPlaybackUrl(
       makeMedia({
         filePath: 'D:/Movies/surround.mkv',
@@ -106,6 +106,33 @@ describe('format & playback URL helpers', () => {
     );
     expect(ac3Mkv.isTranscoded).toBe(true);
     expect(ac3Mkv.isFastRemux).toBe(false);
+
+    // P0-01: When FFmpeg is unavailable, Optimistic Direct Play serves MP4/MKV directly
+    // and never routes to dead /api/media/transcode/ endpoints
+    const noFfmpegServer: MediaServerInfo = { ...SERVER, ffmpegAvailable: false };
+    const unprobedMp4 = buildPlaybackUrl(
+      makeMedia({
+        filePath: 'D:/Movies/clip.mp4',
+        container: 'mp4',
+        videoCodec: undefined,
+        needsTranscode: false,
+      }),
+      noFfmpegServer,
+    );
+    expect(unprobedMp4.isTranscoded).toBe(false);
+    expect(unprobedMp4.url).toContain('/api/media/stream/m1');
+
+    const unprobedMkv = buildPlaybackUrl(
+      makeMedia({
+        filePath: 'D:/Movies/clip.mkv',
+        container: 'mkv',
+        videoCodec: undefined,
+        needsTranscode: true,
+      }),
+      noFfmpegServer,
+    );
+    expect(unprobedMkv.isTranscoded).toBe(false);
+    expect(unprobedMkv.url).toContain('/api/media/stream/m1');
   });
 
   it('formats Vietnamese dubbing/commentary audio track labels and channel layouts', () => {
