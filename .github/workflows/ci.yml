@@ -80,10 +80,12 @@ jobs:
       - name: Build main frontend (vite)
         run: pnpm run build
 
-      - name: Type-check & build setup-bootstrapper frontend
+      - name: Type-check, test & build setup-bootstrapper frontend
         shell: pwsh
         run: |
           pnpm --dir setup-bootstrapper exec tsc -b --noEmit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --dir setup-bootstrapper test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm --dir setup-bootstrapper run build
 

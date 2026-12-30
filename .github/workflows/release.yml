@@ -124,7 +124,11 @@ jobs:
         run: pnpm --dir setup-bootstrapper exec tsc --noEmit
 
       - name: Run frontend unit tests
-        run: pnpm test
+        shell: pwsh
+        run: |
+          pnpm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm --dir setup-bootstrapper test
 
       - name: Run Rust Clippy (main app)
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
