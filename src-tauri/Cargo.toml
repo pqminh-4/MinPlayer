@@ -1,6 +1,6 @@
 [package]
 name = "minplayer"
-version = "4.4.0"
+version = "4.4.1"
 description = "MinPlayer — Aurora Frosted Glass Music & Cinema Suite"
 authors = ["MinPlayer"]
 edition = "2021"

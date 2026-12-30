@@ -240,7 +240,7 @@ export default function App() {
             MinPlayer Setup
           </span>
           <span className="font-mono-num rounded border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
-            v{ctx?.version || '4.4.0'}
+            v{ctx?.version || '4.4.1'}
           </span>
         </div>
 

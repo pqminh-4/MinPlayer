@@ -47,7 +47,7 @@ powershell -ExecutionPolicy Bypass -File scripts/test-local-updater.ps1
 1. Cập nhật số `version` đồng bộ trong cả 6 tệp: `package.json`, `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, `setup-bootstrapper/package.json`, `setup-bootstrapper/src-tauri/Cargo.toml`, và `setup-bootstrapper/src-tauri/tauri.conf.json`.
 2. Commit và đẩy tag:
    ```powershell
-   git tag v4.4.0
+   git tag v4.4.1
    git push origin main --tags
    ```
 3. Workflow `.github/workflows/release.yml` sẽ tự động biên dịch bộ cài Windows NSIS, ký Ed25519, đóng gói `MinPlayer-Aurora-Setup-v<version>.exe` và xuất bản kèm `latest.json` lên GitHub Releases.
